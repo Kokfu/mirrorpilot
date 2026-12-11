@@ -42,6 +42,9 @@ use theme::ThemeChoice;
 /// eframe storage key for the Light/Dark/System choice.
 const THEME_KEY: &str = "mirrorpilot.theme";
 
+/// An automation edit still in progress is saved this long after its last change.
+const AUTOMATION_SAVE_DELAY: Duration = Duration::from_millis(500);
+
 /// The five destinations of the left rail.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 enum Page {
@@ -197,6 +200,8 @@ struct MirrorApp {
     unmovable_data_files: Vec<String>,
     // No-code Automations state
     automations: Vec<Automation>,
+    /// Time of the last editor change not yet saved (see `save_automations_when_idle`).
+    automations_dirty: Option<Instant>,
     selected_auto_idx: usize,
     installed_packages: Vec<String>,
     auto_running: bool,
@@ -716,6 +721,7 @@ impl MirrorApp {
             set_aside_files,
             unmovable_data_files,
             automations,
+            automations_dirty: None,
             selected_auto_idx: 0,
             installed_packages: Vec::new(),
             auto_running: false,
@@ -1012,8 +1018,33 @@ impl MirrorApp {
         }
     }
 
-    fn persist_automations(&self) {
+    /// Saves every automation now (this also saves any edit still waiting).
+    fn persist_automations(&mut self) {
+        self.automations_dirty = None;
         let _ = save_automations(&self.automations);
+    }
+
+    /// Saves an edit still waiting, if any.
+    fn flush_automations(&mut self) {
+        if self.automations_dirty.is_some() {
+            self.persist_automations();
+        }
+    }
+
+    /// Editor changes are saved once the edit ends, not on every keystroke or drag
+    /// frame: when no field has the keyboard and nothing is being dragged, or
+    /// `AUTOMATION_SAVE_DELAY` after the last change, whichever comes first.
+    fn save_automations_when_idle(&mut self, ctx: &egui::Context) {
+        let Some(changed) = self.automations_dirty else {
+            return;
+        };
+        let editing = ctx.wants_keyboard_input() || ctx.is_using_pointer();
+        let waited = changed.elapsed();
+        if !editing || waited >= AUTOMATION_SAVE_DELAY {
+            self.persist_automations();
+        } else {
+            ctx.request_repaint_after(AUTOMATION_SAVE_DELAY - waited);
+        }
     }
 
     fn selected_automation_targets(&self) -> Vec<String> {
@@ -1033,6 +1064,7 @@ impl MirrorApp {
         if self.auto_running {
             return;
         }
+        self.flush_automations();
         let serials = self.selected_automation_targets();
         if serials.is_empty() {
             self.set_toast(
@@ -1255,6 +1287,7 @@ impl eframe::App for MirrorApp {
             });
         self.add_device_dialog(ctx);
         self.toasts(ctx, &p);
+        self.save_automations_when_idle(ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1262,6 +1295,11 @@ impl eframe::App for MirrorApp {
         if self.onboarded {
             storage.set_string(onboarding::ONBOARDED_KEY, "1".to_string());
         }
+        self.flush_automations();
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_automations();
     }
 }
 
