@@ -10,6 +10,7 @@ use crate::{
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
     new_hidden_command, screenshot_png, BroadcastResult,
 };
+use crate::fastwatch::{watch_and_tap, WatchReport};
 use crate::imagematch::{self, Gray};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -88,10 +89,26 @@ pub enum AutomationStep {
         #[serde(default)]
         optional: bool,
     },
+    /// Watches for a saved picture many times a second (through the phone's mirror window
+    /// when it's open) and taps it the moment it shows. For things on screen only briefly.
+    WatchImage {
+        image: String,
+        #[serde(default = "default_watch_secs")]
+        timeout_secs: u64,
+        #[serde(default)]
+        optional: bool,
+        /// Tap every time it shows (falling or moving things), until it's gone for 3 s.
+        #[serde(default)]
+        keep_tapping: bool,
+    },
 }
 
 fn default_image_wait() -> u64 {
     10
+}
+
+fn default_watch_secs() -> u64 {
+    60
 }
 
 fn default_wait_timeout() -> u64 {
@@ -119,6 +136,17 @@ impl AutomationStep {
             AutomationStep::Wait { .. } => "Wait / Pause",
             AutomationStep::Screenshot => "Take Screenshot",
             AutomationStep::TapImage { .. } => "Tap Picture",
+            AutomationStep::WatchImage { .. } => "Watch Picture (fast)",
+        }
+    }
+
+    /// The saved picture a "Tap picture" or "Watch picture" step looks for.
+    pub fn picture_mut(&mut self) -> Option<&mut String> {
+        match self {
+            AutomationStep::TapImage { image, .. } | AutomationStep::WatchImage { image, .. } => {
+                Some(image)
+            }
+            _ => None,
         }
     }
 
@@ -189,6 +217,17 @@ impl AutomationStep {
                 } else {
                     format!("Tap picture '{name}' (wait up to {timeout_secs}s)")
                 }
+            }
+            AutomationStep::WatchImage {
+                image,
+                timeout_secs,
+                optional,
+                keep_tapping,
+            } => {
+                let name = if image.is_empty() { "(no picture chosen)" } else { image };
+                let what = if *keep_tapping { "tap it every time it shows" } else { "tap it" };
+                let skip = if *optional { ", skip if not seen" } else { "" };
+                format!("Watch for picture '{name}' and {what} (up to {timeout_secs}s{skip})")
             }
         }
     }
@@ -375,7 +414,7 @@ pub(crate) fn save_automations_to(path: &Path, list: &[Automation]) -> Result<()
 
 /// True for steps that version 0.7 can't read (one such step makes 0.7 discard the file).
 fn is_new_in_08(step: &AutomationStep) -> bool {
-    matches!(step, AutomationStep::TapImage { .. })
+    matches!(step, AutomationStep::TapImage { .. } | AutomationStep::WatchImage { .. })
 }
 
 /// The list without steps 0.7 can't read, or `None` when the list needs no changes.
@@ -580,8 +619,82 @@ fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optiona
     (ok, msg)
 }
 
+fn execute_watch_image(
+    serials: &[String],
+    image: &str,
+    timeout_secs: u64,
+    optional: bool,
+    keep_tapping: bool,
+    cancel: &AtomicBool,
+) -> (bool, String) {
+    if image.trim().is_empty() {
+        return (false, "No picture chosen for this step".to_string());
+    }
+    let (picture, short_side) = match imagematch::load_picture(image) {
+        Ok(p) => p,
+        Err(e) => return (false, e),
+    };
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let results: Vec<Result<WatchReport, String>> = thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|serial| {
+                let picture = &picture;
+                scope.spawn(move || {
+                    watch_and_tap(serial, picture, short_side, timeout, keep_tapping, cancel)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("crashed".to_string())))
+            .collect()
+    });
+    let total = serials.len();
+    let seen: Vec<&WatchReport> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|r| r.taps > 0).collect();
+    let missing = results.iter().filter(|r| matches!(r, Ok(rep) if rep.taps == 0)).count();
+    let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    let cancelled = results.iter().any(|r| matches!(r, Ok(rep) if rep.cancelled));
+    let ok = errors.is_empty() && (optional || missing == 0) && !cancelled;
+    let taps: u32 = seen.iter().map(|r| r.taps).sum();
+    let mut msg = if keep_tapping {
+        format!("Tapped '{image}' {taps} time(s) on {}/{total} device(s)", seen.len())
+    } else {
+        format!("Tapped '{image}' on {}/{total} device(s)", seen.len())
+    };
+    // How quickly it looked: the worst phone, and where its screen came from.
+    if let Some(r) = results.iter().filter_map(|r| r.as_ref().ok()).max_by_key(|r| r.ms_per_look()) {
+        let source = if r.window_looks * 2 >= r.looks { "mirror window" } else { "adb" };
+        msg.push_str(&format!(" (looked every ~{} ms via {source})", r.ms_per_look()));
+    }
+    if missing > 0 {
+        msg.push_str(&format!(
+            "; not seen on {missing}{}",
+            if optional { " (skipped)" } else { "" }
+        ));
+    }
+    if cancelled {
+        msg.push_str("; stopped");
+    }
+    if let Some(e) = errors.first() {
+        msg.push_str(&format!("; {e}"));
+    }
+    (ok, msg)
+}
+
+/// Runs one step. Long "Watch picture" steps run until done; [`run_automation`] can stop them.
 pub fn execute_step(serials: &[String], step: &AutomationStep) -> (bool, String) {
+    execute_step_cancellable(serials, step, &AtomicBool::new(false))
+}
+
+fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> (bool, String) {
     match step {
+        AutomationStep::WatchImage {
+            image,
+            timeout_secs,
+            optional,
+            keep_tapping,
+        } => execute_watch_image(serials, image, *timeout_secs, *optional, *keep_tapping, cancel),
         AutomationStep::TapImage {
             image,
             timeout_secs,
@@ -716,8 +829,11 @@ where
                     }
                     (true, format!("Waited {ms}ms"))
                 }
-                other => execute_step(serials, other),
+                other => execute_step_cancellable(serials, other, cancel_flag),
             };
+            if cancel_flag.load(Ordering::Relaxed) && matches!(step, AutomationStep::WatchImage { .. }) {
+                cancelled = true;
+            }
 
             let report = StepExecutionReport {
                 loop_index: loop_idx,

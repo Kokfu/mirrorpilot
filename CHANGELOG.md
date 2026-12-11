@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Watch picture (fast)** automation step, for things that are on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it at once. With the phone's mirror open it reads the mirror window and taps through Group Control's fast input: on an Android 11 emulator it looked every 40–60 ms and caught a screen shown for only 0.4 s in 5 of 5 tries, where a "Tap picture" screenshot from a phone over Wi-Fi takes 1.2–4 s. Works with any display scaling. Without a mirror it uses uncompressed adb screenshots, which skip the phone's PNG step (quicker over USB and on emulators, about the same over Wi-Fi), so open the mirror for anything quick. **Keep tapping** taps every time the picture shows (falling or moving things) until it's been gone for 3 seconds. Steps can watch for up to an hour, and **Stop** ends them at once. The run log says how often each phone was looked at.
+
 ## [0.8.0] - 2026-12-11
 
 **ADB Mirror is now MirrorPilot.** Same data folder, same phones, and the `adb-mirror` commands keep working.

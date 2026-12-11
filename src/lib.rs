@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod brand;
+pub mod fastwatch;
 pub mod imagematch;
 pub mod keymap;
 pub mod automation;

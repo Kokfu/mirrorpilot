@@ -516,6 +516,17 @@ impl MirrorApp {
                     optional: false,
                 });
             }
+            if Btn::secondary("Watch picture").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Like Tap picture, but looks many times a second and taps at once: for things that are on screen only briefly. Fastest with the phone's mirror open.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::WatchImage {
+                    image: self.pictures.first().cloned().unwrap_or_default(),
+                    timeout_secs: 60,
+                    optional: false,
+                    keep_tapping: false,
+                });
+            }
 
             if let Some(first_online) = targets.first().cloned() {
                 if Btn::new(Kind::Ghost, "Load apps from phone").small().enabled(enabled).show(ui)
@@ -746,7 +757,9 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
         AutomationStep::Wait { .. } | AutomationStep::WaitText { .. } => {
             egui::Color32::from_rgb(251, 191, 36)
         }
-        AutomationStep::TapImage { .. } => egui::Color32::from_rgb(34, 197, 94),
+        AutomationStep::TapImage { .. } | AutomationStep::WatchImage { .. } => {
+            egui::Color32::from_rgb(34, 197, 94)
+        }
         AutomationStep::PressKey { .. } | AutomationStep::Screenshot => {
             egui::Color32::from_rgb(148, 163, 184)
         }
@@ -1026,6 +1039,44 @@ fn render_step_editor(
             ui.label(egui::RichText::new("wait").color(theme::cur().faint));
             changed |= ui
                 .add(egui::DragValue::new(timeout_secs).range(1..=120).suffix(" s"))
+                .changed();
+            changed |= ui
+                .checkbox(optional, "Skip if not seen")
+                .on_hover_text("Carry on instead of stopping when the picture doesn't show up")
+                .changed();
+        }
+        AutomationStep::WatchImage {
+            image,
+            timeout_secs,
+            optional,
+            keep_tapping,
+        } => {
+            let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
+            egui::ComboBox::from_id_salt(("watch_picture_cb", idx))
+                .selected_text(shown)
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    if pictures.is_empty() {
+                        ui.label("No pictures yet");
+                    }
+                    for name in pictures {
+                        changed |= ui.selectable_value(image, name.clone(), name).changed();
+                    }
+                });
+            if ui
+                .button("Cut out…")
+                .on_hover_text("Take a screenshot of the first phone and drag a box around what to watch for")
+                .clicked()
+            {
+                want_capture = true;
+            }
+            ui.label(egui::RichText::new("watch").color(theme::cur().faint));
+            changed |= ui
+                .add(egui::DragValue::new(timeout_secs).range(1..=3600).suffix(" s"))
+                .changed();
+            changed |= ui
+                .checkbox(keep_tapping, "Keep tapping")
+                .on_hover_text("Tap every time it shows (falling or moving things), until it's been gone for 3 seconds")
                 .changed();
             changed |= ui
                 .checkbox(optional, "Skip if not seen")

@@ -108,6 +108,8 @@ mod imp {
         },
         Key(String),
         Text(String),
+        /// A tap at a spot in phone pixels (screen as it's turned now), for automations.
+        TapPx { x: u32, y: u32 },
         /// A game key: tap, or press / release for keys held down.
         Touch {
             width: u32,
@@ -212,25 +214,72 @@ mod imp {
             || s.picking.load(Ordering::Relaxed)
     }
 
+    fn spawn_worker(serial: &str) -> Sender<DeviceJob> {
+        let (dtx, drx) = mpsc::channel::<DeviceJob>();
+        let serial_clone = serial.to_string();
+        thread::spawn(move || run_device_worker(serial_clone, drx));
+        dtx
+    }
+
     /// Queues `job` on the phone's input worker, starting the worker on first use.
     fn send_job(serial: &str, job: DeviceJob) {
         let Ok(mut workers) = global_state().workers.lock() else {
             return;
         };
-        let tx = workers.entry(serial.to_string()).or_insert_with(|| {
-            let (dtx, drx) = mpsc::channel::<DeviceJob>();
-            let serial_clone = serial.to_string();
-            thread::spawn(move || run_device_worker(serial_clone, drx));
-            dtx
-        });
+        let tx = workers
+            .entry(serial.to_string())
+            .or_insert_with(|| spawn_worker(serial));
         if tx.send(job.clone()).is_err() {
             // The worker ended (its phone went away); start a fresh one next time.
             workers.remove(serial);
         }
     }
 
+    /// Phones an automation step is using fast input on right now (once per [`FastInput`]).
+    static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Fast taps for automation steps, through the same input connection Group Control and
+    /// game keys use (one `monkey --port` session per phone). The connection starts when the
+    /// hold is taken, so it is ready by the first tap, and stays while the hold lasts.
+    pub struct FastInput {
+        serial: String,
+    }
+
+    impl FastInput {
+        pub fn hold(serial: &str) -> Self {
+            if let Ok(mut h) = HELD.lock() {
+                h.push(serial.to_string());
+            }
+            if let Ok(mut workers) = global_state().workers.lock() {
+                workers
+                    .entry(serial.to_string())
+                    .or_insert_with(|| spawn_worker(serial));
+            }
+            Self {
+                serial: serial.to_string(),
+            }
+        }
+
+        /// Queues a tap at (`x`, `y`) phone pixels; returns at once.
+        pub fn tap(&self, x: u32, y: u32) {
+            send_job(&self.serial, DeviceJob::TapPx { x, y });
+        }
+    }
+
+    impl Drop for FastInput {
+        fn drop(&mut self) {
+            if let Ok(mut h) = HELD.lock() {
+                if let Some(i) = h.iter().position(|s| *s == self.serial) {
+                    h.remove(i);
+                }
+            }
+            prune_workers();
+        }
+    }
+
     /// Ends input workers for phones that are no longer mirrored, or all of them when
-    /// neither Group Control nor game keys need them.
+    /// neither Group Control nor game keys need them. Phones an automation step holds
+    /// with [`FastInput`] keep theirs.
     fn prune_workers() {
         let s = global_state();
         let keep_any = s.enabled.load(Ordering::Relaxed) || s.game_keys_on.load(Ordering::Relaxed);
@@ -241,8 +290,9 @@ mod imp {
         if let Ok(w) = s.windows.lock() {
             live.extend(w.iter().map(|t| t.serial.clone()));
         }
+        let held: Vec<String> = HELD.lock().map(|h| h.clone()).unwrap_or_default();
         if let Ok(mut workers) = s.workers.lock() {
-            workers.retain(|serial, _| keep_any && live.contains(serial));
+            workers.retain(|serial, _| held.contains(serial) || (keep_any && live.contains(serial)));
         }
     }
 
@@ -1098,6 +1148,10 @@ mod imp {
                         Self::Shell(s) => s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} 260")),
                     }
                 }
+                DeviceJob::TapPx { x, y } => match self {
+                    Self::Monkey(m) => m.tap(*x, *y),
+                    Self::Shell(s) => s.exec_sync(&format!("input tap {x} {y}")),
+                },
                 DeviceJob::Key(kc) => match self {
                     Self::Monkey(m) => m.press_key(kc),
                     Self::Shell(s) => s.exec_sync(&format!("input keyevent {kc}")),
@@ -1516,6 +1570,27 @@ mod imp {
         }
         pub fn set_enabled(&self, _enable: bool) {}
     }
+
+    /// Taps through `adb shell input tap` (no fast input off Windows).
+    pub struct FastInput {
+        serial: String,
+    }
+
+    impl FastInput {
+        pub fn hold(serial: &str) -> Self {
+            Self {
+                serial: serial.to_string(),
+            }
+        }
+
+        pub fn tap(&self, x: u32, y: u32) {
+            if let Some(adb) = crate::find_adb() {
+                let _ = crate::new_hidden_command(&adb)
+                    .args(["-s", &self.serial, "shell", &format!("input tap {x} {y}")])
+                    .output();
+            }
+        }
+    }
 }
 
-pub use imp::{SyncController, SyncTarget};
+pub use imp::{FastInput, SyncController, SyncTarget};

@@ -1,0 +1,715 @@
+//! "Watch picture (fast)" automation step: looks at a phone many times a second for a
+//! saved picture and taps it the moment it shows.
+//!
+//! "Tap picture" asks the phone for a PNG screenshot each time (`adb exec-out screencap -p`),
+//! which takes most of a second because the phone has to compress it. This step reads the
+//! picture straight from the phone's open mirror window instead (a few milliseconds), and
+//! taps through Group Control's fast input (`monkey --port`, about 20 ms) instead of
+//! `adb shell input tap`. Without a mirror window it asks the phone for an uncompressed
+//! screenshot, which still skips the compression.
+
+use crate::imagematch::{self, Gray, MATCH_THRESHOLD};
+use crate::sync::FastInput;
+use crate::{active_sessions, find_adb, new_hidden_command, query_screen_size};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Shortest time between two taps while "keep tapping" is on.
+const TAP_GAP: Duration = Duration::from_millis(120);
+/// With "keep tapping" on, the step ends once the picture has been gone this long.
+const GONE_FOR: Duration = Duration::from_secs(3);
+/// Pause between two looks at a mirror window, so many phones don't use a whole CPU core.
+const WINDOW_PAUSE: Duration = Duration::from_millis(8);
+
+#[derive(Debug, Clone, Default)]
+pub struct WatchReport {
+    pub taps: u32,
+    /// Looks at the screen in all.
+    pub looks: u32,
+    /// Looks that came from the mirror window (the rest came over adb).
+    pub window_looks: u32,
+    pub elapsed: Duration,
+    pub best_score: f32,
+    pub cancelled: bool,
+    /// When the first tap was sent.
+    pub first_tap_at: Option<Instant>,
+    /// Where the last tap went, in phone pixels.
+    pub last_spot: Option<(u32, u32)>,
+}
+
+impl WatchReport {
+    /// Average time between two looks at the screen: how late a tap can be at worst.
+    pub fn ms_per_look(&self) -> u32 {
+        (self.elapsed.as_millis() / self.looks.max(1) as u128) as u32
+    }
+}
+
+/// One look at the phone's screen.
+struct Look {
+    gray: Gray,
+    /// Phone pixels per picture pixel, across and down.
+    scale: (f32, f32),
+    from_window: bool,
+}
+
+impl Look {
+    fn to_phone(&self, x: u32, y: u32) -> (u32, u32) {
+        (
+            ((x as f32 + 0.5) * self.scale.0) as u32,
+            ((y as f32 + 0.5) * self.scale.1) as u32,
+        )
+    }
+}
+
+/// Watches `serial` for `picture` until it's tapped, `timeout` passes or `cancel` is set.
+/// With `keep_tapping` it taps every time the picture shows, until it has been gone for a
+/// few seconds after the first tap.
+pub fn watch_and_tap(
+    serial: &str,
+    picture: &Gray,
+    picture_short_side: Option<u32>,
+    timeout: Duration,
+    keep_tapping: bool,
+    cancel: &AtomicBool,
+) -> Result<WatchReport, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let input = FastInput::hold(serial);
+    let mut eyes = Eyes::new(serial, &adb);
+    let started = Instant::now();
+    let mut report = WatchReport {
+        best_score: -1.0,
+        ..Default::default()
+    };
+    let mut last_tap: Option<Instant> = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
+        let look = eyes.look()?;
+        report.looks += 1;
+        if look.from_window {
+            report.window_looks += 1;
+        }
+        if let Some(f) = imagematch::find(&look.gray, picture, picture_short_side) {
+            report.best_score = report.best_score.max(f.score);
+            if f.score >= MATCH_THRESHOLD && last_tap.is_none_or(|t| t.elapsed() >= TAP_GAP) {
+                let (x, y) = look.to_phone(f.x, f.y);
+                input.tap(x, y);
+                report.taps += 1;
+                last_tap = Some(Instant::now());
+                report.first_tap_at.get_or_insert(Instant::now());
+                report.last_spot = Some((x, y));
+                if !keep_tapping {
+                    break;
+                }
+            }
+        }
+        if keep_tapping && last_tap.is_some_and(|t| t.elapsed() >= GONE_FOR) {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            break;
+        }
+        if look.from_window {
+            thread::sleep(WINDOW_PAUSE);
+        }
+    }
+    report.elapsed = started.elapsed();
+    Ok(report)
+}
+
+/// Where the screen comes from: the mirror window when it shows the phone's screen,
+/// otherwise uncompressed adb screenshots.
+struct Eyes {
+    serial: String,
+    adb: PathBuf,
+    #[cfg(windows)]
+    window: Option<win::Grabber>,
+    /// Phone screen size, short side first.
+    phone: Option<(u32, u32)>,
+    checked: bool,
+}
+
+impl Eyes {
+    fn new(serial: &str, adb: &Path) -> Self {
+        #[cfg(windows)]
+        let window = active_sessions()
+            .into_iter()
+            .find(|s| s.serial == serial)
+            .and_then(|s| win::mirror_window(s.pid))
+            .map(win::Grabber::new);
+        #[cfg(not(windows))]
+        let _ = active_sessions;
+        let phone = query_screen_size(serial).map(|(w, h)| (w.min(h), w.max(h)));
+        Self {
+            serial: serial.to_string(),
+            adb: adb.to_path_buf(),
+            #[cfg(windows)]
+            window,
+            phone,
+            checked: false,
+        }
+    }
+
+    fn look(&mut self) -> Result<Look, String> {
+        #[cfg(windows)]
+        if let Some(look) = self.window_look() {
+            return Ok(look);
+        }
+        let gray = adb_screen(&self.adb, &self.serial)?;
+        Ok(Look {
+            gray,
+            scale: (1.0, 1.0),
+            from_window: false,
+        })
+    }
+
+    /// A look through the mirror window; `None` when it's closed, minimised or doesn't
+    /// show the phone's screen (then adb is used).
+    #[cfg(windows)]
+    fn window_look(&mut self) -> Option<Look> {
+        let phone = self.phone?;
+        let grabbed = match self.window.as_mut()?.grab() {
+            Ok(g) => g?,
+            Err(()) => {
+                self.window = None;
+                return None;
+            }
+        };
+        let landscape = grabbed.w > grabbed.h;
+        let (pw, ph) = if landscape { (phone.1, phone.0) } else { phone };
+        let (x, y, w, h) = content_rect(grabbed.w, grabbed.h, pw, ph)?;
+        let gray = grabbed.crop(x, y, w, h);
+        if !self.checked {
+            // The first time, compare with a real screenshot: a mirror showing the camera
+            // or a second screen, or a window Windows can't copy (all black), isn't used.
+            self.checked = true;
+            if let Ok(real) = adb_screen(&self.adb, &self.serial) {
+                if !same_screen(&gray, &real) {
+                    self.window = None;
+                    return None;
+                }
+            }
+        }
+        Some(Look {
+            scale: (pw as f32 / w as f32, ph as f32 / h as f32),
+            gray,
+            from_window: true,
+        })
+    }
+}
+
+/// The part of a `cw`×`ch` mirror window the phone's `pw`×`ph` screen fills: scrcpy keeps
+/// the screen's shape and centres it, with black bars when the window has another shape.
+pub(crate) fn content_rect(cw: u32, ch: u32, pw: u32, ph: u32) -> Option<(u32, u32, u32, u32)> {
+    if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
+        return None;
+    }
+    let scale = (cw as f32 / pw as f32).min(ch as f32 / ph as f32);
+    let w = ((pw as f32 * scale).round() as u32).clamp(1, cw);
+    let h = ((ph as f32 * scale).round() as u32).clamp(1, ch);
+    if w.min(h) < 60 {
+        return None;
+    }
+    Some(((cw - w) / 2, (ch - h) / 2, w, h))
+}
+
+/// False when the mirror window clearly shows something other than the phone's screen.
+pub(crate) fn same_screen(window: &Gray, real: &Gray) -> bool {
+    let (w, h) = if window.w > window.h { (48, 27) } else { (27, 48) };
+    let a = window.resize(w, h);
+    let b = real.resize(w, h);
+    let (ca, cb) = (a.contrast(), b.contrast());
+    let dark = |g: &Gray| g.px.iter().all(|&p| p < 12);
+    if dark(&a) && !dark(&b) {
+        return false;
+    }
+    if ca < 6.0 || cb < 6.0 {
+        // Too plain to tell (a loading screen, say): trust the window.
+        return true;
+    }
+    let n = a.px.len() as f32;
+    let ma = a.px.iter().map(|&p| p as f32).sum::<f32>() / n;
+    let mb = b.px.iter().map(|&p| p as f32).sum::<f32>() / n;
+    let cov = a
+        .px
+        .iter()
+        .zip(&b.px)
+        .map(|(&x, &y)| (x as f32 - ma) * (y as f32 - mb))
+        .sum::<f32>()
+        / n;
+    cov / (ca * cb) >= 0.6
+}
+
+/// An uncompressed screenshot (`screencap` without `-p`) in grayscale.
+fn adb_screen(adb: &Path, serial: &str) -> Result<Gray, String> {
+    let out = new_hidden_command(adb)
+        .args(["-s", serial, "exec-out", "screencap"])
+        .output()
+        .map_err(|e| format!("Failed to capture screen: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    parse_raw_screencap(&out.stdout)
+}
+
+/// Reads `screencap`'s raw output: width, height and pixel format (12 bytes, 16 from
+/// Android 12 with the colour space), then the pixels.
+pub(crate) fn parse_raw_screencap(b: &[u8]) -> Result<Gray, String> {
+    let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    if b.len() < 12 {
+        return Err("The phone sent no screen".to_string());
+    }
+    let (w, h, format) = (word(0), word(4), word(8));
+    let bytes_per_px = match format {
+        1..=3 | 5 => 4, // RGBA_8888, RGBX_8888, RGB_888 padded, BGRA_8888
+        4 => 2,         // RGB_565
+        other => return Err(format!("Unknown screen format {other}")),
+    };
+    let n = (w as usize).checked_mul(h as usize).filter(|&n| n > 0);
+    let need = n.and_then(|n| n.checked_mul(bytes_per_px)).ok_or("Empty screen")?;
+    let header = match b.len().checked_sub(need) {
+        Some(16) => 16,
+        Some(12) => 12,
+        _ => return Err(format!("Unexpected screen size {w}x{h} for {} bytes", b.len())),
+    };
+    let px = &b[header..];
+    let gray: Vec<u8> = match (format, bytes_per_px) {
+        (_, 2) => px
+            .as_chunks::<2>().0.iter()
+            .map(|c| {
+                let v = u16::from_le_bytes([c[0], c[1]]) as u32;
+                let (r, g, bl) = (((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3);
+                ((r * 77 + g * 150 + bl * 29) >> 8) as u8
+            })
+            .collect(),
+        (5, _) => px
+            .as_chunks::<4>().0.iter()
+            .map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8)
+            .collect(),
+        _ => px
+            .as_chunks::<4>().0.iter()
+            .map(|c| ((c[0] as u32 * 77 + c[1] as u32 * 150 + c[2] as u32 * 29) >> 8) as u8)
+            .collect(),
+    };
+    Ok(Gray::new(w, h, gray))
+}
+
+#[cfg(windows)]
+mod win {
+    use crate::imagematch::Gray;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    };
+    use windows_sys::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
+    use windows_sys::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        PW_RENDERFULLCONTENT,
+    };
+
+    /// Real pixels while it lives: without it, a program Windows thinks can't handle display
+    /// scaling gets window sizes shrunk by the scale (say 150%) while `PrintWindow` still
+    /// draws at full size, so the copy shows only the top-left part of the window.
+    struct RealPixels(DPI_AWARENESS_CONTEXT);
+
+    impl RealPixels {
+        fn new() -> Self {
+            Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+        }
+    }
+
+    impl Drop for RealPixels {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    SetThreadDpiAwarenessContext(self.0);
+                }
+            }
+        }
+    }
+
+    /// The biggest visible window of the mirror process `pid`.
+    pub fn mirror_window(pid: u32) -> Option<isize> {
+        struct Ctx {
+            pid: u32,
+            best: Option<(isize, i64)>,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> i32 {
+            let ctx = &mut *(lparam as *mut Ctx);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != ctx.pid || IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            if GetClientRect(hwnd, &mut r) != 0 {
+                let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                if ctx.best.is_none_or(|(_, a)| area > a) {
+                    ctx.best = Some((hwnd as isize, area));
+                }
+            }
+            1
+        }
+        let mut ctx = Ctx { pid, best: None };
+        unsafe {
+            EnumWindows(Some(each), (&mut ctx as *mut Ctx) as LPARAM);
+        }
+        ctx.best.map(|(h, _)| h)
+    }
+
+    /// Copies a window's inside, reusing one bitmap while the window keeps its size.
+    pub struct Grabber {
+        hwnd: isize,
+        dc: HDC,
+        bitmap: HBITMAP,
+        old: HGDIOBJ,
+        bits: *const u8,
+        size: (u32, u32),
+    }
+
+    impl Grabber {
+        pub fn new(hwnd: isize) -> Self {
+            Self {
+                hwnd,
+                dc: std::ptr::null_mut(),
+                bitmap: std::ptr::null_mut(),
+                old: std::ptr::null_mut(),
+                bits: std::ptr::null(),
+                size: (0, 0),
+            }
+        }
+
+        /// `Err` when the window is gone; `Ok(None)` when it can't be copied right now
+        /// (minimised, tiny).
+        pub fn grab(&mut self) -> Result<Option<Gray>, ()> {
+            let hwnd = self.hwnd as HWND;
+            let _real = RealPixels::new();
+            unsafe {
+                if IsWindow(hwnd) == 0 {
+                    return Err(());
+                }
+                if IsIconic(hwnd) != 0 {
+                    return Ok(None);
+                }
+                let mut r: RECT = std::mem::zeroed();
+                if GetClientRect(hwnd, &mut r) == 0 {
+                    return Err(());
+                }
+                let (w, h) = ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32);
+                if w < 60 || h < 60 {
+                    return Ok(None);
+                }
+                if self.size != (w, h) && !self.make_bitmap(w, h) {
+                    return Ok(None);
+                }
+                // PW_RENDERFULLCONTENT copies windows drawn with Direct3D (scrcpy's are), even
+                // when other windows cover them.
+                if PrintWindow(hwnd, self.dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0 {
+                    return Ok(None);
+                }
+                GdiFlush();
+                let px = std::slice::from_raw_parts(self.bits, (w * h * 4) as usize);
+                let gray = px
+                    .as_chunks::<4>().0.iter()
+                    .map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8)
+                    .collect();
+                Ok(Some(Gray::new(w, h, gray)))
+            }
+        }
+
+        unsafe fn make_bitmap(&mut self, w: u32, h: u32) -> bool {
+            self.free();
+            let screen = GetDC(std::ptr::null_mut());
+            self.dc = CreateCompatibleDC(screen);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            if self.dc.is_null() {
+                return false;
+            }
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32), // top row first
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            self.bitmap = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if self.bitmap.is_null() || bits.is_null() {
+                self.free();
+                return false;
+            }
+            self.old = SelectObject(self.dc, self.bitmap);
+            self.bits = bits as *const u8;
+            self.size = (w, h);
+            true
+        }
+
+        fn free(&mut self) {
+            unsafe {
+                if !self.dc.is_null() {
+                    if !self.old.is_null() {
+                        SelectObject(self.dc, self.old);
+                    }
+                    if !self.bitmap.is_null() {
+                        DeleteObject(self.bitmap);
+                    }
+                    DeleteDC(self.dc);
+                }
+            }
+            self.dc = std::ptr::null_mut();
+            self.bitmap = std::ptr::null_mut();
+            self.old = std::ptr::null_mut();
+            self.bits = std::ptr::null();
+            self.size = (0, 0);
+        }
+    }
+
+    impl Drop for Grabber {
+        fn drop(&mut self) {
+            self.free();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_area_inside_a_mirror_window() {
+        // Window the same shape as the phone: all of it.
+        assert_eq!(content_rect(360, 800, 1080, 2400), Some((0, 0, 360, 800)));
+        // Window wider than the phone: black bars left and right.
+        assert_eq!(content_rect(500, 800, 1080, 2400), Some((70, 0, 360, 800)));
+        // Window taller: bars top and bottom.
+        assert_eq!(content_rect(360, 900, 1080, 2400), Some((0, 50, 360, 800)));
+        // Too small to use.
+        assert_eq!(content_rect(40, 80, 1080, 2400), None);
+    }
+
+    fn raw(w: u32, h: u32, format: u32, header: usize, px: &[u8]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(w.to_le_bytes());
+        b.extend(h.to_le_bytes());
+        b.extend(format.to_le_bytes());
+        b.resize(header, 0);
+        b.extend_from_slice(px);
+        b
+    }
+
+    #[test]
+    fn raw_screenshots_are_read() {
+        // 2×1: red, white. Android 12+ header (16 bytes).
+        let g = parse_raw_screencap(&raw(2, 1, 1, 16, &[255, 0, 0, 255, 255, 255, 255, 255])).unwrap();
+        assert_eq!((g.w, g.h), (2, 1));
+        assert_eq!(g.px, vec![76, 255]);
+        // Older header (12 bytes), BGRA: blue in the first byte.
+        let g = parse_raw_screencap(&raw(1, 1, 5, 12, &[255, 0, 0, 255])).unwrap();
+        assert_eq!(g.px, vec![28]);
+        // RGB_565 white.
+        let g = parse_raw_screencap(&raw(1, 1, 4, 12, &[0xff, 0xff])).unwrap();
+        assert!(g.px[0] > 240);
+        // Wrong length.
+        assert!(parse_raw_screencap(&raw(2, 2, 1, 12, &[0; 7])).is_err());
+        assert!(parse_raw_screencap(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn a_window_showing_something_else_is_not_used() {
+        let stripes = |flip: bool| {
+            let px = (0..27 * 48)
+                .map(|i| if ((i / 27) % 8 < 4) ^ flip { 230 } else { 20 })
+                .collect();
+            Gray::new(27, 48, px)
+        };
+        let black = Gray::new(27, 48, vec![0; 27 * 48]);
+        assert!(same_screen(&stripes(false), &stripes(false)));
+        assert!(!same_screen(&stripes(true), &stripes(false)));
+        assert!(!same_screen(&black, &stripes(false)), "a black copy of a lit screen");
+        assert!(same_screen(&black, &black), "a black screen is just black");
+    }
+
+    #[test]
+    fn spots_map_back_to_phone_pixels() {
+        let look = Look {
+            gray: Gray::new(1, 1, vec![0]),
+            scale: (3.0, 3.0),
+            from_window: true,
+        };
+        assert_eq!(look.to_phone(0, 0), (1, 1));
+        assert_eq!(look.to_phone(359, 799), (1078, 2398));
+    }
+
+    /// Needs a phone, ideally with its mirror open:
+    /// `$env:MP_TEST_SERIAL="192.168.1.50:5555"; cargo test --release look_speed -- --ignored --nocapture`.
+    /// Only looks at the screen, never taps.
+    #[test]
+    #[ignore]
+    fn look_speed_on_a_phone() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        let adb = find_adb().expect("adb");
+        let time = |n: u32, mut f: Box<dyn FnMut() + '_>| {
+            let t = Instant::now();
+            for _ in 0..n {
+                f();
+            }
+            t.elapsed().as_millis() as u32 / n
+        };
+        let png_ms = time(3, Box::new(|| {
+            let png = crate::screenshot_png(&serial).unwrap();
+            imagematch::decode_png_gray(&png).unwrap();
+        }));
+        let raw_ms = time(5, Box::new(|| {
+            adb_screen(&adb, &serial).unwrap();
+        }));
+        let mut eyes = Eyes::new(&serial, &adb);
+        let first = eyes.look().unwrap(); // also checks the window against a real screenshot
+        if let Ok(path) = std::env::var("MP_TEST_DUMP") {
+            let g = &first.gray;
+            std::fs::write(&path, imagematch::encode_png_gray(g, g.w.min(g.h)).unwrap()).unwrap();
+            println!("saved a look ({}x{}, from window: {}) to {path}", g.w, g.h, first.from_window);
+        }
+        let mut window_looks = 0;
+        let look_ms = time(30, Box::new(|| {
+            if eyes.look().unwrap().from_window {
+                window_looks += 1;
+            }
+        }));
+        // Cut a piece out of one look and find it in the next: what a watch does each time.
+        let g = &first.gray;
+        let (pw, ph) = (g.w / 5, g.w / 5);
+        // The most detailed spot on a grid, so the piece isn't plain background.
+        let (px, py) = (0..4)
+            .flat_map(|i| (0..8).map(move |j| (i * (g.w - pw) / 3, j * (g.h - ph) / 7)))
+            .max_by(|a, b| g.crop(a.0, a.1, pw, ph).contrast().total_cmp(&g.crop(b.0, b.1, pw, ph).contrast()))
+            .unwrap();
+        let piece = g.crop(px, py, pw, ph);
+        println!("piece contrast {:.1}", piece.contrast());
+        let next = eyes.look().unwrap();
+        let t = Instant::now();
+        let found = imagematch::find(&next.gray, &piece, Some(g.w.min(g.h)));
+        let find_ms = t.elapsed().as_millis();
+        println!(
+            "{serial}: PNG screenshot (Tap picture) {png_ms} ms | raw adb {raw_ms} ms | \
+             watch look {look_ms} ms ({window_looks}/30 from the mirror window, {}x{}) | \
+             match {find_ms} ms, {found:?} (cut at centre {}, {}), tap would go to {:?}",
+            next.gray.w,
+            next.gray.h,
+            px + pw / 2,
+            py + ph / 2,
+            found.map(|f| next.to_phone(f.x, f.y)),
+        );
+    }
+
+    /// Saves what the mirror window copy looks like: `MP_TEST_SERIAL`, `MP_TEST_DUMP`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn dump_mirror_window() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        let path = std::env::var("MP_TEST_DUMP").expect("set MP_TEST_DUMP");
+        let pid = active_sessions().into_iter().find(|s| s.serial == serial).expect("no mirror").pid;
+        let hwnd = win::mirror_window(pid).expect("no window");
+        let mut g = win::Grabber::new(hwnd);
+        let t = Instant::now();
+        let gray = g.grab().unwrap().expect("not copied");
+        println!("pid {pid} hwnd {hwnd:#x}: {}x{} in {} ms, contrast {:.1}", gray.w, gray.h, t.elapsed().as_millis(), gray.contrast());
+        std::fs::write(&path, imagematch::encode_png_gray(&gray, gray.w.min(gray.h)).unwrap()).unwrap();
+    }
+
+    fn adb_shell(serial: &str, cmd: &str) -> String {
+        let adb = find_adb().expect("adb");
+        let out = new_hidden_command(&adb)
+            .args(["-s", serial, "shell", cmd])
+            .output()
+            .expect("adb shell");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Saves a piece of the phone's screen as a picture:
+    /// `$env:MP_TEST_SERIAL=...; $env:MP_TEST_CUT="x,y,w,h"; $env:MP_TEST_PICTURE="C:\...\piece.png"`.
+    #[test]
+    #[ignore]
+    fn cut_test_picture() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        let rect: Vec<u32> = std::env::var("MP_TEST_CUT")
+            .expect("set MP_TEST_CUT")
+            .split(',')
+            .map(|v| v.trim().parse().unwrap())
+            .collect();
+        let path = std::env::var("MP_TEST_PICTURE").expect("set MP_TEST_PICTURE");
+        let (screen, _) = imagematch::decode_png_gray(&crate::screenshot_png(&serial).unwrap()).unwrap();
+        let piece = screen.crop(rect[0], rect[1], rect[2], rect[3]);
+        let png = imagematch::encode_png_gray(&piece, screen.w.min(screen.h)).unwrap();
+        std::fs::write(&path, png).unwrap();
+        println!("saved {}x{} (contrast {:.1}) to {path}", piece.w, piece.h, piece.contrast());
+    }
+
+    /// TAPS. For an emulator or a spare phone with its mirror open: shows Android's
+    /// Date & time screen for a moment at a random time, and the watch must tap the
+    /// "Use network-provided time" switch (`MP_TEST_PICTURE`, cut with `cut_test_picture`)
+    /// before it goes away. A tap that lands flips the setting, which is put back after.
+    /// `$env:MP_TEST_SHOW_MS="700"` sets how long the screen shows.
+    #[test]
+    #[ignore]
+    fn catch_a_brief_target() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        let path = std::env::var("MP_TEST_PICTURE").expect("set MP_TEST_PICTURE");
+        let show_ms: u64 = std::env::var("MP_TEST_SHOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(700);
+        let (picture, short) = imagematch::decode_png_gray(&std::fs::read(&path).unwrap()).unwrap();
+        let original = adb_shell(&serial, "settings get global auto_time");
+        let mut caught = 0;
+        let rounds = 5u32;
+        for round in 0..rounds {
+            adb_shell(&serial, "input keyevent HOME");
+            thread::sleep(Duration::from_millis(800));
+            let before = adb_shell(&serial, "settings get global auto_time");
+            let cancel = AtomicBool::new(false);
+            let (report, shown_at) = thread::scope(|scope| {
+                let shower = scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(1200 + 450 * round as u64));
+                    adb_shell(&serial, "am start -W -a android.settings.DATE_SETTINGS");
+                    let shown = Instant::now();
+                    thread::sleep(Duration::from_millis(show_ms));
+                    adb_shell(&serial, "input keyevent HOME");
+                    shown
+                });
+                let report = watch_and_tap(&serial, &picture, short, Duration::from_secs(8), false, &cancel);
+                (report.unwrap(), shower.join().unwrap())
+            });
+            thread::sleep(Duration::from_millis(400));
+            let after = adb_shell(&serial, "settings get global auto_time");
+            let flipped = before != after;
+            caught += flipped as u32;
+            let reaction = report
+                .first_tap_at
+                .map(|t| format!("{} ms", t.saturating_duration_since(shown_at).as_millis()))
+                .unwrap_or_else(|| "no tap".to_string());
+            println!(
+                "round {}: shown {show_ms} ms -> tap sent {reaction} after the screen was up, at {:?}; \
+                 setting flipped: {flipped}; best match {:.2}; looked every ~{} ms ({}/{} via mirror window)",
+                round + 1,
+                report.last_spot,
+                report.best_score,
+                report.ms_per_look(),
+                report.window_looks,
+                report.looks,
+            );
+        }
+        adb_shell(&serial, &format!("settings put global auto_time {original}"));
+        adb_shell(&serial, "input keyevent HOME");
+        println!("caught {caught}/{rounds}");
+        assert!(caught > 0);
+    }
+}

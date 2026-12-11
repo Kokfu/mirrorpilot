@@ -91,8 +91,12 @@ impl PictureCapture {
 impl MirrorApp {
     /// Starts cutting a picture for step `step_idx` of the selected automation.
     pub(super) fn start_picture_capture(&mut self, step_idx: usize, serial: String) {
-        let name = match self.automations[self.selected_auto_idx].steps.get(step_idx) {
-            Some(AutomationStep::TapImage { image, .. }) if !image.is_empty() => image.clone(),
+        let name = match self.automations[self.selected_auto_idx]
+            .steps
+            .get_mut(step_idx)
+            .and_then(AutomationStep::picture_mut)
+        {
+            Some(image) if !image.is_empty() => image.clone(),
             _ => format!("Picture {}", self.pictures.len() + 1),
         };
         self.picture_cap = Some(PictureCapture::start(
@@ -202,10 +206,11 @@ impl MirrorApp {
                 match imagematch::save_picture(&cap.name, &piece, short) {
                     Ok(name) => {
                         let (ai, si) = (cap.auto_idx, cap.step_idx);
-                        if let Some(AutomationStep::TapImage { image, .. }) = self
+                        if let Some(image) = self
                             .automations
                             .get_mut(ai)
                             .and_then(|a| a.steps.get_mut(si))
+                            .and_then(AutomationStep::picture_mut)
                         {
                             *image = name.clone();
                         }
