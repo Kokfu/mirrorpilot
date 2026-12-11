@@ -116,6 +116,7 @@ enum WorkerEvent {
         adb_ready: bool,
         scrcpy_ready: bool,
         scrcpy_version: Option<(u32, u32)>,
+        adb_version: Option<String>,
     },
     Toast {
         ok: bool,
@@ -210,6 +211,8 @@ struct MirrorApp {
     scrcpy_ready: bool,
     /// Installed scrcpy (major, minor), when known; gates the optional Settings switches.
     scrcpy_version: Option<(u32, u32)>,
+    /// Installed adb version for Settings, when known (asked once by the worker, then cached).
+    adb_version: Option<String>,
     /// Game key profiles (keymaps.json); whether they are on lives in `sync_ctrl`.
     keymaps: KeyMaps,
     picking_key: bool,
@@ -257,6 +260,7 @@ impl MirrorApp {
                     adb_ready: find_adb().is_some(),
                     scrcpy_ready: find_scrcpy().is_some(),
                     scrcpy_version: adb_mirror::scrcpy_version(),
+                    adb_version: adb_mirror::adb_version(),
                 });
             };
 
@@ -695,6 +699,7 @@ impl MirrorApp {
             adb_ready: find_adb().is_some(),
             scrcpy_ready: find_scrcpy().is_some(),
             scrcpy_version: None,
+            adb_version: None,
             keymaps: load_keymaps(),
             picking_key: false,
             renaming_profile: None,
@@ -812,8 +817,10 @@ impl MirrorApp {
                     adb_ready,
                     scrcpy_ready,
                     scrcpy_version,
+                    adb_version,
                 } => {
                     self.scrcpy_version = scrcpy_version;
+                    self.adb_version = adb_version;
                     self.options.saved_wifi_hosts = saved_wifi_hosts;
                     if self.editing_serial.is_none() {
                         self.options.device_aliases = device_aliases;

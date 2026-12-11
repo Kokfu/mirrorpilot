@@ -285,6 +285,15 @@ impl MirrorApp {
                 });
                 widgets::caption(ui, "Applies to mirror windows you open from now on.");
                 ui.add_space(6.0);
+                let uhid_need = adb_mirror::SCRCPY_FOR_KEYBOARD_UHID;
+                let keyboard_desc = if self.scrcpy_version.is_some_and(|v| v < uhid_need) {
+                    format!(
+                        "Acts as a real keyboard on the phone, even on the lock screen. Needs scrcpy {}.{} or newer.",
+                        uhid_need.0, uhid_need.1
+                    )
+                } else {
+                    "Acts as a real keyboard on the phone, even on the lock screen.".to_string()
+                };
                 let o = &mut self.options;
                 let rows: [(&str, &str, &mut bool); 9] = [
                     (
@@ -306,7 +315,7 @@ impl MirrorApp {
                     ("Borderless windows", "", &mut o.borderless),
                     (
                         "Type with your PC keyboard",
-                        "Acts as a real keyboard on the phone, even on the lock screen.",
+                        &keyboard_desc,
                         &mut o.keyboard_uhid,
                     ),
                     (
@@ -394,24 +403,40 @@ impl MirrorApp {
                 ui.set_width(ui.available_width());
                 widgets::heading(ui, "Phone tools");
                 ui.add_space(4.0);
-                for (name, desc, ok) in [
+                // Versions come with the device refresh (asked once, then cached), not per frame.
+                let recommended = adb_mirror::SCRCPY_RECOMMENDED;
+                let scrcpy_old = self.scrcpy_version.is_some_and(|v| v < recommended);
+                let scrcpy_desc = if scrcpy_old {
+                    format!(
+                        "Shows and controls the phone screen. Older than {}.{}: sound and some settings are left out. Update it with: winget upgrade Genymobile.scrcpy",
+                        recommended.0, recommended.1
+                    )
+                } else {
+                    "Shows and controls the phone screen.".to_string()
+                };
+                for (name, desc, ok, version, old) in [
                     (
                         "Android tools (adb)",
-                        "Talks to your phones over USB and Wi-Fi.",
+                        "Talks to your phones over USB and Wi-Fi.".to_string(),
                         self.adb_ready,
+                        self.adb_version.clone(),
+                        false,
                     ),
                     (
                         "Screen tool (scrcpy)",
-                        "Shows and controls the phone screen.",
+                        scrcpy_desc,
                         self.scrcpy_ready,
+                        self.scrcpy_version.map(|(a, b)| format!("{a}.{b}")),
+                        scrcpy_old,
                     ),
                 ] {
-                    widgets::setting_row(ui, name, desc, |ui| {
-                        if ok {
-                            widgets::pill(ui, Tone::Live, "Found");
-                        } else {
-                            widgets::pill(ui, Tone::Paused, "Missing");
-                        }
+                    widgets::setting_row(ui, name, &desc, |ui| {
+                        let tone = if old { Tone::Paused } else { Tone::Live };
+                        match (ok, version) {
+                            (true, Some(v)) => widgets::pill(ui, tone, &format!("Version {v}")),
+                            (true, None) => widgets::pill(ui, tone, "Found"),
+                            (false, _) => widgets::pill(ui, Tone::Paused, "Missing"),
+                        };
                         false
                     });
                 }
@@ -420,7 +445,11 @@ impl MirrorApp {
                     install_tools = Btn::primary("Install it for me").show(ui).clicked();
                 }
                 widgets::hdivider(ui);
-                widgets::setting_row(ui, "Screenshots", "Saved to Pictures\\ADB Mirror.", |ui| {
+                let shots_desc = format!(
+                    "Saved to Pictures\\{} (the folder keeps its name from before MirrorPilot).",
+                    adb_mirror::brand::SCREENSHOTS_DIR_NAME
+                );
+                widgets::setting_row(ui, "Screenshots", &shots_desc, |ui| {
                     open_shots = Btn::secondary("Open folder")
                         .icon(Icon::Folder)
                         .small()
