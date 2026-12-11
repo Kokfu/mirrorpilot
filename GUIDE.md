@@ -147,7 +147,7 @@ If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the 
 
 ```powershell
 # Diagnostics & device discovery
-mirrorpilot doctor --json
+mirrorpilot doctor --json   # exits 1 if adb or scrcpy is missing; also warns about an old scrcpy, set-aside files and a data folder it cannot write to
 mirrorpilot list --json
 mirrorpilot status --json
 

@@ -217,7 +217,7 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 
 | Task | Command |
 | :-- | :-- |
-| Check the setup | `mirrorpilot doctor --json` |
+| Check the setup (exits 1 if adb or scrcpy is missing) | `mirrorpilot doctor --json` |
 | List phones / full status | `mirrorpilot list --json`, `mirrorpilot status --json` |
 | Mirror all phones, record each to MP4 | `mirrorpilot start --all --record session.mp4 --json` |
 | Arrange and close windows | `mirrorpilot tile --json`, `mirrorpilot stop --all --json` |
@@ -284,11 +284,15 @@ Add `--serial <serial>` (repeatable) to target specific phones; without it, comm
     "adb_path": "...\\platform-tools\\adb.exe",
     "adb_version": "Android Debug Bridge version 1.0.41",
     "agent_paused": true,
+    "data_folder": "...\\adb-mirror",
+    "data_folder_writable": true,
     "online_devices": 3,
     "recommendations": [],
     "scrcpy_found": true,
+    "scrcpy_outdated": false,
     "scrcpy_path": "...\\scrcpy.exe",
     "scrcpy_version": "scrcpy 3.3.1 (demo stand-in)",
+    "set_aside_files": [],
     "unauthorized_devices": 0,
     "version": "0.8.0"
   },

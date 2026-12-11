@@ -17,13 +17,13 @@ Grouped into four builds that touch different code.
 
 | # | Item | Value | Size | Files | Status |
 |---|---|---|---|---|---|
-| A1 | Camera needs scrcpy **2.2**, not 2.0 (`SCRCPY_FOR_CAMERA`); on 2.0/2.1 the flag is passed and scrcpy fails. Docs say "2.0+" in README and GUIDE. | H | S | `src/lib.rs`, `README.md`, `GUIDE.md` | todo |
-| A2 | Version-gate the flags that are always passed: `--no-audio` and `--video-bit-rate` (2.0), `--keyboard=uhid` (2.4). Today scrcpy 1.x fails on every Wi-Fi mirror. | H | S | `src/lib.rs` (`start_mirror` flag block) | todo |
-| A3 | WinGet search picks the first scrcpy folder it finds, not the newest version. | M | S | `src/lib.rs` (WinGet lookup) | todo |
-| A4 | `doctor`: warn when scrcpy is older than the oldest version that mirrors cleanly; report the adb server/client mismatch and multiple adb copies when cheap to detect; report set-aside (`.unreadable-*`) files; say whether the data folder is writable. | M | S–M | `src/lib.rs` (`run_doctor`, `DoctorReport`, new fields only) | todo |
-| A5 | `mirrorpilot doctor` exits 1 when adb or scrcpy is missing (the JSON already says `"ok": false`). | M | S | `src/bin/mirrorpilot.rs` (Doctor arm) | todo |
-| A6 | Settings shows the adb and scrcpy **versions**, not just Found/Missing, and the version each switch needs next to too-old ones. | M | S | `src/bin/mirrorpilot-gui/pages.rs` | todo |
-| A7 | Old name: "Restart ADB Mirror" in the install command, "ADB Mirror" in the MCP `get_status` description and the screenshots-folder text. | L | S | `src/lib.rs`, `src/mcp.rs` (description string only), `pages.rs`, GUI `automations.rs` | todo |
+| A1 | Camera needs scrcpy **2.2**, not 2.0 (`SCRCPY_FOR_CAMERA`); on 2.0/2.1 the flag is passed and scrcpy fails. Docs say "2.0+" in README and GUIDE. | H | S | `src/lib.rs`, `README.md`, `GUIDE.md` | done |
+| A2 | Version-gate the flags that are always passed: `--no-audio` and `--video-bit-rate` (2.0), `--keyboard=uhid` (2.4). Today scrcpy 1.x fails on every Wi-Fi mirror. | H | S | `src/lib.rs` (`start_mirror` flag block) | done |
+| A3 | WinGet search picks the first scrcpy folder it finds, not the newest version. | M | S | `src/lib.rs` (WinGet lookup) | done |
+| A4 | `doctor`: warn when scrcpy is older than the oldest version that mirrors cleanly; report the adb server/client mismatch and multiple adb copies when cheap to detect; report set-aside (`.unreadable-*`) files; say whether the data folder is writable. | M | S–M | `src/lib.rs` (`run_doctor`, `DoctorReport`, new fields only) | done |
+| A5 | `mirrorpilot doctor` exits 1 when adb or scrcpy is missing (the JSON already says `"ok": false`). | M | S | `src/bin/mirrorpilot.rs` (Doctor arm) | done |
+| A6 | Settings shows the adb and scrcpy **versions**, not just Found/Missing, and the version each switch needs next to too-old ones. | M | S | `src/bin/mirrorpilot-gui/pages.rs` | done |
+| A7 | Old name: "Restart ADB Mirror" in the install command, "ADB Mirror" in the MCP `get_status` description and the screenshots-folder text. | L | S | `src/lib.rs`, `src/mcp.rs` (description string only), `pages.rs`, GUI `automations.rs` | done |
 
 ### Build B: camera / second screen / H.265 from the CLI and MCP
 

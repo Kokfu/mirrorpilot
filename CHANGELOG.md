@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Watch picture (fast)** automation step, for things that are on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it at once. With the phone's mirror open it reads the mirror window and taps through Group Control's fast input: on an Android 11 emulator it looked every 40–60 ms and caught a screen shown for only 0.4 s in 5 of 5 tries, where a "Tap picture" screenshot from a phone over Wi-Fi takes 1.2–4 s. Works with any display scaling. Without a mirror it uses uncompressed adb screenshots, which skip the phone's PNG step (quicker over USB and on emulators, about the same over Wi-Fi), so open the mirror for anything quick. **Keep tapping** taps every time the picture shows (falling or moving things) until it's been gone for 3 seconds. Steps can watch for up to an hour, and **Stop** ends them at once. The run log says how often each phone was looked at.
+- **`doctor` checks more**: it says when scrcpy is older than 2.0 (and how to update it), lists settings files that couldn't be read and were set aside in the data folder, and checks that MirrorPilot can save files there. New JSON keys `scrcpy_outdated`, `data_folder`, `data_folder_writable` and `set_aside_files`; the existing keys are unchanged.
+- **Settings › Phone tools shows the versions** of adb and scrcpy instead of just "Found", and marks a scrcpy that is too old. **Type with your PC keyboard** says when it needs a newer scrcpy (2.4).
+
+### Changed
+- **`mirrorpilot doctor` exits with code 1 when adb or scrcpy is missing**, so scripts can check it without reading the JSON (which already said `"ok": false`). The `adb-mirror` launcher behaves the same.
+
+### Fixed
+- **Older scrcpy no longer fails to open a mirror.** The sound, bit-rate and keyboard options are left out when the installed scrcpy is too old for them (scrcpy 1.x failed on every Wi-Fi mirror; the PC keyboard option needs 2.4). With scrcpy 1.x the bit rate is still applied under its old name.
+- **Camera needs scrcpy 2.2**, not 2.0: with 2.0 or 2.1 the mirror is now opened on the phone screen instead of failing, and Settings says so. README and GUIDE are corrected.
+- **When WinGet has several scrcpy versions installed**, MirrorPilot uses the newest one instead of whichever folder it found first.
+- Leftover "ADB Mirror" names: the install window now says "Restart MirrorPilot", and the MCP `get_status` description names MirrorPilot. The screenshots folder keeps its old name (`Pictures\ADB Mirror`), and Settings now says why.
 
 ## [0.8.0] - 2026-12-11
 
