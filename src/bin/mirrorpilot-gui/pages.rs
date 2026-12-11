@@ -460,6 +460,9 @@ impl MirrorApp {
             });
             ui.add_space(12.0);
 
+            self.backup_section(ui, &p);
+            ui.add_space(12.0);
+
             // About.
             widgets::section(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
