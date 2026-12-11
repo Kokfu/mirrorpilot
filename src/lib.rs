@@ -1287,10 +1287,11 @@ fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
     let mut physical = None;
     for line in output.lines() {
         let trimmed = line.trim();
-        let dims = trimmed.rsplit(':').next()?.trim();
+        // A line without "WxH" is skipped, not the end of the parse.
+        let dims = trimmed.rsplit(':').next().unwrap_or("").trim();
         let mut parts = dims.split('x');
-        let w = parts.next()?.trim().parse::<u32>().ok();
-        let h = parts.next()?.trim().parse::<u32>().ok();
+        let w = parts.next().and_then(|v| v.trim().parse::<u32>().ok());
+        let h = parts.next().and_then(|v| v.trim().parse::<u32>().ok());
         if let (Some(w), Some(h)) = (w, h) {
             if w > 0 && h > 0 {
                 if trimmed.to_ascii_lowercase().starts_with("override") {
@@ -3495,6 +3496,26 @@ mod tests {
             Some((720, 1600))
         );
         assert_eq!(parse_wm_size("invalid output"), None);
+    }
+
+    #[test]
+    fn wm_size_skips_lines_without_a_size() {
+        assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
+        assert_eq!(
+            parse_wm_size("Physical size: 1440x3120\r\nOverride size: 1080x2340\r\n"),
+            Some((1080, 2340))
+        );
+        // An unrelated line before and after no longer ends the parse.
+        assert_eq!(
+            parse_wm_size("WARNING: linker: something\nPhysical size: 1080x2400\nDone\n"),
+            Some((1080, 2400))
+        );
+        assert_eq!(
+            parse_wm_size("Notice\nPhysical size: 1080x2400\nOverride size: 720x1600\nend\n"),
+            Some((720, 1600))
+        );
+        assert_eq!(parse_wm_size(""), None);
+        assert_eq!(parse_wm_size("\n\n"), None);
     }
 
     #[test]
