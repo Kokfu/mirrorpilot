@@ -309,14 +309,26 @@ pub struct StatusReport {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(local) = env::var("LOCALAPPDATA") {
-        let dir = PathBuf::from(local).join(brand::DATA_DIR_NAME);
-        let _ = fs::create_dir_all(&dir);
-        return dir;
-    }
-    let dir = env::temp_dir().join(brand::DATA_DIR_NAME);
-    let _ = fs::create_dir_all(&dir);
+    let dir = match env::var("LOCALAPPDATA") {
+        Ok(local) => PathBuf::from(local).join(brand::DATA_DIR_NAME),
+        Err(_) => env::temp_dir().join(brand::DATA_DIR_NAME),
+    };
+    create_dir_once(&dir);
     dir
+}
+
+/// `create_dir_all` once per process per folder (retried until it succeeds).
+fn create_dir_once(dir: &Path) {
+    static CREATED: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    let created = CREATED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if created.lock().is_ok_and(|set| set.contains(dir)) {
+        return;
+    }
+    if fs::create_dir_all(dir).is_ok() {
+        if let Ok(mut set) = created.lock() {
+            set.insert(dir.to_path_buf());
+        }
+    }
 }
 
 pub fn logs_dir() -> PathBuf {
