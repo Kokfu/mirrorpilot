@@ -138,6 +138,7 @@ enum WorkerEvent {
         name: String,
         cancelled: bool,
         steps_executed: usize,
+        failed_steps: usize,
     },
     /// The user picked an APK in the file dialog opened from the selection bar.
     ApkChosen {
@@ -954,15 +955,18 @@ impl MirrorApp {
                     name,
                     cancelled,
                     steps_executed,
+                    failed_steps,
                 } => {
                     self.auto_running = false;
                     self.auto_active_step = None;
                     let msg = if cancelled {
                         format!("Stopped '{name}' after {steps_executed} step(s)")
+                    } else if failed_steps > 0 {
+                        format!("Finished '{name}' with {failed_steps} failed step(s). See Last run below the steps.")
                     } else {
                         format!("Completed '{name}' ({steps_executed} step(s))")
                     };
-                    self.set_toast(!cancelled, msg);
+                    self.set_toast(!cancelled && failed_steps == 0, msg);
                 }
                 WorkerEvent::McpTest(result) => {
                     self.agents_ui.test = agents_page::TestState::Done(result);
@@ -1018,6 +1022,10 @@ impl MirrorApp {
             self.set_toast(false, "Add at least one step (or Record actions) first.");
             return;
         }
+        if let Some(problem) = adb_mirror::automation::problems(&auto).into_iter().next() {
+            self.set_toast(false, format!("Can't run '{}' yet. {problem}", auto.name.trim()));
+            return;
+        }
 
         self.auto_running = true;
         self.auto_run_logs.clear();
@@ -1045,6 +1053,7 @@ impl MirrorApp {
                 },
             );
             let _ = evt_tx.send(WorkerEvent::AutomationFinished {
+                failed_steps: report.logs.iter().filter(|l| !l.ok).count(),
                 name: report.automation_name,
                 cancelled: report.cancelled,
                 steps_executed: report.steps_executed,
