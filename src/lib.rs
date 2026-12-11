@@ -1558,6 +1558,44 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
     Ok(devices)
 }
 
+/// Serials of the online phones (state `device`), in `adb devices` order: the same phones
+/// and order as `list_devices()` with `online`, without the per-phone queries and files.
+pub fn online_serials() -> Result<Vec<String>, String> {
+    let adb = find_adb().ok_or_else(|| {
+        "adb executable not found in PATH or WinGet packages. Please install Android Platform Tools."
+            .to_string()
+    })?;
+    let output = new_hidden_command(&adb)
+        .args(["devices", "-l"])
+        .output()
+        .map_err(|e| format!("Failed to run adb: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "adb devices failed".to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok(parse_online_serials(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The line rules of `list_devices`, keeping only serials whose state is `device`.
+fn parse_online_serials(stdout: &str) -> Vec<String> {
+    let mut serials = Vec::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("List of devices") || line.starts_with('*') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if let (Some(serial), Some("device")) = (parts.next(), parts.next()) {
+            serials.push(serial.to_string());
+        }
+    }
+    serials
+}
+
 pub fn get_status() -> Result<StatusReport, String> {
     let devices = list_devices()?;
     let sessions = active_sessions();
@@ -3551,6 +3589,26 @@ mod tests {
         );
         assert_eq!(parse_wm_size(""), None);
         assert_eq!(parse_wm_size("\n\n"), None);
+    }
+
+    #[test]
+    fn online_serials_follow_adb_devices_order() {
+        let out = "* daemon not running; starting now at tcp:5037\r\n\
+                   * daemon started successfully\r\n\
+                   List of devices attached\r\n\
+                   R58M123ABC             device usb:1-1 product:a52 model:SM_A525F device:a52q transport_id:3\r\n\
+                   192.168.1.20:5555      offline transport_id:4\r\n\
+                   emulator-5554          device product:sdk model:sdk device:emu transport_id:1\r\n\
+                   0123456789             unauthorized usb:1-2 transport_id:5\r\n\
+                   lonely\r\n\
+                   adb-XYZ._adb-tls-connect._tcp device transport_id:6\r\n\
+                   \r\n";
+        assert_eq!(
+            parse_online_serials(out),
+            ["R58M123ABC", "emulator-5554", "adb-XYZ._adb-tls-connect._tcp"]
+        );
+        assert!(parse_online_serials("List of devices attached\n\n").is_empty());
+        assert!(parse_online_serials("").is_empty());
     }
 
     #[test]

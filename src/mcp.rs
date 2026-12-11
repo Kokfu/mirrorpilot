@@ -46,10 +46,9 @@ fn check_scope(serials: &[String]) -> Result<(), String> {
 }
 
 fn online_in_scope() -> Result<Vec<String>, String> {
-    Ok(list_devices()?
+    Ok(crate::online_serials()?
         .into_iter()
-        .filter(|d| d.online && in_scope(&d.serial))
-        .map(|d| d.serial)
+        .filter(|s| in_scope(s))
         .collect())
 }
 
