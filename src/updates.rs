@@ -212,9 +212,7 @@ pub fn interpret_curl(exit_code: Option<i32>, stdout: &str) -> Result<String, St
         Some(6) => return Err("no internet connection, or the name couldn't be looked up".into()),
         Some(7) => return Err("couldn't reach GitHub; you may be offline".into()),
         Some(28) => return Err("GitHub didn't answer in time".into()),
-        Some(35) | Some(60) => {
-            return Err("the secure connection to GitHub failed".into())
-        }
+        Some(35) | Some(60) => return Err("the secure connection to GitHub failed".into()),
         Some(n) => return Err(format!("the download tool stopped with error {n}")),
         None => return Err("the download tool was stopped".into()),
     }
@@ -245,7 +243,14 @@ pub fn fetch_latest(api_url: &str) -> Result<Release, String> {
     let out = crate::new_hidden_command(&curl)
         // -q first: ignore any .curlrc, so nothing else is added to the request.
         .args(["-q", "--silent", "--show-error", "--location"])
-        .args(["--proto", "=https", "--proto-redir", "=https", "--max-redirs", "3"])
+        .args([
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "3",
+        ])
         .args(["--max-time", &TIMEOUT_SECS.to_string()])
         .args(["--max-filesize", "2000000"])
         .args(["-H", &format!("User-Agent: {USER_AGENT}")])
@@ -269,7 +274,10 @@ pub fn parse_scrcpy_full_version(first_line: &str) -> Option<String> {
 /// Installed scrcpy version with every part ("3.3.4"), `None` when scrcpy isn't found.
 pub fn installed_scrcpy_version() -> Option<String> {
     let path = crate::find_scrcpy()?;
-    let out = crate::new_hidden_command(&path).arg("--version").output().ok()?;
+    let out = crate::new_hidden_command(&path)
+        .arg("--version")
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .next()
@@ -336,7 +344,10 @@ mod tests {
     fn reads_tag_and_page_from_a_release() {
         let r = parse_release(LATEST_APP).unwrap();
         assert_eq!(r.tag, "v0.9.0");
-        assert_eq!(r.url, "https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0");
+        assert_eq!(
+            r.url,
+            "https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0"
+        );
         assert_eq!(parse_release(LATEST_SCRCPY).unwrap().tag, "v3.3.4");
     }
 
@@ -350,8 +361,12 @@ mod tests {
 
     #[test]
     fn only_plain_github_pages_are_opened() {
-        assert!(is_safe_github_url("https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0"));
-        assert!(is_safe_github_url("https://github.com/Genymobile/scrcpy/releases/tag/v3.3.4"));
+        assert!(is_safe_github_url(
+            "https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0"
+        ));
+        assert!(is_safe_github_url(
+            "https://github.com/Genymobile/scrcpy/releases/tag/v3.3.4"
+        ));
         for bad in [
             "http://github.com/Kokfu/mirrorpilot",
             "https://github.com.evil.example/x",
@@ -380,15 +395,24 @@ mod tests {
         assert!(!is_newer("v0.8.0", "0.8.0"));
         assert!(!is_newer("0.8", "0.8.0"), "missing parts are 0");
         assert!(!is_newer("v0.7.9", "0.8.0"));
-        assert!(is_newer("0.9.0", "0.9.0-beta.1"), "release after its pre-release");
+        assert!(
+            is_newer("0.9.0", "0.9.0-beta.1"),
+            "release after its pre-release"
+        );
         assert!(!is_newer("0.9.0-beta.1", "0.9.0"));
-        assert!(!is_newer("0.9.0+build5", "0.9.0"), "build metadata isn't newer");
+        assert!(
+            !is_newer("0.9.0+build5", "0.9.0"),
+            "build metadata isn't newer"
+        );
         assert!(!is_newer("nightly", "0.8.0"), "unreadable is never newer");
         assert!(is_newer("v3.3.4", "3.3"));
         assert!(!is_newer("v3.3.4", "3.3.4"));
         assert_eq!(
             parse_version("V2.4rc1"),
-            Some(Version { numbers: vec![2, 4], prerelease: false })
+            Some(Version {
+                numbers: vec![2, 4],
+                prerelease: false
+            })
         );
     }
 
@@ -404,14 +428,25 @@ mod tests {
                 url: "https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0".into(),
             }
         );
-        assert_eq!(s.describe("MirrorPilot"), "MirrorPilot 0.9.0 is available (you have 0.8.0).");
+        assert_eq!(
+            s.describe("MirrorPilot"),
+            "MirrorPilot 0.9.0 is available (you have 0.8.0)."
+        );
         assert!(s.download_url().is_some());
         let s = status_for(Some("0.9.0"), &app);
-        assert_eq!(s.describe("MirrorPilot"), "MirrorPilot 0.9.0: you're up to date.");
+        assert_eq!(
+            s.describe("MirrorPilot"),
+            "MirrorPilot 0.9.0: you're up to date."
+        );
         assert!(s.download_url().is_none());
         let s = status_for(None, &parse_release(LATEST_SCRCPY).unwrap());
-        assert_eq!(s.describe("scrcpy"), "scrcpy isn't installed; the latest is 3.3.4.");
-        let f = UpdateStatus::Failed { reason: "no release has been published yet".into() };
+        assert_eq!(
+            s.describe("scrcpy"),
+            "scrcpy isn't installed; the latest is 3.3.4."
+        );
+        let f = UpdateStatus::Failed {
+            reason: "no release has been published yet".into(),
+        };
         assert_eq!(
             f.describe("MirrorPilot"),
             "MirrorPilot: couldn't check (no release has been published yet)."
@@ -426,12 +461,20 @@ mod tests {
             interpret_curl(Some(0), "{\"message\":\"Not Found\"}\n404").unwrap_err(),
             "no release has been published yet"
         );
-        assert!(interpret_curl(Some(0), "{}\n403").unwrap_err().contains("try again later"));
-        assert!(interpret_curl(Some(0), "{}\n500").unwrap_err().contains("500"));
+        assert!(interpret_curl(Some(0), "{}\n403")
+            .unwrap_err()
+            .contains("try again later"));
+        assert!(interpret_curl(Some(0), "{}\n500")
+            .unwrap_err()
+            .contains("500"));
         assert!(interpret_curl(Some(0), "").is_err());
-        assert!(interpret_curl(Some(6), "").unwrap_err().contains("internet"));
+        assert!(interpret_curl(Some(6), "")
+            .unwrap_err()
+            .contains("internet"));
         assert!(interpret_curl(Some(7), "").unwrap_err().contains("offline"));
-        assert!(interpret_curl(Some(28), "").unwrap_err().contains("in time"));
+        assert!(interpret_curl(Some(28), "")
+            .unwrap_err()
+            .contains("in time"));
         assert!(interpret_curl(None, "").is_err());
     }
 
@@ -453,7 +496,10 @@ mod tests {
         assert!(daily_check_due(true, 0, now));
         assert!(!daily_check_due(true, now - 3600, now));
         assert!(daily_check_due(true, now - DAILY_SECS, now));
-        assert!(daily_check_due(true, now + 999, now), "a clock set back doesn't block it");
+        assert!(
+            daily_check_due(true, now + 999, now),
+            "a clock set back doesn't block it"
+        );
     }
 
     #[test]

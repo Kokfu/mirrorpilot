@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod agents_page;
 mod automations;
 mod devices;
+mod diagnostics;
 mod icons;
 mod mark_raster;
 mod onboarding;
@@ -266,7 +267,7 @@ impl MirrorApp {
             };
 
             while let Ok(cmd) = cmd_rx.recv() {
-                match cmd {
+                let handle = || match cmd {
                     WorkerCmd::Refresh => emit_refresh(&evt_tx),
                     WorkerCmd::Start {
                         serial,
@@ -627,6 +628,16 @@ impl MirrorApp {
                             });
                         }
                     },
+                };
+                // A panic in one command is logged and shown; the worker carries on.
+                let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(handle));
+                if let Err(payload) = handled {
+                    let msg =
+                        adb_mirror::applog::caught_panic("the background worker", payload.as_ref());
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        ok: false,
+                        message: diagnostics::panic_toast(&msg),
+                    });
                 }
                 ctx.request_repaint();
             }
@@ -750,9 +761,14 @@ impl MirrorApp {
     }
 
     fn set_toast(&mut self, ok: bool, message: impl Into<String>) {
+        let message = message.into();
+        // Errors go to the app log (quoted text left out), once per message in a row.
+        if !ok && self.toast.as_ref().is_none_or(|t| t.message != message) {
+            adb_mirror::applog::shown_error(&message);
+        }
         self.toast = Some(Toast {
             ok,
-            message: message.into(),
+            message,
             created: Instant::now(),
         });
     }
@@ -1043,6 +1059,8 @@ impl MirrorApp {
         let ctx_clone = ctx.clone();
 
         thread::spawn(move || {
+            // A panic during the run still ends it in the app, with an error toast.
+            let _guard = diagnostics::RunPanicGuard::new(&evt_tx, &ctx_clone, &auto.name);
             let report = run_automation(
                 &auto,
                 &serials,
@@ -1058,6 +1076,17 @@ impl MirrorApp {
                     ctx_clone.request_repaint();
                 },
             );
+            adb_mirror::applog::info(&format!(
+                "Automation '{}' finished: {} step(s) run, {} failed{}",
+                report.automation_name,
+                report.steps_executed,
+                report.logs.iter().filter(|l| !l.ok).count(),
+                if report.cancelled {
+                    ", stopped by the user"
+                } else {
+                    ""
+                }
+            ));
             let _ = evt_tx.send(WorkerEvent::AutomationFinished {
                 failed_steps: report.logs.iter().filter(|l| !l.ok).count(),
                 name: report.automation_name,
@@ -1087,6 +1116,7 @@ impl eframe::App for MirrorApp {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_events();
+        self.diagnostics_frame(ctx);
         self.picture_capture_window(ctx);
 
         // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time
@@ -1293,6 +1323,7 @@ fn make_app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    adb_mirror::applog::install_panic_hook(brand::GUI_NAME);
     if !acquire_single_instance_or_focus() {
         return Ok(());
     }

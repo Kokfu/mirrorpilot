@@ -316,8 +316,8 @@ fn read_windows_version() -> Option<String> {
 thread_local! {
     /// Set while this thread's panic hook runs, so a panic inside it can't recurse.
     static IN_HOOK: Cell<bool> = const { Cell::new(false) };
-    /// File name of the crash report written for this thread's latest panic.
-    static LAST_REPORT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// This thread's latest panic: its crash report's file name (when saved) and message.
+    static LAST_PANIC: RefCell<Option<(Option<String>, String)>> = const { RefCell::new(None) };
 }
 
 /// Installs the panic hook that writes crash reports. Call it first thing in `main`;
@@ -350,13 +350,12 @@ pub fn install_panic_hook(program: &'static str) {
                 backtrace: &backtrace,
             });
             let saved = write_crash_report_in(&crate::logs_dir(), unix, &text);
-            LAST_REPORT.with(|r| {
-                *r.borrow_mut() = saved
-                    .as_ref()
-                    .ok()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned());
-            });
+            let saved_name = saved
+                .as_ref()
+                .ok()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            LAST_PANIC.with(|r| *r.borrow_mut() = Some((saved_name, message.clone())));
             let report = match &saved {
                 Ok(p) => p
                     .file_name()
@@ -453,7 +452,9 @@ fn crash_key(name: &str) -> Option<(String, u32)> {
         None => return None,
     };
     let valid = stamp.len() == 15
-        && stamp.char_indices().all(|(i, c)| if i == 8 { c == '-' } else { c.is_ascii_digit() });
+        && stamp
+            .char_indices()
+            .all(|(i, c)| if i == 8 { c == '-' } else { c.is_ascii_digit() });
     valid.then(|| (stamp.to_string(), seq))
 }
 
@@ -520,8 +521,20 @@ pub fn acknowledge_crash(report: &str) -> Result<(), String> {
 /// seen (the user is told now, not on the next start) and returns the panic message,
 /// shortened for a toast.
 pub fn caught_panic(context: &str, payload: &(dyn std::any::Any + Send)) -> String {
-    let message = panic_payload_text(payload);
-    let report = LAST_REPORT.with(|r| r.borrow_mut().take());
+    recover(context, Some(panic_payload_text(payload)))
+}
+
+/// Like [`caught_panic`], from a drop guard while the thread unwinds (the payload isn't
+/// at hand there, so the message comes from the panic hook).
+pub fn recovered_panic(context: &str) -> String {
+    recover(context, None)
+}
+
+fn recover(context: &str, message: Option<String>) -> String {
+    let (report, hook_message) = LAST_PANIC
+        .with(|r| r.borrow_mut().take())
+        .unwrap_or((None, "(no message)".to_string()));
+    let message = message.unwrap_or(hook_message);
     error(&format!(
         "Caught a panic in {context}; the app carried on: {}",
         redact_quoted(&message)
@@ -534,13 +547,6 @@ pub fn caught_panic(context: &str, payload: &(dyn std::any::Any + Send)) -> Stri
         short.push('…');
     }
     short
-}
-
-/// Marks this thread's latest crash report as seen (a panic the app recovered from).
-pub fn acknowledge_last_report_on_this_thread() {
-    if let Some(name) = LAST_REPORT.with(|r| r.borrow_mut().take()) {
-        let _ = acknowledge_crash(&name);
-    }
 }
 
 #[cfg(test)]
@@ -578,7 +584,10 @@ mod tests {
             format_line(0, Level::Info, "  started  "),
             "1970-01-01T00:00:00Z  INFO   started"
         );
-        assert_eq!(format_line(0, Level::Warn, "x"), "1970-01-01T00:00:00Z  WARN   x");
+        assert_eq!(
+            format_line(0, Level::Warn, "x"),
+            "1970-01-01T00:00:00Z  WARN   x"
+        );
     }
 
     #[test]
@@ -587,8 +596,14 @@ mod tests {
             redact_quoted("Tapped 'my secret' on 0/2 (abc: not found)"),
             "Tapped '…' on 0/2 (abc: not found)"
         );
-        assert_eq!(redact_quoted("Couldn't save settings: disk full"), "Couldn't save settings: disk full");
-        assert_eq!(redact_quoted("Can't run \"Login\" yet. It's empty"), "Can't run \"…\" yet. It's empty");
+        assert_eq!(
+            redact_quoted("Couldn't save settings: disk full"),
+            "Couldn't save settings: disk full"
+        );
+        assert_eq!(
+            redact_quoted("Can't run \"Login\" yet. It's empty"),
+            "Can't run \"…\" yet. It's empty"
+        );
         assert_eq!(redact_quoted("Search “hello” failed"), "Search “…” failed");
         assert_eq!(redact_quoted("an 'unclosed quote"), "an 'unclosed quote");
         assert_eq!(redact_quoted("'don't' stop"), "'…' stop");
@@ -685,6 +700,16 @@ mod tests {
         assert!(crash_key("crash-2026121x-090503.txt").is_none());
         assert!(crash_key("crash-20261212-090503-x.txt").is_none());
         assert!(crash_key("crash-20261212-090503.log").is_none());
+    }
+
+    #[test]
+    fn caught_panics_give_a_short_message() {
+        let payload = std::panic::catch_unwind(|| panic!("worker broke")).unwrap_err();
+        assert_eq!(caught_panic("test", payload.as_ref()), "worker broke");
+        let long: Box<dyn std::any::Any + Send> = Box::new("x".repeat(500));
+        let short = caught_panic("test", long.as_ref());
+        assert_eq!(short.chars().count(), 161);
+        assert!(short.ends_with('…'));
     }
 
     #[test]

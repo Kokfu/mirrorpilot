@@ -98,11 +98,16 @@ pub fn build_report() -> String {
     line(format!(
         "scrcpy: {}{}",
         match (&doctor.scrcpy_found, &doctor.scrcpy_version) {
-            (true, Some(v)) => crate::updates::parse_scrcpy_full_version(v).unwrap_or_else(|| v.clone()),
+            (true, Some(v)) =>
+                crate::updates::parse_scrcpy_full_version(v).unwrap_or_else(|| v.clone()),
             (true, None) => "found, version unknown".to_string(),
             (false, _) => "missing".to_string(),
         },
-        if doctor.scrcpy_outdated { " (too old)" } else { "" }
+        if doctor.scrcpy_outdated {
+            " (too old)"
+        } else {
+            ""
+        }
     ));
     line(format!(
         "Data folder: {} ({})",
@@ -129,16 +134,17 @@ pub fn build_report() -> String {
     ));
     line(format!(
         "AI agents: {}",
-        if doctor.agent_paused { "paused" } else { "allowed" }
+        if doctor.agent_paused {
+            "paused"
+        } else {
+            "allowed"
+        }
     ));
     line(format!(
         "Update check: {}",
         if cfg.check_updates { "on" } else { "off" }
     ));
-    line(format!(
-        "Set-aside files: {}",
-        doctor.set_aside_files.len()
-    ));
+    line(format!("Set-aside files: {}", doctor.set_aside_files.len()));
     let crashes = applog::crash_reports();
     line(format!(
         "Crash reports: {}{}",
@@ -177,7 +183,10 @@ mod tests {
         let reps = vec![
             ("R58M".to_string(), "phone 1".to_string()),
             ("R58M12345".to_string(), "phone 2".to_string()),
-            ("C:\\Users\\kim\\AppData\\Local".to_string(), "%LOCALAPPDATA%".to_string()),
+            (
+                "C:\\Users\\kim\\AppData\\Local".to_string(),
+                "%LOCALAPPDATA%".to_string(),
+            ),
             ("ab".to_string(), "x".to_string()),
             ("".to_string(), "y".to_string()),
         ];
