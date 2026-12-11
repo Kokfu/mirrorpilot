@@ -294,10 +294,7 @@ fn steps_using_picture(automations: &[Automation], name: &str, this: (usize, usi
         .enumerate()
         .flat_map(|(ai, a)| a.steps.iter().enumerate().map(move |(si, s)| ((ai, si), s)))
         .filter(|(at, step)| {
-            *at != this
-                && matches!(step,
-                    AutomationStep::TapImage { image, .. } | AutomationStep::WatchImage { image, .. }
-                        if image.eq_ignore_ascii_case(name))
+            *at != this && step.picture().is_some_and(|image| image.eq_ignore_ascii_case(name))
         })
         .count()
 }

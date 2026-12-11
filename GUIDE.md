@@ -72,14 +72,28 @@ Open **Automations** to build routines that run on several phones at once:
    - **Tap text** / **Tap if shown** / **Wait for text**: find buttons by their visible label, so they work on any screen size. *Tap if shown* skips quietly when the text isn't there (handy for pop-ups).
    - **Tap picture**: for buttons with no text (game buttons, icons). Click **`Cut out…`**: MirrorPilot takes a screenshot of the first phone and you drag a box around the button. The step waits up to the time you set (10 s by default) for that picture to appear and taps its centre. It still finds the picture on phones with a different screen size. Tick **Skip if not seen** for optional pop-ups. Pictures are kept in the data folder's `pictures` folder. Cutting out a picture under a name that's already saved asks first, because every step that uses that name will look for the new picture.
    - **Watch picture (fast)**: for things on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it the moment it shows. Open the phone's mirror first: it then reads the mirror window, which is much quicker than screenshots over Wi-Fi. Tick **Keep tapping** for falling or moving things: it taps every time the picture shows until it's been gone for 3 seconds. A step can watch for up to an hour, and **`Stop`** ends it at once.
+   - **If picture shown** / **If text shown**, **Else**, **End if**: do something only where it's needed. Adding an **If** also adds its **End if**; move the steps that belong to it in between with **↑ ↓** (they're indented, with a line on the left). Each phone is checked on its own: the steps inside the If run only on the phones where the picture or text shows (it looks for up to 3 seconds by default; set **look**), and the steps after **Else** run on the other phones. After **End if** every phone carries on together. An If can sit inside another one. A step that no phone reaches shows as *skipped* in **Last run**, not as failed. For example, to claim a reward where there is one and close the screen everywhere else:
+
+     ```
+     If picture shown   'Claim'
+         Tap picture    'Claim'
+     Else
+         Key            BACK
+     End if
+     ```
+
+     An If without its End if, or an Else or End if without an If, is marked in red and **`Run`** won't start until it's fixed.
+   - **Wait until picture gone**: waits until a picture is no longer on screen, such as a loading circle or a pop-up that closes by itself. Tick **Fine if it stays** when it doesn't matter.
    - **Scroll**, **Type**, **Key**, **Wait**, **Screenshot**. Reorder with **↑ ↓**, copy a step with **`Duplicate`**, remove with **✕**.
 
    A step that isn't set up yet (no picture chosen, no text to look for, no web address) says so in red, and **`Run`** tells you the first one to fix. **Description** under the name is for a note on what the automation does.
 6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON. **Import** takes pasted JSON or a `.json` file (**`From file…`**). **`Delete`** asks before removing an automation.
 7. **When a run ends**, the message says whether every step worked, or how many failed; **Last run** below the steps shows each one. A failed step doesn't stop the run: the next step still runs. (**Skip if not seen** only decides whether a missing picture counts as failed.)
-8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. Each save keeps the previous version as `automations.backup.json`.
+8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. `run` exits with code 0 only when every step worked: when any step failed, it exits with 1 and its `--json` reply has `"ok": false` and `failed_steps` (how many failed); without `--json` it lists the failed steps and why. Each save keeps the previous version as `automations.backup.json`.
 
 > **Going back to ADB Mirror 0.7?** 0.7 doesn't know the **Tap picture** step and would replace a file that contains one with its starter automations. Export your automations first, or copy `automations.for-0.7.json` (kept up to date by 0.8 while you use Tap picture, with those steps left out) over `automations.json` before you start 0.7.
+>
+> **Going back to MirrorPilot 0.8?** 0.8 can't read automations that use **If** blocks or **Wait until picture gone**. It doesn't lose them: it moves `automations.json` aside in the data folder and starts with its starter automations. **Export** your automations before you go back; the ones without these steps can be imported into 0.8 again. `automations.for-0.7.json` (written while you use these steps, with picture steps and whole If blocks left out) also opens in 0.8.
 
 ### Settings › Mirroring: what the mirror window shows
 
@@ -217,6 +231,10 @@ mirrorpilot agent-pause on --json
 mirrorpilot agent-pause off --json
 mirrorpilot mcp
 mirrorpilot gui
+
+# Back up and restore (see "Back up and restore" in section 9)
+mirrorpilot backup --json
+mirrorpilot restore MirrorPilot-backup-2026-12-12.mpbackup --only settings,automations --add --json
 ```
 
 ### Giving Other AI Agents Instructions (e.g., `CLAUDE.md` / `.cursorrules`)
@@ -250,5 +268,18 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ### If a settings or automations file can't be read
 
 MirrorPilot never overwrites a data file it can't read. It renames it to `<name>.unreadable-<date>-<time>` (UTC) in the data folder, carries on with default settings or the starter automations, and tells you: a banner on **Devices** (**`Open folder`** shows the file), a `"warnings"` list in `--json` replies, and a `Warning:` line on stderr. To get your data back, fix the JSON in that file (or send it with a bug report) and rename it back while MirrorPilot is closed. **`Dismiss`** hides the banner for that file.
+
+### Back up and restore
+
+**Settings › Backup › Back up…** (or `mirrorpilot backup`) saves one file, `MirrorPilot-backup-<date>.mpbackup`, with your settings, automations, saved pictures, game key sets and agent permissions. Logs, live sessions, the agent activity log and set-aside files are left out.
+
+**Restore…** (or `mirrorpilot restore <file>`) first checks the file and shows what's in it, then lets you choose the parts:
+
+- **Agent permissions are off unless you tick them** (on the command line: `--only …,agents`), because restoring them can change what AI agents may do on your phones.
+- **Replace mine** puts the backup's automations in place of yours, and its pictures replace saved ones with the same name. **Add to mine** (`--add`) adds them next to yours with new ids; a picture whose name you already use is kept as `name 2` and the added automations use it. Identical pictures are left alone.
+- **Before anything is replaced**, the current files are copied to `before-restore-<date>-<time>` (UTC) in the data folder, so you can go back by copying them in while MirrorPilot is closed.
+- **Saved notes and PINs are encrypted for your Windows account.** On another PC or Windows account they are restored as stored but can't be read there, so type them again.
+
+After a restore in the app, settings, automations, pictures and game keys show at once. After `mirrorpilot restore`, close and reopen MirrorPilot if it was open. Only backup files made by MirrorPilot are accepted (a file from a newer version asks you to update first), and a restore only ever writes inside the data folder.
 
 To uninstall, use **Settings › Apps › MirrorPilot**, or run `uninstall.ps1` in the program folder. It keeps your data unless you type `YES` (or pass `-RemoveData`).
