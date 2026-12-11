@@ -478,7 +478,7 @@ impl MirrorApp {
                 ui,
                 p,
                 "Install apps & run automations",
-                "Install APK files, run your saved automations",
+                "Install APK files, run your saved automations (running them also needs Control phones)",
                 Some(&mut perms.install_and_automations),
             );
             widgets::hdivider(ui);
@@ -528,9 +528,16 @@ impl MirrorApp {
                         serials.push((s.clone(), format!("{s} (not connected)")));
                     }
                 }
+                // An empty list means "all phones", so the last phone can't be unticked.
+                const LAST_PHONE_HINT: &str = "To block every phone, use Pause or turn off Control phones. To allow every phone, tick All phones.";
                 for (serial, name) in serials {
                     let mut on = perms.only_serials.contains(&serial);
-                    if ui.checkbox(&mut on, name).changed() {
+                    let last = on && perms.only_serials.len() == 1;
+                    if ui
+                        .add_enabled(!last, egui::Checkbox::new(&mut on, name))
+                        .on_disabled_hover_text(LAST_PHONE_HINT)
+                        .changed()
+                    {
                         if on {
                             perms.only_serials.push(serial);
                         } else {
@@ -538,6 +545,9 @@ impl MirrorApp {
                         }
                         changed = true;
                     }
+                }
+                if perms.only_serials.len() == 1 {
+                    widgets::caption(ui, LAST_PHONE_HINT);
                 }
             }
             ui.add_space(14.0);
