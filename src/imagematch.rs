@@ -6,6 +6,7 @@
 //! picture records the screen it came from, so it is rescaled for phones with a different
 //! resolution. The only image code is the PNG decoder eframe already links.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -46,16 +47,25 @@ impl Gray {
 
     /// The part of the picture inside the rectangle, clamped to the picture.
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Gray {
+        let mut out = Gray { w: 0, h: 0, px: Vec::new() };
+        self.crop_into(x, y, w, h, &mut out);
+        out
+    }
+
+    /// Like `crop`, into `out`, reusing its memory.
+    pub fn crop_into(&self, x: u32, y: u32, w: u32, h: u32, out: &mut Gray) {
         let x = x.min(self.w);
         let y = y.min(self.h);
         let w = w.min(self.w - x);
         let h = h.min(self.h - y);
-        let mut px = Vec::with_capacity((w * h) as usize);
+        let px = &mut out.px;
+        px.clear();
+        px.reserve((w * h) as usize);
         for row in y..y + h {
             let start = (row * self.w + x) as usize;
             px.extend_from_slice(&self.px[start..start + w as usize]);
         }
-        Gray::new(w, h, px)
+        (out.w, out.h) = (w, h);
     }
 
     /// Resizes by averaging the source pixels under each new pixel (nearest when enlarging).
@@ -207,8 +217,9 @@ pub fn encode_png_gray(g: &Gray, screen_short_side: u32) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-/// Similarity of `t` (with precomputed mean / norm) at (`x`, `y`) in `s`, using integral images.
-fn zncc_at(s: &Gray, ii: &Integral, t: &Gray, t_mean: f32, t_norm: f32, x: u32, y: u32) -> f32 {
+/// Similarity of `tm` at (`x`, `y`) in `s`, using integral images.
+fn zncc_at(s: &Gray, ii: &Integral, tm: &Template, x: u32, y: u32) -> f32 {
+    let (t, t_mean, t_norm) = (&tm.g, tm.mean, tm.norm);
     let n = (t.w * t.h) as f64;
     let (sum, sq) = ii.window(x, y, t.w, t.h);
     let s_var = sq - sum * sum / n;
@@ -273,17 +284,32 @@ fn stats(t: &Gray) -> (f32, f32) {
     (mean as f32, norm as f32)
 }
 
-/// Best `keep` non-overlapping spots of `t` in `s` (top-left corners), best first.
-fn search(s: &Gray, t: &Gray, keep: usize) -> Vec<(u32, u32, f32)> {
+/// A shrunk picture with its brightness mean and norm.
+#[derive(Debug, Clone)]
+struct Template {
+    g: Gray,
+    mean: f32,
+    norm: f32,
+}
+
+impl Template {
+    fn new(g: Gray) -> Self {
+        let (mean, norm) = stats(&g);
+        Self { g, mean, norm }
+    }
+}
+
+/// Best `keep` non-overlapping spots of `tm` in `s` (top-left corners), best first.
+fn search(s: &Gray, tm: &Template, keep: usize) -> Vec<(u32, u32, f32)> {
+    let t = &tm.g;
     if t.w > s.w || t.h > s.h {
         return Vec::new();
     }
     let ii = Integral::new(s);
-    let (mean, norm) = stats(t);
     let mut best: Vec<(u32, u32, f32)> = Vec::new();
     for y in 0..=s.h - t.h {
         for x in 0..=s.w - t.w {
-            let sc = zncc_at(s, &ii, t, mean, norm, x, y);
+            let sc = zncc_at(s, &ii, tm, x, y);
             if best.len() == keep && sc <= best[keep - 1].2 {
                 continue;
             }
@@ -308,17 +334,17 @@ fn search(s: &Gray, t: &Gray, keep: usize) -> Vec<(u32, u32, f32)> {
     best
 }
 
-/// Best score of `t` in `s` (with integral image `ii`) near (`cx`, `cy`) (top-left), within
+/// Best score of `tm` in `s` (with integral image `ii`) near (`cx`, `cy`) (top-left), within
 /// `radius` pixels.
-fn refine(s: &Gray, ii: &Integral, t: &Gray, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
+fn refine(s: &Gray, ii: &Integral, tm: &Template, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
+    let t = &tm.g;
     if t.w > s.w || t.h > s.h {
         return None;
     }
-    let (mean, norm) = stats(t);
     let mut best: Option<(u32, u32, f32)> = None;
     for y in cy.saturating_sub(radius)..=(cy + radius).min(s.h - t.h) {
         for x in cx.saturating_sub(radius)..=(cx + radius).min(s.w - t.w) {
-            let sc = zncc_at(s, ii, t, mean, norm, x, y);
+            let sc = zncc_at(s, ii, tm, x, y);
             if best.is_none_or(|b| sc > b.2) {
                 best = Some((x, y, sc));
             }
@@ -327,40 +353,86 @@ fn refine(s: &Gray, ii: &Integral, t: &Gray, cx: u32, cy: u32, radius: u32) -> O
     best
 }
 
+/// A picture made ready to look for on screens of one size: shrunk to the working scale,
+/// with its statistics worked out. A watch that looks many times keeps one instead of
+/// redoing that work on every look.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    screen: (u32, u32),
+    /// Working scale: screen pixels to searched pixels.
+    work: f32,
+    /// Size the screen is shrunk to.
+    s1: (u32, u32),
+    t1: Template,
+    /// Half-size picture for the coarse pass, when it stays big enough.
+    t2: Option<Template>,
+}
+
+impl Prepared {
+    /// Readies `picture` for `screen_w` x `screen_h` screens. `picture_screen_short_side` is
+    /// the short side of the screen the picture was cut from (to rescale it for this phone).
+    pub fn new(picture: &Gray, picture_screen_short_side: Option<u32>, screen_w: u32, screen_h: u32) -> Self {
+        let screen_short = screen_w.min(screen_h).max(1);
+        let to_screen = picture_screen_short_side
+            .filter(|&s| s > 0)
+            .map(|s| screen_short as f32 / s as f32)
+            .unwrap_or(1.0);
+        // Shrink so the screen's short side is ~WORK_SHORT_SIDE, but keep the picture big enough.
+        let pic_short = (picture.w.min(picture.h) as f32 * to_screen).max(1.0);
+        let mut work = (WORK_SHORT_SIDE as f32 / screen_short as f32).min(1.0);
+        if pic_short * work < (MIN_TEMPLATE_SIDE * 2) as f32 {
+            work = ((MIN_TEMPLATE_SIDE * 2) as f32 / pic_short).min(1.0);
+        }
+        let size = |v: u32, f: f32| ((v as f32 * f).round() as u32).max(1);
+        let t1 = picture.resize(
+            size(picture.w, to_screen * work),
+            size(picture.h, to_screen * work),
+        );
+        // Coarse pass at half that size when the picture stays big enough.
+        let t2 = (t1.w.min(t1.h) >= MIN_TEMPLATE_SIDE * 2)
+            .then(|| Template::new(t1.resize(t1.w.div_ceil(2), t1.h.div_ceil(2))));
+        Self {
+            screen: (screen_w, screen_h),
+            work,
+            s1: (size(screen_w, work), size(screen_h, work)),
+            t1: Template::new(t1),
+            t2,
+        }
+    }
+
+    /// True when it was made for screens the size of `screen`.
+    pub fn fits(&self, screen: &Gray) -> bool {
+        self.screen == (screen.w, screen.h)
+    }
+}
+
 /// Finds `picture` on `screen`. `picture_screen_short_side` is the short side of the screen
 /// the picture was cut from (to rescale it for this phone). Returns the best spot, found or not.
 pub fn find(screen: &Gray, picture: &Gray, picture_screen_short_side: Option<u32>) -> Option<Found> {
-    let screen_short = screen.w.min(screen.h).max(1);
-    let to_screen = picture_screen_short_side
-        .filter(|&s| s > 0)
-        .map(|s| screen_short as f32 / s as f32)
-        .unwrap_or(1.0);
-    // Shrink so the screen's short side is ~WORK_SHORT_SIDE, but keep the picture big enough.
-    let pic_short = (picture.w.min(picture.h) as f32 * to_screen).max(1.0);
-    let mut work = (WORK_SHORT_SIDE as f32 / screen_short as f32).min(1.0);
-    if pic_short * work < (MIN_TEMPLATE_SIDE * 2) as f32 {
-        work = ((MIN_TEMPLATE_SIDE * 2) as f32 / pic_short).min(1.0);
-    }
-    let size = |v: u32, f: f32| ((v as f32 * f).round() as u32).max(1);
-    let s1 = screen.resize(size(screen.w, work), size(screen.h, work));
-    let t1 = picture.resize(
-        size(picture.w, to_screen * work),
-        size(picture.h, to_screen * work),
-    );
-    if t1.w > s1.w || t1.h > s1.h {
+    find_prepared(screen, &Prepared::new(picture, picture_screen_short_side, screen.w, screen.h))
+}
+
+/// Like `find`, with the picture already readied for this screen's size (see `Prepared::fits`).
+pub fn find_prepared(screen: &Gray, p: &Prepared) -> Option<Found> {
+    assert!(p.fits(screen), "picture prepared for another screen size");
+    let (t1, work) = (&p.t1.g, p.work);
+    if t1.w > p.s1.0 || t1.h > p.s1.1 {
         return None;
     }
-    // Coarse pass at half that size when the picture stays big enough.
-    let candidates = if t1.w.min(t1.h) >= MIN_TEMPLATE_SIDE * 2 {
+    let s1 = if p.s1 == (screen.w, screen.h) {
+        Cow::Borrowed(screen)
+    } else {
+        Cow::Owned(screen.resize(p.s1.0, p.s1.1))
+    };
+    let candidates = if let Some(t2) = &p.t2 {
         let s2 = s1.resize(s1.w.div_ceil(2), s1.h.div_ceil(2));
-        let t2 = t1.resize(t1.w.div_ceil(2), t1.h.div_ceil(2));
         let ii = Integral::new(&s1);
-        search(&s2, &t2, 5)
+        search(&s2, t2, 5)
             .into_iter()
-            .filter_map(|(x, y, _)| refine(&s1, &ii, &t1, x * 2, y * 2, 3))
+            .filter_map(|(x, y, _)| refine(&s1, &ii, &p.t1, x * 2, y * 2, 3))
             .collect::<Vec<_>>()
     } else {
-        search(&s1, &t1, 1)
+        search(&s1, &p.t1, 1)
     };
     let (x, y, score) = candidates
         .into_iter()
@@ -611,21 +683,35 @@ mod tests {
         }
     }
 
+    /// A picture readied once gives the same results on every screen of that size.
+    #[test]
+    fn prepared_pictures_give_the_same_results() {
+        for (name, s, t, short) in golden_cases().into_iter().step_by(3) {
+            let p = Prepared::new(&t, short, s.w, s.h);
+            let other = ui_screen(s.w, s.h, 77);
+            for screen in [&s, &other] {
+                assert_eq!(find_prepared(screen, &p), find(screen, &t, short), "{name}");
+            }
+        }
+    }
+
+    /// Median time of 30 runs of `f`, in ms.
+    fn median_ms(f: &mut dyn FnMut()) -> f64 {
+        let mut t: Vec<f64> = (0..30)
+            .map(|_| {
+                let s = std::time::Instant::now();
+                f();
+                s.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.sort_by(f64::total_cmp);
+        t[15]
+    }
+
     /// `cargo test --release bench_find -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn bench_find() {
-        let median_ms = |f: &mut dyn FnMut()| {
-            let mut t: Vec<f64> = (0..30)
-                .map(|_| {
-                    let s = std::time::Instant::now();
-                    f();
-                    s.elapsed().as_secs_f64() * 1000.0
-                })
-                .collect();
-            t.sort_by(f64::total_cmp);
-            t[15]
-        };
         let big = ui_screen(1080, 2400, 1);
         let mid = ui_screen(720, 1600, 2);
         let cases = [
@@ -643,6 +729,33 @@ mod tests {
             std::hint::black_box(big.resize(288, 640));
         });
         println!("resize 1080x2400 to 288x640: median {ms:.2} ms");
+    }
+
+    /// What "Watch picture (fast)" does per look after copying the mirror window: cut the
+    /// phone's screen out of the window and look for the picture. The old way shrinks the
+    /// picture again and takes new memory every look.
+    #[test]
+    #[ignore]
+    fn bench_find_watch_look() {
+        // A 1080x2400 phone shown 600x1200 in a mirror window, with bars left and right.
+        let phone = ui_screen(1080, 2400, 1);
+        let shown = phone.resize(540, 1200);
+        let mut window = Gray::new(600, 1200, vec![0; 600 * 1200]);
+        for y in 0..1200usize {
+            window.px[y * 600 + 30..y * 600 + 570].copy_from_slice(&shown.px[y * 540..(y + 1) * 540]);
+        }
+        let picture = phone.crop(400, 1300, 100, 100);
+        let old = median_ms(&mut || {
+            let look = window.crop(30, 0, 540, 1200);
+            std::hint::black_box(find(&look, &picture, Some(1080)));
+        });
+        let prepared = Prepared::new(&picture, Some(1080), 540, 1200);
+        let mut look = Gray::new(0, 0, Vec::new());
+        let new = median_ms(&mut || {
+            window.crop_into(30, 0, 540, 1200, &mut look);
+            std::hint::black_box(find_prepared(&look, &prepared));
+        });
+        println!("watch look 540x1200, 100x100 picture: find each look {old:.2} ms, prepared {new:.2} ms");
     }
 
     #[test]
