@@ -37,15 +37,15 @@ Grouped into four builds that touch different code.
 
 | # | Item | Value | Size | Files | Status |
 |---|---|---|---|---|---|
-| C1 | GUI run toast says "Finished with N failed steps" (and shows as an error) when steps failed; today it is always a green "Completed". | H | S | GUI `main.rs` (AutomationFinished arm) | todo |
-| C2 | `run <name>` and MCP `run_automation`: exact id, then exact name (case-insensitive), then a **unique** partial match; refuse with the candidates when several match. Today the first partial match runs. | H | S | `src/automation.rs` (new `find_automation`), `src/bin/mirrorpilot.rs` (Run arm), `src/mcp.rs` (run_automation lookup) | todo |
-| C3 | Tap picture honours **Stop** (it can block up to 120 s today). | M | S | `src/automation.rs` (TapImage arm only) | todo |
-| C4 | "Skip if not seen" tooltip claims the run stops otherwise; it doesn't. Fix the text. | M | S | GUI `automations.rs` | todo |
-| C5 | Cut out: warn before saving over an existing picture name (other steps may use it). | M | S | GUI `pictures.rs`, `src/imagematch.rs` (exists helper) | todo |
-| C6 | Editor validation: a Tap/Watch picture step with no picture, empty text queries, empty automation name get an inline warning; Run is refused with a clear message. | M | S | GUI `automations.rs` | todo |
-| C7 | Confirm before deleting an automation; **Duplicate step** button; edit the (already stored) description. | M | S | GUI `automations.rs` | todo |
-| C8 | Import from a `.json` file (file picker) as well as the paste box. | L | S | GUI `automations.rs` | todo |
-| C9 | Document **Watch picture (fast)** in README step list and GUIDE (only Tap picture is documented). | M | S | `README.md`, `GUIDE.md` | todo |
+| C1 | GUI run toast says "Finished with N failed steps" (and shows as an error) when steps failed; today it is always a green "Completed". | H | S | GUI `main.rs` (AutomationFinished arm) | done |
+| C2 | `run <name>` and MCP `run_automation`: exact id, then exact name (case-insensitive), then a **unique** partial match; refuse with the candidates when several match. Today the first partial match runs. | H | S | `src/automation.rs` (new `find_automation`), `src/bin/mirrorpilot.rs` (Run arm), `src/mcp.rs` (run_automation lookup) | done |
+| C3 | Tap picture honours **Stop** (it can block up to 120 s today). | M | S | `src/automation.rs` (TapImage arm only) | done |
+| C4 | "Skip if not seen" tooltip claims the run stops otherwise; it doesn't. Fix the text. | M | S | GUI `automations.rs` | done |
+| C5 | Cut out: warn before saving over an existing picture name (other steps may use it). | M | S | GUI `pictures.rs`, `src/imagematch.rs` (exists helper) | done |
+| C6 | Editor validation: a Tap/Watch picture step with no picture, empty text queries, empty automation name get an inline warning; Run is refused with a clear message. | M | S | GUI `automations.rs` | done |
+| C7 | Confirm before deleting an automation; **Duplicate step** button; edit the (already stored) description. | M | S | GUI `automations.rs` | done |
+| C8 | Import from a `.json` file (file picker) as well as the paste box. | L | S | GUI `automations.rs` | done |
+| C9 | Document **Watch picture (fast)** in README step list and GUIDE (only Tap picture is documented). | M | S | `README.md`, `GUIDE.md` | done |
 
 ### Build D: game keys, previews and silent failures
 
