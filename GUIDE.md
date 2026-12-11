@@ -169,6 +169,8 @@ If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the 
 ```powershell
 # Diagnostics & device discovery
 mirrorpilot doctor --json   # exits 1 if adb or scrcpy is missing; also warns about an old scrcpy, set-aside files and a data folder it cannot write to
+mirrorpilot doctor --report # the shareable report from Settings › Diagnostics (serials, names, Wi-Fi addresses replaced)
+mirrorpilot update-check --json   # asks GitHub for the latest MirrorPilot and scrcpy versions; never downloads anything
 mirrorpilot list --json
 mirrorpilot status --json
 
@@ -262,8 +264,20 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Live mirror sessions | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
 | Per-phone `scrcpy` logs | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` |
+| App log (1 MB, then moved to `app.log.1`) | `%LOCALAPPDATA%\adb-mirror\logs\app.log` |
+| Crash reports | `%LOCALAPPDATA%\adb-mirror\logs\crash-<date>-<time>.txt` (UTC) |
 | Window size and theme | `%APPDATA%\ADB Mirror\` |
 | Screenshots | `%USERPROFILE%\Pictures\ADB Mirror\` |
+
+### Logs, crash reports and Diagnostics
+
+- **App log** (`logs\app.log`): one line per event, `UTC time  LEVEL  message`. It records errors MirrorPilot showed you, mirrors that failed to start, finished automation runs (name, steps run, failed steps), problems it recovered from and set-aside data files. It never records text you type, PINs, notes or your settings, and text in quotes inside error messages is replaced with `…`. At 1 MB it is moved to `app.log.1` (one older copy is kept).
+- **Crash reports** (`logs\crash-<date>-<time>.txt`): written when something inside MirrorPilot fails (a "panic"): the version, Windows version, which part failed and where in the code. On the next start the app says **MirrorPilot closed unexpectedly last time**, once, with **`Open report`**, **`Copy report`** and **`Dismiss`**. If the failure was in background work (a button that talks to the phones, or an automation run), the app keeps running instead: you get a "Something went wrong" message, the automation stops, and a report is saved.
+- **Settings › Diagnostics**: **`Copy report`** copies the MirrorPilot, adb, scrcpy and Windows versions, the data folder, the setup recommendations, how many phones are connected and saved, and the last 50 app-log lines. Phone serials, names and Wi-Fi addresses are replaced with "phone 1", "address 1", and your user folders with `%LOCALAPPDATA%` / `%USERPROFILE%`; notes, PINs and settings are left out. **`Open logs folder`** opens `logs`. The same report from the command line: `mirrorpilot doctor --report`.
+
+### Update check
+
+**Settings › Updates › Check for updates once a day** is off by default. When on, MirrorPilot asks GitHub (`api.github.com`) at most once a day, while the app is open, for the latest MirrorPilot and scrcpy release numbers, using Windows' own `curl.exe`. The request carries only a fixed `User-Agent: MirrorPilot-update-check` header: nothing about you, this PC or your phones. **`Check now`** asks right away. A newer version shows **`Open download page`** (only github.com release pages are opened); nothing is ever downloaded or installed for you. If the check can't run, Settings says why (offline, GitHub asked to wait, no release published yet). `mirrorpilot update-check` runs the same check from the command line.
 
 ### If a settings or automations file can't be read
 

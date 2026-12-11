@@ -1,12 +1,15 @@
 pub mod agents;
+pub mod applog;
 pub mod backup;
 pub mod brand;
+pub mod diagnostics;
 pub mod fastwatch;
 pub mod imagematch;
 pub mod keymap;
 pub mod automation;
 pub mod mcp;
 pub mod sync;
+pub mod updates;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -136,6 +139,13 @@ pub struct MirrorOptions {
     /// Set-aside data files whose warning the user has dismissed (file names only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_set_aside: Vec<String>,
+    /// Check GitHub once a day for a newer MirrorPilot or scrcpy (Settings › Updates). Off
+    /// by default.
+    #[serde(default)]
+    pub check_updates: bool,
+    /// When the daily update check last ran (Unix seconds, 0 = never).
+    #[serde(default)]
+    pub last_update_check: u64,
     /// Saved notes that couldn't be decrypted on this Windows account, kept as stored so a
     /// save doesn't drop them. Not shown and not used for unlocking.
     #[serde(skip)]
@@ -430,6 +440,8 @@ impl Default for MirrorOptions {
             camera_facing: None,
             display_size: None,
             dismissed_set_aside: Vec::new(),
+            check_updates: false,
+            last_update_check: 0,
             locked_notes: HashMap::new(),
         }
     }
@@ -833,6 +845,7 @@ pub(crate) fn data_warnings_snapshot() -> Vec<DataWarning> {
 fn push_data_warning(w: DataWarning) {
     if let Ok(mut list) = DATA_WARNINGS.lock() {
         if !list.contains(&w) {
+            applog::warn(&w.message);
             list.push(w);
         }
     }

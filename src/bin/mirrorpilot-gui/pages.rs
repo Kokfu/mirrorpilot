@@ -462,6 +462,11 @@ impl MirrorApp {
 
             self.backup_section(ui, &p);
             ui.add_space(12.0);
+            // Updates and Diagnostics (diagnostics.rs).
+            self.updates_section(ui, &p);
+            ui.add_space(12.0);
+            self.diagnostics_section(ui, &p);
+            ui.add_space(12.0);
 
             // About.
             widgets::section(&p).show(ui, |ui| {
