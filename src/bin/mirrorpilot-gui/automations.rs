@@ -580,6 +580,7 @@ impl MirrorApp {
                     image: self.pictures.first().cloned().unwrap_or_default(),
                     timeout_secs: 10,
                     optional: false,
+                    matching: Default::default(),
                 });
             }
             if Btn::secondary("Watch picture").icon(Icon::Plus).small().enabled(enabled).show(ui)
@@ -591,6 +592,7 @@ impl MirrorApp {
                     timeout_secs: 60,
                     optional: false,
                     keep_tapping: false,
+                    matching: Default::default(),
                 });
             }
             if Btn::secondary("If picture shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
@@ -1002,6 +1004,74 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
     }
 }
 
+/// The "Match" menu of a picture step: strictness, colour check and where to look.
+fn picture_match_menu(ui: &mut egui::Ui, image: &str, m: &mut adb_mirror::imagematch::PictureMatch) -> bool {
+    use adb_mirror::imagematch::{self, AROUND_CUT, LOOK_IN, STRICTNESS};
+    let mut changed = false;
+    let extras = m.check_colour as usize + m.region().is_some() as usize;
+    let label = if extras > 0 {
+        format!("Match: {} +{extras}", imagematch::strictness_label(m.min_score))
+    } else {
+        format!("Match: {}", imagematch::strictness_label(m.min_score))
+    };
+    let menu = ui.menu_button(label, |ui| {
+        ui.label(egui::RichText::new("Match").strong());
+        ui.horizontal(|ui| {
+            for (name, value) in STRICTNESS {
+                let tip = match name {
+                    "Loose" => "Finds it even when it looks a bit different (0.70). Can tap the wrong thing.",
+                    "Strict" => "Only when it looks almost exactly the same (0.90).",
+                    _ => "The usual (0.80).",
+                };
+                changed |= ui.selectable_value(&mut m.min_score, value, name).on_hover_text(tip).changed();
+            }
+        });
+        widgets::muted(ui, "Not found? The run log says the best match and what it needs.");
+        ui.add_space(4.0);
+        changed |= ui
+            .checkbox(&mut m.check_colour, "Check colour")
+            .on_hover_text("Also compare the colour, so a red button isn't taken for a green one of the same shape. Pictures cut out before this option need cutting out again.")
+            .changed();
+        ui.separator();
+        ui.label(egui::RichText::new("Look in").strong());
+        changed |= ui.selectable_value(&mut m.region, None, "Whole screen").changed();
+        for (name, r) in LOOK_IN {
+            changed |= ui.selectable_value(&mut m.region, Some(r), name).changed();
+        }
+        // Read only while the menu is open; hidden for pictures cut out without the spot.
+        let custom = m.region.filter(|r| !LOOK_IN.iter().any(|(_, p)| p == r));
+        match imagematch::load_cut(image) {
+            Some(cut) => {
+                let around = cut.around();
+                // A region from before the picture was cut out again still shows as chosen.
+                let selected = custom.is_some();
+                if ui.selectable_label(selected, AROUND_CUT).on_hover_text("Faster, and other spots that look alike are left out").clicked() && m.region != Some(around) {
+                    m.region = Some(around);
+                    changed = true;
+                }
+            }
+            None if custom.is_some() => {
+                let _ = ui.selectable_label(true, AROUND_CUT);
+            }
+            None => {}
+        }
+    });
+    menu.response.on_hover_text(match m.describe() {
+        Some(d) => format!("This step: {d}"),
+        None => "Match strictness, colour check and where on the screen to look".to_string(),
+    });
+    changed
+}
+
+/// After a picture step's picture changes: a region around where the old picture was cut out
+/// moves to where the new one was (or goes when that isn't known).
+fn follow_cut_region(image: &str, m: &mut adb_mirror::imagematch::PictureMatch) {
+    use adb_mirror::imagematch::{self, LOOK_IN};
+    if m.region.is_some_and(|r| !LOOK_IN.iter().any(|(_, p)| *p == r)) {
+        m.region = imagematch::load_cut(image).map(|c| c.around());
+    }
+}
+
 /// How far each If block level is indented in the step list, in points.
 const BLOCK_INDENT: f32 = 18.0;
 /// Deeper blocks than this are drawn at this depth (the indent has to fit an `i8` margin).
@@ -1291,8 +1361,10 @@ fn render_step_editor(
             image,
             timeout_secs,
             optional,
+            matching,
         } => {
             let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
+            let mut picked = false;
             egui::ComboBox::from_id_salt(("picture_cb", idx))
                 .selected_text(shown)
                 .width(130.0)
@@ -1301,9 +1373,13 @@ fn render_step_editor(
                         ui.label("No pictures yet");
                     }
                     for name in pictures {
-                        changed |= ui.selectable_value(image, name.clone(), name).changed();
+                        picked |= ui.selectable_value(image, name.clone(), name).changed();
                     }
                 });
+            if picked {
+                follow_cut_region(image, matching);
+                changed = true;
+            }
             if ui
                 .button("Cut out…")
                 .on_hover_text("Take a screenshot of the first phone and drag a box around the button")
@@ -1315,6 +1391,7 @@ fn render_step_editor(
             changed |= ui
                 .add(egui::DragValue::new(timeout_secs).range(1..=120).suffix(" s"))
                 .changed();
+            changed |= picture_match_menu(ui, image, matching);
             changed |= ui
                 .checkbox(optional, "Skip if not seen")
                 .on_hover_text(SKIP_IF_NOT_SEEN_TIP)
@@ -1325,8 +1402,10 @@ fn render_step_editor(
             timeout_secs,
             optional,
             keep_tapping,
+            matching,
         } => {
             let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
+            let mut picked = false;
             egui::ComboBox::from_id_salt(("watch_picture_cb", idx))
                 .selected_text(shown)
                 .width(130.0)
@@ -1335,9 +1414,13 @@ fn render_step_editor(
                         ui.label("No pictures yet");
                     }
                     for name in pictures {
-                        changed |= ui.selectable_value(image, name.clone(), name).changed();
+                        picked |= ui.selectable_value(image, name.clone(), name).changed();
                     }
                 });
+            if picked {
+                follow_cut_region(image, matching);
+                changed = true;
+            }
             if ui
                 .button("Cut out…")
                 .on_hover_text("Take a screenshot of the first phone and drag a box around what to watch for")
@@ -1349,6 +1432,7 @@ fn render_step_editor(
             changed |= ui
                 .add(egui::DragValue::new(timeout_secs).range(1..=3600).suffix(" s"))
                 .changed();
+            changed |= picture_match_menu(ui, image, matching);
             changed |= ui
                 .checkbox(keep_tapping, "Keep tapping")
                 .on_hover_text("Tap every time it shows (falling or moving things), until it's been gone for 3 seconds")

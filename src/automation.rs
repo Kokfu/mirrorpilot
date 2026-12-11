@@ -10,8 +10,8 @@ use crate::{
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
     find_ui_node_center, is_valid_png, new_hidden_command, screenshot_png, BroadcastResult,
 };
-use crate::fastwatch::{watch_and_tap, WatchReport};
-use crate::imagematch::{self, Gray};
+use crate::fastwatch::{watch_and_tap_with, WatchReport};
+use crate::imagematch::{self, Gray, Picture, PictureMatch, Rgb, Search};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -90,6 +90,10 @@ pub enum AutomationStep {
         /// Skip cleanly instead of failing when the picture doesn't show up.
         #[serde(default)]
         optional: bool,
+        /// Match strictness, colour check and where to look (`min_score`, `check_colour`,
+        /// `region` in the JSON; each left out when not set).
+        #[serde(flatten)]
+        matching: PictureMatch,
     },
     /// Watches for a saved picture many times a second (through the phone's mirror window
     /// when it's open) and taps it the moment it shows. For things on screen only briefly.
@@ -102,6 +106,8 @@ pub enum AutomationStep {
         /// Tap every time it shows (falling or moving things), until it's gone for 3 s.
         #[serde(default)]
         keep_tapping: bool,
+        #[serde(flatten)]
+        matching: PictureMatch,
     },
     /// Starts an If block: the steps up to its Else (or End if) run only on the phones
     /// where the saved picture shows within `wait_secs`.
@@ -192,6 +198,16 @@ impl AutomationStep {
         }
     }
 
+    /// How a "Tap picture" or "Watch picture" step matches its picture.
+    pub fn picture_match_mut(&mut self) -> Option<&mut PictureMatch> {
+        match self {
+            AutomationStep::TapImage { matching, .. } | AutomationStep::WatchImage { matching, .. } => {
+                Some(matching)
+            }
+            _ => None,
+        }
+    }
+
     /// The saved picture a picture step looks for, read-only.
     pub fn picture(&self) -> Option<&str> {
         match self {
@@ -268,12 +284,16 @@ impl AutomationStep {
                 image,
                 timeout_secs,
                 optional,
+                matching,
             } => {
                 let name = if image.is_empty() { "(no picture chosen)" } else { image };
+                let how = matching.describe();
                 if *optional {
-                    format!("Tap picture '{name}' if it shows within {timeout_secs}s")
+                    let how = how.map(|h| format!(" ({h})")).unwrap_or_default();
+                    format!("Tap picture '{name}' if it shows within {timeout_secs}s{how}")
                 } else {
-                    format!("Tap picture '{name}' (wait up to {timeout_secs}s)")
+                    let how = how.map(|h| format!("; {h}")).unwrap_or_default();
+                    format!("Tap picture '{name}' (wait up to {timeout_secs}s{how})")
                 }
             }
             AutomationStep::WatchImage {
@@ -281,11 +301,13 @@ impl AutomationStep {
                 timeout_secs,
                 optional,
                 keep_tapping,
+                matching,
             } => {
                 let name = if image.is_empty() { "(no picture chosen)" } else { image };
                 let what = if *keep_tapping { "tap it every time it shows" } else { "tap it" };
                 let skip = if *optional { ", skip if not seen" } else { "" };
-                format!("Watch for picture '{name}' and {what} (up to {timeout_secs}s{skip})")
+                let how = matching.describe().map(|h| format!("; {h}")).unwrap_or_default();
+                format!("Watch for picture '{name}' and {what} (up to {timeout_secs}s{skip}{how})")
             }
             AutomationStep::IfImage { image, wait_secs } => {
                 let name = if image.is_empty() { "(no picture chosen)" } else { image };
@@ -673,43 +695,91 @@ fn summarize_broadcast(results: Result<Vec<BroadcastResult>, String>) -> (bool, 
     }
 }
 
-/// Looks for `image` on one phone until `timeout_secs` pass, then taps it.
-/// Returns Ok(Some(score)) when tapped, Ok(None) when it never showed up or `cancel` was set.
+/// What one phone's "Tap picture" found.
+#[derive(Debug, Default)]
+struct PictureSeen {
+    /// The score of the spot tapped; `None` when it never showed up or `cancel` was set.
+    tapped: Option<f32>,
+    /// The most similar spot seen in any look.
+    best: Option<f32>,
+    /// A spot matched but had another colour.
+    wrong_colour: bool,
+}
+
+/// The colour to check for, when the step asks and the picture was saved in colour.
+fn colour_to_check(picture: &Picture, matching: &PictureMatch) -> Option<[f32; 3]> {
+    picture.colour.filter(|_| matching.check_colour)
+}
+
+/// Run log note for a colour check that can't be done.
+const NO_COLOUR_NOTE: &str = "; colour not checked: this picture was saved without colour, cut it out again";
+
+/// The " (best match 0.74, needs 0.80)" note for phones that didn't see the picture.
+fn miss_note(best: Option<f32>, wrong_colour: bool, matching: &PictureMatch) -> String {
+    imagematch::miss_hint(best, matching.threshold(), wrong_colour)
+        .map(|h| format!(" ({h})"))
+        .unwrap_or_default()
+}
+
+/// Looks for `picture` on one phone until `timeout_secs` pass, then taps it. A look that
+/// doesn't find it at the expected size also tries a few other sizes.
 fn tap_image_on(
     serial: &str,
-    picture: &Gray,
-    from_short_side: Option<u32>,
+    picture: &Picture,
+    matching: &PictureMatch,
     timeout_secs: u64,
     cancel: &AtomicBool,
-) -> Result<Option<f32>, String> {
+) -> Result<PictureSeen, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let colour = colour_to_check(picture, matching);
+    let mut seen = PictureSeen::default();
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(None);
+            return Ok(seen);
         }
         let png = screenshot_png(serial)?;
-        let (screen, _) = imagematch::decode_png_gray(&png)?;
-        if let Some(f) = imagematch::find(&screen, picture, from_short_side) {
-            if f.score >= imagematch::MATCH_THRESHOLD {
-                let out = new_hidden_command(&adb)
-                    .args(["-s", serial, "shell", &format!("input tap {} {}", f.x, f.y)])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                return if out.status.success() {
-                    Ok(Some(f.score))
-                } else {
-                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-                };
+        let search = Search {
+            min_score: matching.threshold(),
+            region: matching.region(),
+            scales: &imagematch::SIZES,
+            colour: None,
+        };
+        let verdict = match colour {
+            Some(want) => {
+                let (w, h, rgba) = imagematch::decode_png_rgba(&png)?;
+                let screen = Rgb::from_rgba(w, h, &rgba);
+                let search = Search { colour: Some((&screen, want)), ..search };
+                imagematch::look_for(&screen.to_gray(), &picture.gray, picture.short_side, &search)
             }
+            None => {
+                let (screen, _) = imagematch::decode_png_gray(&png)?;
+                imagematch::look_for(&screen, &picture.gray, picture.short_side, &search)
+            }
+        };
+        if let Some(b) = verdict.best {
+            seen.best = Some(seen.best.map_or(b.score, |s| s.max(b.score)));
+        }
+        seen.wrong_colour |= verdict.wrong_colour;
+        if let Some(f) = verdict.hit {
+            let out = new_hidden_command(&adb)
+                .args(["-s", serial, "shell", &format!("input tap {} {}", f.x, f.y)])
+                .output()
+                .map_err(|e| e.to_string())?;
+            return if out.status.success() {
+                seen.tapped = Some(f.score);
+                Ok(seen)
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            };
         }
         if std::time::Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(seen);
         }
         // Pause before the next look, in short pieces so Stop answers quickly.
         for _ in 0..4 {
             if cancel.load(Ordering::Relaxed) {
-                return Ok(None);
+                return Ok(seen);
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -719,6 +789,7 @@ fn tap_image_on(
 fn execute_tap_image(
     serials: &[String],
     image: &str,
+    matching: &PictureMatch,
     timeout_secs: u64,
     optional: bool,
     cancel: &AtomicBool,
@@ -726,16 +797,16 @@ fn execute_tap_image(
     if image.trim().is_empty() {
         return (false, "No picture chosen for this step".to_string());
     }
-    let (picture, short_side) = match imagematch::load_picture(image) {
+    let picture = match imagematch::load_full_picture(image) {
         Ok(p) => p,
         Err(e) => return (false, e),
     };
-    let results: Vec<Result<Option<f32>, String>> = thread::scope(|scope| {
+    let results: Vec<Result<PictureSeen, String>> = thread::scope(|scope| {
         let handles: Vec<_> = serials
             .iter()
             .map(|serial| {
                 let picture = &picture;
-                scope.spawn(move || tap_image_on(serial, picture, short_side, timeout_secs, cancel))
+                scope.spawn(move || tap_image_on(serial, picture, matching, timeout_secs, cancel))
             })
             .collect();
         handles
@@ -744,8 +815,9 @@ fn execute_tap_image(
             .collect()
     });
     let total = serials.len();
-    let tapped = results.iter().filter(|r| matches!(r, Ok(Some(_)))).count();
-    let missing = results.iter().filter(|r| matches!(r, Ok(None))).count();
+    let tapped = results.iter().filter(|r| matches!(r, Ok(s) if s.tapped.is_some())).count();
+    let missed: Vec<&PictureSeen> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|s| s.tapped.is_none()).collect();
+    let missing = missed.len();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     let cancelled = cancel.load(Ordering::Relaxed);
     let ok = errors.is_empty() && (optional || missing == 0) && !cancelled;
@@ -753,10 +825,16 @@ fn execute_tap_image(
     if cancelled {
         msg.push_str("; stopped");
     } else if missing > 0 {
+        let best = missed.iter().filter_map(|s| s.best).reduce(f32::max);
+        let wrong_colour = missed.iter().any(|s| s.wrong_colour);
         msg.push_str(&format!(
-            "; not seen on {missing}{}",
-            if optional { " (skipped)" } else { "" }
+            "; not seen on {missing}{}{}",
+            if optional { " (skipped)" } else { "" },
+            miss_note(best, wrong_colour, matching)
         ));
+    }
+    if matching.check_colour && picture.colour.is_none() {
+        msg.push_str(NO_COLOUR_NOTE);
     }
     if let Some(e) = errors.first() {
         msg.push_str(&format!("; {e}"));
@@ -767,6 +845,7 @@ fn execute_tap_image(
 fn execute_watch_image(
     serials: &[String],
     image: &str,
+    matching: &PictureMatch,
     timeout_secs: u64,
     optional: bool,
     keep_tapping: bool,
@@ -775,7 +854,7 @@ fn execute_watch_image(
     if image.trim().is_empty() {
         return (false, "No picture chosen for this step".to_string());
     }
-    let (picture, short_side) = match imagematch::load_picture(image) {
+    let picture = match imagematch::load_full_picture(image) {
         Ok(p) => p,
         Err(e) => return (false, e),
     };
@@ -786,7 +865,7 @@ fn execute_watch_image(
             .map(|serial| {
                 let picture = &picture;
                 scope.spawn(move || {
-                    watch_and_tap(serial, picture, short_side, timeout, keep_tapping, cancel)
+                    watch_and_tap_with(serial, picture, matching, timeout, keep_tapping, cancel)
                 })
             })
             .collect();
@@ -797,7 +876,8 @@ fn execute_watch_image(
     });
     let total = serials.len();
     let seen: Vec<&WatchReport> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|r| r.taps > 0).collect();
-    let missing = results.iter().filter(|r| matches!(r, Ok(rep) if rep.taps == 0)).count();
+    let missed: Vec<&WatchReport> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|r| r.taps == 0).collect();
+    let missing = missed.len();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     let cancelled = results.iter().any(|r| matches!(r, Ok(rep) if rep.cancelled));
     let ok = errors.is_empty() && (optional || missing == 0) && !cancelled;
@@ -813,10 +893,16 @@ fn execute_watch_image(
         msg.push_str(&format!(" (looked every ~{} ms via {source})", r.ms_per_look()));
     }
     if missing > 0 {
+        let best = missed.iter().filter(|r| r.best_score > -1.0).map(|r| r.best_score).reduce(f32::max);
+        let wrong_colour = missed.iter().any(|r| r.wrong_colour);
         msg.push_str(&format!(
-            "; not seen on {missing}{}",
-            if optional { " (skipped)" } else { "" }
+            "; not seen on {missing}{}{}",
+            if optional { " (skipped)" } else { "" },
+            miss_note(best, wrong_colour, matching)
         ));
+    }
+    if matching.check_colour && picture.colour.is_none() {
+        msg.push_str(NO_COLOUR_NOTE);
     }
     if cancelled {
         msg.push_str("; stopped");
@@ -1153,12 +1239,14 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
             timeout_secs,
             optional,
             keep_tapping,
-        } => execute_watch_image(serials, image, *timeout_secs, *optional, *keep_tapping, cancel),
+            matching,
+        } => execute_watch_image(serials, image, matching, *timeout_secs, *optional, *keep_tapping, cancel),
         AutomationStep::TapImage {
             image,
             timeout_secs,
             optional,
-        } => execute_tap_image(serials, image, *timeout_secs, *optional, cancel),
+            matching,
+        } => execute_tap_image(serials, image, matching, *timeout_secs, *optional, cancel),
         AutomationStep::Unlock { pin } => {
             let opt_pin = if pin.trim().is_empty() {
                 None
@@ -1573,6 +1661,7 @@ mod tests {
             image: "ok-button".into(),
             timeout_secs: 10,
             optional: false,
+            matching: PictureMatch::default(),
         }
     }
 
@@ -1767,8 +1856,8 @@ mod tests {
         a.name = "  ".into();
         a.steps = vec![
             AutomationStep::Wait { ms: 100 },
-            AutomationStep::TapImage { image: String::new(), timeout_secs: 10, optional: false },
-            AutomationStep::WatchImage { image: " ".into(), timeout_secs: 60, optional: true, keep_tapping: false },
+            AutomationStep::TapImage { image: String::new(), timeout_secs: 10, optional: false, matching: PictureMatch::default() },
+            AutomationStep::WatchImage { image: " ".into(), timeout_secs: 60, optional: true, keep_tapping: false, matching: PictureMatch::default() },
             AutomationStep::IfTextTap { query: String::new(), exact: false },
             AutomationStep::WaitText { query: " ".into(), timeout_secs: 12 },
             AutomationStep::OpenUrl { url: String::new(), browser: "chrome".into() },
@@ -1784,6 +1873,50 @@ mod tests {
         for starter in default_starter_automations() {
             assert!(problems(&starter).is_empty(), "{}", starter.name);
         }
+    }
+
+    #[test]
+    fn picture_steps_read_and_save_as_before_unless_matching_is_set() {
+        // As 0.8 wrote them: no matching fields.
+        let tap = r#"{"kind":"tap_image","image":"ok","timeout_secs":10,"optional":false}"#;
+        let watch = r#"{"kind":"watch_image","image":"coin","timeout_secs":60,"optional":true,"keep_tapping":true}"#;
+        for json in [tap, watch] {
+            let mut step: AutomationStep = serde_json::from_str(json).unwrap();
+            assert_eq!(step.picture_match_mut().cloned(), Some(PictureMatch::default()));
+            assert_eq!(serde_json::to_string(&step).unwrap(), json, "saved exactly as before");
+        }
+        let plain: AutomationStep = serde_json::from_str(tap).unwrap();
+        assert_eq!(plain.summary(), "Tap picture 'ok' (wait up to 10s)");
+
+        // Strict, colour check, bottom half: saved, read back, and said in the summary.
+        let mut step: AutomationStep = serde_json::from_str(tap).unwrap();
+        *step.picture_match_mut().unwrap() = PictureMatch {
+            min_score: Some(0.9),
+            check_colour: true,
+            region: Some([0.0, 0.5, 1.0, 1.0]),
+        };
+        let json = serde_json::to_string(&step).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"tap_image","image":"ok","timeout_secs":10,"optional":false,"min_score":0.9,"check_colour":true,"region":[0.0,0.5,1.0,1.0]}"#
+        );
+        assert_eq!(serde_json::from_str::<AutomationStep>(&json).unwrap(), step);
+        assert_eq!(
+            step.summary(),
+            "Tap picture 'ok' (wait up to 10s; strict match, checks colour, looks in the bottom half)"
+        );
+        let watch: AutomationStep = serde_json::from_str(
+            r#"{"kind":"watch_image","image":"coin","min_score":0.7,"region":[0.1,0.2,0.3,0.4]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            watch.summary(),
+            "Watch for picture 'coin' and tap it (up to 60s; loose match, looks near where it was cut out)"
+        );
+        // Only one field set: only that one is written.
+        let mut only = plain.clone();
+        only.picture_match_mut().unwrap().check_colour = true;
+        assert!(serde_json::to_string(&only).unwrap().ends_with(r#""optional":false,"check_colour":true}"#));
     }
 
     // ---- If / Else / End if ----

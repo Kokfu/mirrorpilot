@@ -1,7 +1,7 @@
 //! Cutting a picture out of a phone screenshot for the "Tap picture" automation step.
 
 use super::*;
-use adb_mirror::imagematch::{self, Gray};
+use adb_mirror::imagematch::{self, CutInfo, Gray, Rgb};
 use crate::widgets::{self, Btn, Kind};
 
 /// Longest side of the screenshot texture shown while cutting (keeps GPU memory small).
@@ -25,6 +25,8 @@ pub(super) struct PictureCapture {
 
 struct Shot {
     gray: Gray,
+    /// The same in colour: pictures are saved in colour for the colour check.
+    colour: Rgb,
     tex: egui::TextureHandle,
 }
 
@@ -69,8 +71,9 @@ impl PictureCapture {
         };
         self.rx = None;
         let shown = res.and_then(|png| {
-            let (gray, _) = imagematch::decode_png_gray(&png)?;
             let (w, h, rgba) = imagematch::decode_png_rgba(&png)?;
+            let colour = Rgb::from_rgba(w, h, &rgba);
+            let gray = colour.to_gray();
             let step = w.max(h).div_ceil(SHOW_MAX_SIDE).max(1);
             let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
             let mut small = Vec::with_capacity((sw * sh * 4) as usize);
@@ -82,7 +85,7 @@ impl PictureCapture {
             }
             let img = egui::ColorImage::from_rgba_unmultiplied([sw as usize, sh as usize], &small);
             let tex = ctx.load_texture("picture-capture", img, egui::TextureOptions::LINEAR);
-            Ok(Shot { gray, tex })
+            Ok(Shot { gray, colour, tex })
         });
         match shown {
             Ok(s) => self.shot = Some(s),
@@ -251,18 +254,23 @@ impl MirrorApp {
         }
         if save {
             if let (Some(shot), Some([x, y, w, h])) = (&cap.shot, cap.sel) {
-                let piece = shot.gray.crop(x, y, w, h);
+                let piece = shot.colour.crop(x, y, w, h);
                 let short = shot.gray.w.min(shot.gray.h);
-                match imagematch::save_picture(&cap.name, &piece, short) {
+                // Where it was cut, for "Look in: Around where it was cut out".
+                let cut = CutInfo { x, y, w: piece.w, h: piece.h, screen_w: shot.gray.w, screen_h: shot.gray.h };
+                match imagematch::save_colour_picture(&cap.name, &piece, short, Some(cut)) {
                     Ok(name) => {
                         let (ai, si) = (cap.auto_idx, cap.step_idx);
-                        if let Some(image) = self
-                            .automations
-                            .get_mut(ai)
-                            .and_then(|a| a.steps.get_mut(si))
-                            .and_then(AutomationStep::picture_mut)
-                        {
-                            *image = name.clone();
+                        if let Some(step) = self.automations.get_mut(ai).and_then(|a| a.steps.get_mut(si)) {
+                            if let Some(image) = step.picture_mut() {
+                                *image = name.clone();
+                            }
+                            // A step looking around where the picture was cut follows the new spot.
+                            if let Some(m) = step.picture_match_mut() {
+                                if m.region.is_some_and(|r| !imagematch::LOOK_IN.iter().any(|(_, p)| *p == r)) {
+                                    m.region = Some(cut.around());
+                                }
+                            }
                         }
                         self.persist_automations();
                         self.pictures = imagematch::list_pictures();
