@@ -39,6 +39,7 @@ impl Gray {
         Self { w, h, px }
     }
 
+    #[cfg(test)]
     fn at(&self, x: u32, y: u32) -> u8 {
         self.px[(y * self.w + x) as usize]
     }
@@ -68,18 +69,26 @@ impl Gray {
             let b = (((d + 1) as u64 * src as u64 / dst as u64) as u32).max(a + 1).min(src);
             (a.min(src - 1), b)
         };
+        // Column spans are the same for every row: work them out once. Each new pixel is the
+        // same integer sum as before, taken as column sums over its rows, then across.
+        let xs: Vec<(usize, usize)> = (0..w)
+            .map(|dx| span(dx, w, self.w))
+            .map(|(a, b)| (a as usize, b as usize))
+            .collect();
+        let sw = self.w as usize;
+        let mut cols = vec![0u32; sw];
         let mut px = Vec::with_capacity((w * h) as usize);
         for dy in 0..h {
             let (y0, y1) = span(dy, h, self.h);
-            for dx in 0..w {
-                let (x0, x1) = span(dx, w, self.w);
-                let mut sum = 0u32;
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        sum += self.at(x, y) as u32;
-                    }
+            cols.fill(0);
+            for row in self.px[y0 as usize * sw..y1 as usize * sw].chunks_exact(sw) {
+                for (c, &p) in cols.iter_mut().zip(row) {
+                    *c += p as u32;
                 }
-                px.push((sum / ((y1 - y0) * (x1 - x0))) as u8);
+            }
+            for &(x0, x1) in &xs {
+                let sum: u32 = cols[x0..x1].iter().sum();
+                px.push((sum / ((y1 - y0) * (x1 - x0) as u32)) as u8);
             }
         }
         Gray::new(w, h, px)
@@ -220,22 +229,26 @@ fn zncc_at(s: &Gray, ii: &Integral, t: &Gray, t_mean: f32, t_norm: f32, x: u32, 
     (num / (s_var.sqrt() * t_norm as f64)) as f32
 }
 
+/// Sums and sums of squares of all pixels above and left of each point, as exact integers.
+/// (They were f64 sums once: every value and every step of `window` stays below 2^53 for
+/// any screen under 10^11 pixels, so those were exact too, and converting the integer
+/// results gives the very same f64 values.)
 struct Integral {
     w: usize,
-    sum: Vec<f64>,
-    sq: Vec<f64>,
+    sum: Vec<i64>,
+    sq: Vec<i64>,
 }
 
 impl Integral {
     fn new(g: &Gray) -> Self {
         let w = g.w as usize + 1;
         let h = g.h as usize + 1;
-        let mut sum = vec![0f64; w * h];
-        let mut sq = vec![0f64; w * h];
+        let mut sum = vec![0i64; w * h];
+        let mut sq = vec![0i64; w * h];
         for y in 0..g.h as usize {
-            let (mut rs, mut rq) = (0f64, 0f64);
+            let (mut rs, mut rq) = (0i64, 0i64);
             for x in 0..g.w as usize {
-                let p = g.px[y * g.w as usize + x] as f64;
+                let p = g.px[y * g.w as usize + x] as i64;
                 rs += p;
                 rq += p * p;
                 sum[(y + 1) * w + x + 1] = sum[y * w + x + 1] + rs;
@@ -247,8 +260,8 @@ impl Integral {
 
     fn window(&self, x: u32, y: u32, w: u32, h: u32) -> (f64, f64) {
         let (x0, y0, x1, y1) = (x as usize, y as usize, (x + w) as usize, (y + h) as usize);
-        let at = |v: &Vec<f64>, x: usize, y: usize| v[y * self.w + x];
-        let f = |v: &Vec<f64>| at(v, x1, y1) - at(v, x0, y1) - at(v, x1, y0) + at(v, x0, y0);
+        let at = |v: &Vec<i64>, x: usize, y: usize| v[y * self.w + x];
+        let f = |v: &Vec<i64>| (at(v, x1, y1) - at(v, x0, y1) - at(v, x1, y0) + at(v, x0, y0)) as f64;
         (f(&self.sum), f(&self.sq))
     }
 }
@@ -295,17 +308,17 @@ fn search(s: &Gray, t: &Gray, keep: usize) -> Vec<(u32, u32, f32)> {
     best
 }
 
-/// Best score of `t` in `s` near (`cx`, `cy`) (top-left), within `radius` pixels.
-fn refine(s: &Gray, t: &Gray, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
+/// Best score of `t` in `s` (with integral image `ii`) near (`cx`, `cy`) (top-left), within
+/// `radius` pixels.
+fn refine(s: &Gray, ii: &Integral, t: &Gray, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
     if t.w > s.w || t.h > s.h {
         return None;
     }
-    let ii = Integral::new(s);
     let (mean, norm) = stats(t);
     let mut best: Option<(u32, u32, f32)> = None;
     for y in cy.saturating_sub(radius)..=(cy + radius).min(s.h - t.h) {
         for x in cx.saturating_sub(radius)..=(cx + radius).min(s.w - t.w) {
-            let sc = zncc_at(s, &ii, t, mean, norm, x, y);
+            let sc = zncc_at(s, ii, t, mean, norm, x, y);
             if best.is_none_or(|b| sc > b.2) {
                 best = Some((x, y, sc));
             }
@@ -341,9 +354,10 @@ pub fn find(screen: &Gray, picture: &Gray, picture_screen_short_side: Option<u32
     let candidates = if t1.w.min(t1.h) >= MIN_TEMPLATE_SIDE * 2 {
         let s2 = s1.resize(s1.w.div_ceil(2), s1.h.div_ceil(2));
         let t2 = t1.resize(t1.w.div_ceil(2), t1.h.div_ceil(2));
+        let ii = Integral::new(&s1);
         search(&s2, &t2, 5)
             .into_iter()
-            .filter_map(|(x, y, _)| refine(&s1, &t1, x * 2, y * 2, 3))
+            .filter_map(|(x, y, _)| refine(&s1, &ii, &t1, x * 2, y * 2, 3))
             .collect::<Vec<_>>()
     } else {
         search(&s1, &t1, 1)
@@ -625,6 +639,10 @@ mod tests {
             });
             println!("find {name}: median {ms:.2} ms");
         }
+        let ms = median_ms(&mut || {
+            std::hint::black_box(big.resize(288, 640));
+        });
+        println!("resize 1080x2400 to 288x640: median {ms:.2} ms");
     }
 
     #[test]
