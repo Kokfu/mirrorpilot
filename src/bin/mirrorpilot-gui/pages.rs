@@ -523,12 +523,13 @@ impl MirrorApp {
 }
 
 impl MirrorApp {
-    /// What to show (screen / second screen / camera), H.265 and lock-on-close. Each says
+    /// What to show (screen / second screen and its size / camera and which one), H.265 and
+    /// lock-on-close. Each says
     /// when the installed scrcpy is too old for it; those are then left out of new mirrors.
     fn optional_mirror_settings(&mut self, ui: &mut egui::Ui) -> bool {
         use adb_mirror::{
-            VideoSource, SCRCPY_FOR_CAMERA, SCRCPY_FOR_H265, SCRCPY_FOR_LOCK_ON_CLOSE,
-            SCRCPY_FOR_NEW_DISPLAY,
+            CameraFacing, DisplaySize, VideoSource, SCRCPY_FOR_CAMERA, SCRCPY_FOR_CAMERA_FACING,
+            SCRCPY_FOR_H265, SCRCPY_FOR_LOCK_ON_CLOSE, SCRCPY_FOR_NEW_DISPLAY,
         };
         let version = self.scrcpy_version;
         let too_old = |need: (u32, u32)| version.is_some_and(|v| v < need);
@@ -569,6 +570,62 @@ impl MirrorApp {
             c
         });
         ui.add_space(2.0);
+        if o.video_source == VideoSource::Camera {
+            let mut desc = "Front or back camera. \"Phone's pick\" uses the first one the phone lists.".to_string();
+            if too_old(SCRCPY_FOR_CAMERA_FACING) {
+                desc = format!("{desc} {}", needs(SCRCPY_FOR_CAMERA_FACING));
+            }
+            changed |= widgets::setting_row(ui, "Camera", &desc, |ui| {
+                let mut c = false;
+                let label = |f: Option<CameraFacing>| match f {
+                    None => "Phone's pick",
+                    Some(CameraFacing::Front) => "Front",
+                    Some(CameraFacing::Back) => "Back",
+                };
+                egui::ComboBox::from_id_salt("camera_facing")
+                    .selected_text(label(o.camera_facing))
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for f in [None, Some(CameraFacing::Front), Some(CameraFacing::Back)] {
+                            c |= ui.selectable_value(&mut o.camera_facing, f, label(f)).changed();
+                        }
+                    });
+                c
+            });
+            ui.add_space(2.0);
+        }
+        if o.video_source == VideoSource::NewDisplay {
+            let label = |s: Option<DisplaySize>| match s {
+                None => "Same as the phone".to_string(),
+                Some(s) => format!("{} x {}", s.width, s.height),
+            };
+            let mut sizes: Vec<Option<DisplaySize>> = [None, Some((1280, 720)), Some((1920, 1080)), Some((2560, 1440))]
+                .into_iter()
+                .map(|s| s.map(|(width, height)| DisplaySize { width, height }))
+                .collect();
+            // A size set by hand in config.json stays choosable.
+            if !sizes.contains(&o.display_size) {
+                sizes.push(o.display_size);
+            }
+            changed |= widgets::setting_row(
+                ui,
+                "Second screen size",
+                "Pixels of the second screen. Bigger sizes give apps more room, like a tablet.",
+                |ui| {
+                    let mut c = false;
+                    egui::ComboBox::from_id_salt("display_size")
+                        .selected_text(label(o.display_size))
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for s in sizes {
+                                c |= ui.selectable_value(&mut o.display_size, s, label(s)).changed();
+                            }
+                        });
+                    c
+                },
+            );
+            ui.add_space(2.0);
+        }
         let rows: [(&str, &str, (u32, u32), &mut bool); 2] = [
             (
                 "Sharper video (H.265)",
