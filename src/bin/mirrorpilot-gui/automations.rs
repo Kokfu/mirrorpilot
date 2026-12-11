@@ -593,6 +593,47 @@ impl MirrorApp {
                     keep_tapping: false,
                 });
             }
+            if Btn::secondary("If picture shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Adds an If and its End if. The steps between them run only on the phones where the picture shows within a few seconds. Add an Else for the other phones.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::IfImage {
+                    image: self.pictures.first().cloned().unwrap_or_default(),
+                    wait_secs: 3,
+                });
+            }
+            if Btn::secondary("If text shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Adds an If and its End if. The steps between them run only on the phones where the text shows within a few seconds.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::IfText {
+                    query: "Claim".to_string(),
+                    exact: false,
+                    wait_secs: 3,
+                });
+            }
+            if Btn::secondary("Else").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Inside an If: the steps after Else run on the phones where the If didn't show.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::Else);
+            }
+            if Btn::secondary("End if").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Ends an If: every phone carries on with the steps after it.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::EndIf);
+            }
+            if Btn::secondary("Wait until picture gone").icon(Icon::Plus).small().enabled(enabled).show(ui)
+                .on_hover_text("Waits until a picture is no longer on screen, such as a loading circle or a popup that closes by itself.")
+                .clicked()
+            {
+                add_step = Some(AutomationStep::WaitImageGone {
+                    image: self.pictures.first().cloned().unwrap_or_default(),
+                    timeout_secs: 10,
+                    optional: false,
+                });
+            }
 
             if let Some(first_online) = targets.first().cloned() {
                 if Btn::new(Kind::Ghost, "Load apps from phone").small().enabled(enabled).show(ui)
@@ -604,7 +645,13 @@ impl MirrorApp {
             }
 
             if let Some(step) = add_step {
-                self.automations[self.selected_auto_idx].steps.push(step);
+                let steps = &mut self.automations[self.selected_auto_idx].steps;
+                // An If comes with its End if; move steps in between them with the arrows.
+                let opens_block = step.starts_block();
+                steps.push(step);
+                if opens_block {
+                    steps.push(AutomationStep::EndIf);
+                }
                 modified = true;
             }
         });
@@ -646,8 +693,11 @@ impl MirrorApp {
                         );
                     });
                 } else {
+                    let depths = adb_mirror::automation::block_depths(&self.automations[self.selected_auto_idx].steps);
+                    let block_issues = adb_mirror::automation::block_problems(&self.automations[self.selected_auto_idx].steps);
                     let steps = &mut self.automations[self.selected_auto_idx].steps;
                     for (idx, step) in steps.iter_mut().enumerate() {
+                        let depth = depths.get(idx).copied().unwrap_or(0).min(MAX_SHOWN_DEPTH);
                         let is_active = active_step_idx == Some(idx);
                         let border = if is_active {
                             theme::cur().accent
@@ -660,11 +710,12 @@ impl MirrorApp {
                             theme::cur().card
                         };
 
-                        egui::Frame::NONE
+                        let card = egui::Frame::NONE
                             .fill(bg)
                             .stroke(egui::Stroke::new(1.0_f32, border))
                             .corner_radius(8.0)
                             .inner_margin(egui::Margin::symmetric(10, 7))
+                            .outer_margin(egui::Margin { left: (depth as f32 * BLOCK_INDENT) as i8, ..Default::default() })
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -727,7 +778,26 @@ impl MirrorApp {
                                             .color(theme::cur().red),
                                     );
                                 }
+                                for (_, problem) in block_issues.iter().filter(|(at, _)| *at == idx) {
+                                    ui.label(
+                                        egui::RichText::new(*problem)
+                                            .size(11.0)
+                                            .color(theme::cur().red),
+                                    );
+                                }
                             });
+                        // Steps inside an If: a rule on the left for each block they're in,
+                        // reaching up to the step above so the block reads as one piece.
+                        let rect = card.response.rect;
+                        let gap = 5.0 + ui.spacing().item_spacing.y;
+                        for level in 0..depth {
+                            let x = rect.left() + BLOCK_INDENT * level as f32 + BLOCK_INDENT / 2.0;
+                            ui.painter().vline(
+                                x,
+                                (rect.top() - gap)..=rect.bottom(),
+                                egui::Stroke::new(2.0_f32, theme::cur().border),
+                            );
+                        }
                         ui.add_space(5.0);
                     }
                 }
@@ -924,7 +994,45 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
         AutomationStep::PressKey { .. } | AutomationStep::Screenshot => {
             egui::Color32::from_rgb(148, 163, 184)
         }
+        AutomationStep::IfImage { .. }
+        | AutomationStep::IfText { .. }
+        | AutomationStep::Else
+        | AutomationStep::EndIf => egui::Color32::from_rgb(129, 140, 248),
+        AutomationStep::WaitImageGone { .. } => egui::Color32::from_rgb(251, 191, 36),
     }
+}
+
+/// How far each If block level is indented in the step list, in points.
+const BLOCK_INDENT: f32 = 18.0;
+/// Deeper blocks than this are drawn at this depth (the indent has to fit an `i8` margin).
+const MAX_SHOWN_DEPTH: usize = 6;
+
+/// How long an If looks before deciding; shared by the picture and text versions.
+const IF_LOOK_TIP: &str = "How long to keep looking before deciding it isn't there. 0 looks once.";
+
+/// The picture choice and Cut out… button of a picture step. Returns (changed, wants Cut out).
+fn picture_picker(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    image: &mut String,
+    pictures: &[String],
+    cut_tip: &str,
+) -> (bool, bool) {
+    let mut changed = false;
+    let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown.to_string())
+        .width(130.0)
+        .show_ui(ui, |ui| {
+            if pictures.is_empty() {
+                ui.label("No pictures yet");
+            }
+            for name in pictures {
+                changed |= ui.selectable_value(image, name.clone(), name).changed();
+            }
+        });
+    let cut = ui.button("Cut out…").on_hover_text(cut_tip).clicked();
+    (changed, cut)
 }
 
 /// The run never stops at a failed step, so "Skip if not seen" only decides how the step is marked.
@@ -1248,6 +1356,78 @@ fn render_step_editor(
             changed |= ui
                 .checkbox(optional, "Skip if not seen")
                 .on_hover_text(SKIP_IF_NOT_SEEN_TIP)
+                .changed();
+        }
+        AutomationStep::IfImage { image, wait_secs } => {
+            let (chg, cut) = picture_picker(
+                ui,
+                ("if_picture_cb", idx),
+                image,
+                pictures,
+                "Take a screenshot of the first phone and drag a box around what to look for",
+            );
+            changed |= chg;
+            want_capture |= cut;
+            ui.label(egui::RichText::new("look").color(theme::cur().faint));
+            changed |= ui
+                .add(egui::DragValue::new(wait_secs).range(0..=120).suffix(" s"))
+                .on_hover_text(IF_LOOK_TIP)
+                .changed();
+        }
+        AutomationStep::IfText {
+            query,
+            exact,
+            wait_secs,
+        } => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Text to look for")
+                        .desired_width(165.0),
+                )
+                .changed();
+            changed |= ui.checkbox(exact, "Exact").changed();
+            ui.label(egui::RichText::new("look").color(theme::cur().faint));
+            changed |= ui
+                .add(egui::DragValue::new(wait_secs).range(0..=120).suffix(" s"))
+                .on_hover_text(IF_LOOK_TIP)
+                .changed();
+        }
+        AutomationStep::Else => {
+            ui.label(
+                egui::RichText::new("The steps below run on the phones where the If didn't show")
+                    .size(11.0)
+                    .color(theme::cur().faint),
+            );
+        }
+        AutomationStep::EndIf => {
+            ui.label(
+                egui::RichText::new("Every phone carries on from here")
+                    .size(11.0)
+                    .color(theme::cur().faint),
+            );
+        }
+        AutomationStep::WaitImageGone {
+            image,
+            timeout_secs,
+            optional,
+        } => {
+            let (chg, cut) = picture_picker(
+                ui,
+                ("gone_picture_cb", idx),
+                image,
+                pictures,
+                "Take a screenshot of the first phone and drag a box around what should go away",
+            );
+            changed |= chg;
+            want_capture |= cut;
+            ui.label(egui::RichText::new("wait").color(theme::cur().faint));
+            changed |= ui
+                .add(egui::DragValue::new(timeout_secs).range(1..=600).suffix(" s"))
+                .changed();
+            changed |= ui
+                .checkbox(optional, "Fine if it stays")
+                .on_hover_text("On: a picture still there at the end counts as fine. Off: the step is marked failed in Last run. Either way the run carries on.")
                 .changed();
         }
     }
