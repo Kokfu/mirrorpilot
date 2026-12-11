@@ -50,6 +50,8 @@ const AUTOMATIONS_FILE: &str = "automations.json";
 const KEYS_FILE: &str = "keymaps.json";
 const AGENTS_FILE: &str = "agent_permissions.json";
 const PICTURES_DIR: &str = "pictures";
+/// Largest "where it was cut out" file carried with a picture.
+const MAX_CUT_BYTES: usize = 64 * 1024;
 const DATA_FILES: [&str; 4] = [SETTINGS_FILE, AUTOMATIONS_FILE, KEYS_FILE, AGENTS_FILE];
 
 /// What the PIN note says wherever a restore is offered or reported.
@@ -140,6 +142,8 @@ pub struct Backup {
     data: BTreeMap<String, Value>,
     /// Pictures by clean name (no folder, no `.png`), as PNG bytes.
     pictures: BTreeMap<String, Vec<u8>>,
+    /// Where each picture was cut out (`pictures/<name>.json`), by clean name, when saved.
+    picture_cuts: BTreeMap<String, Value>,
     /// Plain names a newer MirrorPilot may have added; not restored.
     pub ignored: Vec<String>,
 }
@@ -320,6 +324,15 @@ pub fn create_backup_from(data_dir: &Path, out: &Path) -> Result<CreateReport, S
                     format!("{PICTURES_DIR}/{stem}.png"),
                     json!({ "base64": base64_encode(&bytes) }),
                 );
+                // Where it was cut out, for "Look in: Around where it was cut out".
+                let cut = fs::read_to_string(data_dir.join(PICTURES_DIR).join(format!("{stem}.json")))
+                    .ok()
+                    .filter(|t| t.len() <= MAX_CUT_BYTES)
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .filter(Value::is_object);
+                if let Some(cut) = cut {
+                    files.insert(format!("{PICTURES_DIR}/{stem}.json"), json!({ "json": cut }));
+                }
             }
             Ok(_) => skipped.push(format!("pictures/{stem}.png (not a PNG or too big)")),
             Err(e) => skipped.push(format!("pictures/{stem}.png ({e})")),
@@ -391,6 +404,7 @@ pub fn parse_backup(bytes: &[u8]) -> Result<Backup, String> {
     }
     let mut data = BTreeMap::new();
     let mut pictures = BTreeMap::new();
+    let mut picture_cuts = BTreeMap::new();
     let mut ignored = Vec::new();
     let mut picture_keys = HashSet::new();
     for (name, entry) in files {
@@ -419,6 +433,12 @@ pub fn parse_backup(bytes: &[u8]) -> Result<Backup, String> {
                     ignored.push(name.clone());
                 }
             }
+            Kind::PictureCut(stem) => match entry.get("json") {
+                Some(v) if v.is_object() && v.to_string().len() <= MAX_CUT_BYTES => {
+                    picture_cuts.insert(stem.to_lowercase(), v.clone());
+                }
+                _ => ignored.push(name.clone()),
+            },
             Kind::Unknown => ignored.push(name.clone()),
         }
     }
@@ -443,6 +463,7 @@ pub fn parse_backup(bytes: &[u8]) -> Result<Backup, String> {
             .unwrap_or(true),
         data,
         pictures,
+        picture_cuts,
         ignored,
     })
 }
@@ -450,6 +471,8 @@ pub fn parse_backup(bytes: &[u8]) -> Result<Backup, String> {
 enum Kind {
     Data,
     Picture(String),
+    /// `pictures/<name>.json`: where that picture was cut out.
+    PictureCut(String),
     Unknown,
 }
 
@@ -464,6 +487,12 @@ fn classify(name: &str) -> Result<Kind, String> {
         format!("The backup has a file name that isn't allowed ({shown:?}), so nothing was restored.")
     };
     if let Some(rest) = name.strip_prefix("pictures/") {
+        if let Some(stem) = rest.strip_suffix(".json") {
+            return match is_clean_picture_stem(stem) {
+                true => Ok(Kind::PictureCut(stem.to_string())),
+                false => Err(refused()),
+            };
+        }
         return match rest.strip_suffix(".png") {
             Some(stem) if is_clean_picture_stem(stem) => Ok(Kind::Picture(stem.to_string())),
             _ => Err(refused()),
@@ -620,12 +649,18 @@ pub fn restore_backup_into(
                 Ok(_) if add => {
                     let new = free_picture_name(&pictures_dir, stem, &mut taken);
                     plan.push((format!("{PICTURES_DIR}/{new}.png"), bytes.clone()));
+                    if let Some(cut) = backup.picture_cuts.get(&stem.to_lowercase()) {
+                        plan.push((format!("{PICTURES_DIR}/{new}.json"), pretty(cut)?));
+                    }
                     report.renamed_pictures.push(RenamedPicture { from: stem.clone(), to: new.clone() });
                     renames.insert(stem.to_lowercase(), new);
                     written += 1;
                 }
                 _ => {
                     plan.push((rel, bytes.clone()));
+                    if let Some(cut) = backup.picture_cuts.get(&stem.to_lowercase()) {
+                        plan.push((format!("{PICTURES_DIR}/{stem}.json"), pretty(cut)?));
+                    }
                     written += 1;
                 }
             }
@@ -737,7 +772,7 @@ pub fn restore_backup_into(
 
 /// `data_dir` joined with one of the names a restore may write. Anything else is refused.
 fn safe_join(data_dir: &Path, rel: &str) -> Result<PathBuf, String> {
-    let ok = matches!(classify(rel), Ok(Kind::Data) | Ok(Kind::Picture(_)));
+    let ok = matches!(classify(rel), Ok(Kind::Data) | Ok(Kind::Picture(_)) | Ok(Kind::PictureCut(_)));
     let path = rel.split('/').fold(data_dir.to_path_buf(), |p, c| p.join(c));
     if !ok || !path.starts_with(data_dir) {
         return Err(format!("Refused to write {rel:?} outside the data folder."));
@@ -1096,6 +1131,41 @@ mod tests {
         assert!(!keep.join(PICTURES_DIR).exists());
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn where_a_picture_was_cut_travels_with_it() {
+        let src = test_dir("cut-src");
+        sample(&src);
+        let cut = r#"{"left":10,"top":20,"width":30,"height":40,"screen_w":1080,"screen_h":2400}"#;
+        fs::write(src.join("pictures/Reward.json"), cut).unwrap();
+        fs::write(src.join("pictures/Close button.json"), "not json").unwrap();
+        let file = src.join("b.mpbackup");
+        create_backup_from(&src, &file).unwrap();
+        let backup = read_backup(&file).unwrap();
+        assert_eq!(backup.picture_cuts.len(), 1, "an unreadable cut file is left out");
+
+        // Replace: written next to its picture.
+        let dst = test_dir("cut-dst");
+        let pictures_only = RestoreChoice { parts: [Part::Pictures].into(), mode: AutomationsMode::Replace };
+        restore_backup_into(&dst, &backup, &pictures_only).unwrap();
+        assert_eq!(json_of(&dst.join("pictures/Reward.json"))["width"], 30);
+
+        // Add with a same-name picture: the cut file follows the new name.
+        let add_dst = test_dir("cut-add");
+        fs::create_dir_all(add_dst.join(PICTURES_DIR)).unwrap();
+        fs::write(add_dst.join("pictures/Reward.png"), png(9)).unwrap();
+        let add = RestoreChoice { parts: [Part::Pictures].into(), mode: AutomationsMode::Add };
+        restore_backup_into(&add_dst, &backup, &add).unwrap();
+        assert_eq!(json_of(&add_dst.join("pictures/Reward 2.json"))["height"], 40);
+        assert!(!add_dst.join("pictures/Reward.json").exists());
+
+        // Hostile names are refused for cut files too.
+        assert!(classify("pictures/../config.json").is_err());
+        assert!(classify("pictures/a/b.json").is_err());
+        for d in [src, dst, add_dst] {
+            let _ = fs::remove_dir_all(&d);
+        }
     }
 
     #[test]
