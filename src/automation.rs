@@ -553,11 +553,20 @@ fn summarize_broadcast(results: Result<Vec<BroadcastResult>, String>) -> (bool, 
 }
 
 /// Looks for `image` on one phone until `timeout_secs` pass, then taps it.
-/// Returns Ok(Some(score)) when tapped, Ok(None) when it never showed up.
-fn tap_image_on(serial: &str, picture: &Gray, from_short_side: Option<u32>, timeout_secs: u64) -> Result<Option<f32>, String> {
+/// Returns Ok(Some(score)) when tapped, Ok(None) when it never showed up or `cancel` was set.
+fn tap_image_on(
+    serial: &str,
+    picture: &Gray,
+    from_short_side: Option<u32>,
+    timeout_secs: u64,
+    cancel: &AtomicBool,
+) -> Result<Option<f32>, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let png = screenshot_png(serial)?;
         let (screen, _) = imagematch::decode_png_gray(&png)?;
         if let Some(f) = imagematch::find(&screen, picture, from_short_side) {
@@ -576,11 +585,23 @@ fn tap_image_on(serial: &str, picture: &Gray, from_short_side: Option<u32>, time
         if std::time::Instant::now() >= deadline {
             return Ok(None);
         }
-        thread::sleep(Duration::from_millis(400));
+        // Pause before the next look, in short pieces so Stop answers quickly.
+        for _ in 0..4 {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
-fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optional: bool) -> (bool, String) {
+fn execute_tap_image(
+    serials: &[String],
+    image: &str,
+    timeout_secs: u64,
+    optional: bool,
+    cancel: &AtomicBool,
+) -> (bool, String) {
     if image.trim().is_empty() {
         return (false, "No picture chosen for this step".to_string());
     }
@@ -593,7 +614,7 @@ fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optiona
             .iter()
             .map(|serial| {
                 let picture = &picture;
-                scope.spawn(move || tap_image_on(serial, picture, short_side, timeout_secs))
+                scope.spawn(move || tap_image_on(serial, picture, short_side, timeout_secs, cancel))
             })
             .collect();
         handles
@@ -605,9 +626,12 @@ fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optiona
     let tapped = results.iter().filter(|r| matches!(r, Ok(Some(_)))).count();
     let missing = results.iter().filter(|r| matches!(r, Ok(None))).count();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
-    let ok = errors.is_empty() && (optional || missing == 0);
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let ok = errors.is_empty() && (optional || missing == 0) && !cancelled;
     let mut msg = format!("Tapped '{image}' on {tapped}/{total} device(s)");
-    if missing > 0 {
+    if cancelled {
+        msg.push_str("; stopped");
+    } else if missing > 0 {
         msg.push_str(&format!(
             "; not seen on {missing}{}",
             if optional { " (skipped)" } else { "" }
@@ -699,7 +723,7 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
             image,
             timeout_secs,
             optional,
-        } => execute_tap_image(serials, image, *timeout_secs, *optional),
+        } => execute_tap_image(serials, image, *timeout_secs, *optional, cancel),
         AutomationStep::Unlock { pin } => {
             let opt_pin = if pin.trim().is_empty() {
                 None
@@ -831,7 +855,9 @@ where
                 }
                 other => execute_step_cancellable(serials, other, cancel_flag),
             };
-            if cancel_flag.load(Ordering::Relaxed) && matches!(step, AutomationStep::WatchImage { .. }) {
+            if cancel_flag.load(Ordering::Relaxed)
+                && matches!(step, AutomationStep::WatchImage { .. } | AutomationStep::TapImage { .. })
+            {
                 cancelled = true;
             }
 
@@ -854,6 +880,86 @@ where
         steps_executed: logs.len(),
         logs,
     }
+}
+
+/// Finds the automation `query` names: its exact id, then its exact name (any case), then
+/// the one name that contains it (any case). Refuses, naming the candidates, when the
+/// query fits several automations, so a run never picks one by accident.
+pub fn find_automation<'a>(list: &'a [Automation], query: &str) -> Result<&'a Automation, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Give the name or id of an automation.".to_string());
+    }
+    if let Some(a) = list.iter().find(|a| a.id == q) {
+        return Ok(a);
+    }
+    let lower = q.to_lowercase();
+    let quoted = |hits: &[&Automation], show_id: bool| -> String {
+        hits.iter()
+            .map(|a| if show_id { format!("'{}' (id {})", a.name, a.id) } else { format!("'{}'", a.name) })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let exact: Vec<&Automation> = list.iter().filter(|a| a.name.trim().to_lowercase() == lower).collect();
+    match exact.as_slice() {
+        [one] => return Ok(one),
+        [] => {}
+        several => {
+            return Err(format!(
+                "Several automations are called '{q}': {}. Use the id instead.",
+                quoted(several, true)
+            ))
+        }
+    }
+    let partial: Vec<&Automation> = list.iter().filter(|a| a.name.to_lowercase().contains(&lower)).collect();
+    match partial.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!("Automation '{q}' not found.")),
+        several => Err(format!(
+            "'{q}' fits {} automations: {}. Use the full name.",
+            several.len(),
+            quoted(several, false)
+        )),
+    }
+}
+
+/// What makes `step` unable to run as set up, in plain words, or `None` when it's ready.
+pub fn step_problem(step: &AutomationStep) -> Option<&'static str> {
+    match step {
+        AutomationStep::TapImage { image, .. } | AutomationStep::WatchImage { image, .. }
+            if image.trim().is_empty() =>
+        {
+            Some("Choose a picture (or cut one out).")
+        }
+        AutomationStep::TapText { query, .. }
+        | AutomationStep::IfTextTap { query, .. }
+        | AutomationStep::WaitText { query, .. }
+            if query.trim().is_empty() =>
+        {
+            Some("Type the text to look for.")
+        }
+        AutomationStep::OpenUrl { url, .. } if url.trim().is_empty() => Some("Type a web address."),
+        AutomationStep::LaunchApp { package } if package.trim().is_empty() => {
+            Some("Type or pick the app to open.")
+        }
+        AutomationStep::TypeText { text } if text.is_empty() => Some("Type the text to send."),
+        _ => None,
+    }
+}
+
+/// Everything that stops `automation` from running as set up, first problem first.
+/// Each step's problem names its number ("Step 3: …").
+pub fn problems(automation: &Automation) -> Vec<String> {
+    let mut out = Vec::new();
+    if automation.name.trim().is_empty() {
+        out.push("Give the automation a name.".to_string());
+    }
+    for (i, step) in automation.steps.iter().enumerate() {
+        if let Some(p) = step_problem(step) {
+            out.push(format!("Step {} ({}): {p}", i + 1, step.kind_label()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1023,5 +1129,80 @@ mod tests {
 
         let locked = "  mCurrentFocus=null\n  mFocusedApp=null\n";
         assert_eq!(parse_foreground_package(locked), None);
+    }
+
+    fn named(id: &str, name: &str) -> Automation {
+        Automation {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            repeat: 1,
+            schedule_mins: 0,
+            excluded_serials: Vec::new(),
+            steps: vec![AutomationStep::Screenshot],
+        }
+    }
+
+    #[test]
+    fn find_automation_prefers_id_then_exact_name_then_one_partial() {
+        let list = vec![
+            named("a1", "Daily login"),
+            named("a2", "Daily login (Copy)"),
+            named("a3", "Claim rewards"),
+            named("Claim", "Something else"),
+        ];
+        assert_eq!(find_automation(&list, "a2").unwrap().id, "a2");
+        // An id wins over a name that contains the same word.
+        assert_eq!(find_automation(&list, "Claim").unwrap().id, "Claim");
+        // The exact name wins even though another name contains it.
+        assert_eq!(find_automation(&list, "  daily LOGIN ").unwrap().id, "a1");
+        assert_eq!(find_automation(&list, "rewards").unwrap().id, "a3");
+        assert_eq!(find_automation(&list, "COPY").unwrap().id, "a2");
+    }
+
+    #[test]
+    fn find_automation_refuses_when_unclear() {
+        let list = vec![named("a1", "Daily login"), named("a2", "Daily login (Copy)"), named("a3", "Mail")];
+        let err = find_automation(&list, "daily").unwrap_err();
+        assert!(err.contains("'Daily login'") && err.contains("'Daily login (Copy)'"), "{err}");
+        assert!(!err.contains("Mail"), "{err}");
+        assert!(find_automation(&list, "nothing like it").unwrap_err().contains("not found"));
+        assert!(find_automation(&list, "   ").is_err());
+
+        let twins = vec![named("x1", "Same"), named("x2", "same")];
+        let err = find_automation(&twins, "Same").unwrap_err();
+        assert!(err.contains("x1") && err.contains("x2"), "{err}");
+        assert_eq!(find_automation(&twins, "x2").unwrap().id, "x2");
+    }
+
+    #[test]
+    fn problems_name_the_steps_that_cannot_run() {
+        let mut a = named("a", "Ready");
+        a.steps = vec![
+            AutomationStep::TapText { query: "OK".into(), exact: false },
+            AutomationStep::Wait { ms: 100 },
+        ];
+        assert!(problems(&a).is_empty());
+
+        a.name = "  ".into();
+        a.steps = vec![
+            AutomationStep::Wait { ms: 100 },
+            AutomationStep::TapImage { image: String::new(), timeout_secs: 10, optional: false },
+            AutomationStep::WatchImage { image: " ".into(), timeout_secs: 60, optional: true, keep_tapping: false },
+            AutomationStep::IfTextTap { query: String::new(), exact: false },
+            AutomationStep::WaitText { query: " ".into(), timeout_secs: 12 },
+            AutomationStep::OpenUrl { url: String::new(), browser: "chrome".into() },
+        ];
+        let p = problems(&a);
+        assert_eq!(p.len(), 6, "{p:?}");
+        assert!(p[0].contains("name"), "{p:?}");
+        assert!(p[1].starts_with("Step 2 (Tap Picture)") && p[1].contains("picture"), "{p:?}");
+        assert!(p[2].starts_with("Step 3"), "{p:?}");
+        assert!(p[3].starts_with("Step 4") && p[3].contains("text"), "{p:?}");
+        assert!(p[5].starts_with("Step 6") && p[5].contains("web address"), "{p:?}");
+        assert_eq!(step_problem(&a.steps[0]), None);
+        for starter in default_starter_automations() {
+            assert!(problems(&starter).is_empty(), "{}", starter.name);
+        }
     }
 }
