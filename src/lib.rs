@@ -1304,19 +1304,46 @@ fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
     physical
 }
 
-fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
-    let existing = device_props_cache()
+fn cached_device_props(serial: &str) -> CachedDeviceProps {
+    device_props_cache()
         .lock()
         .ok()
         .and_then(|g| g.get(serial).cloned())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
-    let battery_fresh = existing
+fn battery_is_fresh(props: &CachedDeviceProps) -> bool {
+    props
         .battery_checked_at
         .map(|t| t.elapsed() < Duration::from_secs(15))
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
 
-    if existing.android_version.is_some() && existing.screen_size.is_some() && battery_fresh {
+/// True when `query_device_props` would return these cached values without running adb.
+fn device_props_are_fresh(props: &CachedDeviceProps) -> bool {
+    props.android_version.is_some() && props.screen_size.is_some() && battery_is_fresh(props)
+}
+
+fn query_wm_size(adb: &Path, serial: &str) -> Option<(u32, u32)> {
+    new_hidden_command(adb)
+        .args(["-s", serial, "shell", "wm", "size"])
+        .output()
+        .ok()
+        .and_then(|out| {
+            if out.status.success() {
+                parse_wm_size(&String::from_utf8_lossy(&out.stdout))
+            } else {
+                None
+            }
+        })
+}
+
+fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
+    let existing = cached_device_props(serial);
+
+    let battery_fresh = battery_is_fresh(&existing);
+
+    if device_props_are_fresh(&existing) {
         return existing;
     }
 
@@ -1341,17 +1368,7 @@ fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
     let screen_size = if existing.screen_size.is_some() {
         existing.screen_size
     } else {
-        new_hidden_command(adb)
-            .args(["-s", serial, "shell", "wm", "size"])
-            .output()
-            .ok()
-            .and_then(|out| {
-                if out.status.success() {
-                    parse_wm_size(&String::from_utf8_lossy(&out.stdout))
-                } else {
-                    None
-                }
-            })
+        query_wm_size(adb, serial)
     };
 
     let (battery_level, battery_charging, battery_checked_at) = if battery_fresh {
@@ -1385,9 +1402,32 @@ fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
     props
 }
 
+/// The phone's screen size: the cached one, or else only `wm size` (cached for next time).
 pub fn query_screen_size(serial: &str) -> Option<(u32, u32)> {
     let adb = find_adb()?;
-    query_device_props(&adb, serial).screen_size
+    if let Some(size) = cached_device_props(serial).screen_size {
+        return Some(size);
+    }
+    let size = query_wm_size(&adb, serial)?;
+    if let Ok(mut guard) = device_props_cache().lock() {
+        guard.entry(serial.to_string()).or_default().screen_size = Some(size);
+    }
+    Some(size)
+}
+
+/// Screen size per serial (1080x2340 when unknown), looked up for all phones at once.
+fn screen_sizes(serials: &[String]) -> HashMap<String, (u32, u32)> {
+    let size_of = |s: &String| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340)));
+    if serials.len() <= 1 {
+        return serials.iter().map(size_of).collect();
+    }
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|s| scope.spawn(move || size_of(s)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
 }
 
 fn infer_transport(serial: &str) -> Transport {
@@ -2193,10 +2233,7 @@ pub fn broadcast_tap_normalized(
     ny: f32,
     landscape: bool,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let sizes: HashMap<String, (u32, u32)> = serials
-        .iter()
-        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
-        .collect();
+    let sizes = screen_sizes(serials);
     broadcast_shell_input(serials, |serial| {
         let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
         let (x, y) = map_normalized_coords(w, h, nx, ny, landscape);
@@ -2213,10 +2250,7 @@ pub fn broadcast_swipe_normalized(
     duration_ms: u32,
     landscape: bool,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let sizes: HashMap<String, (u32, u32)> = serials
-        .iter()
-        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
-        .collect();
+    let sizes = screen_sizes(serials);
     broadcast_shell_input(serials, |serial| {
         let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
         let (x1, y1) = map_normalized_coords(w, h, nx1, ny1, landscape);
@@ -2629,10 +2663,7 @@ pub fn broadcast_unlock(
 ) -> Result<Vec<BroadcastResult>, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let notes = load_config().device_notes;
-    let sizes: HashMap<String, (u32, u32)> = serials
-        .iter()
-        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
-        .collect();
+    let sizes = screen_sizes(serials);
     let custom_pin = override_pin
         .map(str::trim)
         .filter(|s| !s.is_empty())
