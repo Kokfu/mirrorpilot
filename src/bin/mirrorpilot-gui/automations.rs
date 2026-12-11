@@ -115,15 +115,57 @@ impl MirrorApp {
                     .show(ui)
                     .clicked()
             {
-                self.automations.remove(self.selected_auto_idx);
-                if self.selected_auto_idx >= self.automations.len() {
-                    self.selected_auto_idx = self.automations.len() - 1;
-                }
-                self.persist_automations();
+                let id = self.automations[self.selected_auto_idx].id.clone();
+                ctx.data_mut(|d| d.insert_temp(confirm_delete_id(), id));
             }
         });
 
         ui.add_space(8.0);
+
+        // Asks before deleting; the question goes away when another automation is picked.
+        let pending_delete: Option<String> = ctx.data(|d| d.get_temp(confirm_delete_id()));
+        if let Some(pending) = pending_delete {
+            let current = &self.automations[self.selected_auto_idx];
+            if current.id != pending || self.auto_running || self.automations.len() < 2 {
+                ctx.data_mut(|d| d.remove::<String>(confirm_delete_id()));
+            } else {
+                let question = format!(
+                    "Delete '{}' and its {} step(s)? You can't undo this here.",
+                    current.name.trim(),
+                    current.steps.len()
+                );
+                let mut answer: Option<bool> = None;
+                egui::Frame::NONE
+                    .fill(theme::cur().card)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::cur().red))
+                    .corner_radius(7.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(question).size(11.5));
+                            if Btn::new(Kind::Danger, "Delete").small().show(ui).clicked() {
+                                answer = Some(true);
+                            }
+                            if Btn::secondary("Keep it").small().show(ui).clicked() {
+                                answer = Some(false);
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+                if let Some(delete) = answer {
+                    ctx.data_mut(|d| d.remove::<String>(confirm_delete_id()));
+                    if delete {
+                        let name = self.automations.remove(self.selected_auto_idx).name;
+                        if self.selected_auto_idx >= self.automations.len() {
+                            self.selected_auto_idx = self.automations.len() - 1;
+                        }
+                        self.persist_automations();
+                        self.set_toast(true, format!("Deleted '{}'", name.trim()));
+                    }
+                }
+            }
+        }
 
         if self.show_import_box {
             egui::Frame::NONE
@@ -141,30 +183,32 @@ impl MirrorApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.import_json_text)
                                 .hint_text("{\"id\":..., \"name\":..., \"steps\":[...]}")
-                                .desired_width((ui.available_width() - 140.0).max(160.0)),
+                                .desired_width((ui.available_width() - 240.0).max(160.0)),
                         );
                         if ui.button("Import Now").clicked() {
-                            match serde_json::from_str::<Automation>(self.import_json_text.trim()) {
-                                Ok(mut parsed) => {
-                                    parsed.id = format!("auto-{}", now_ms_id());
-                                    let name = parsed.name.clone();
-                                    if parsed.schedule_mins > 0 {
-                                        self.schedule_last_run
-                                            .insert(parsed.id.clone(), Instant::now());
-                                    }
-                                    self.automations.push(parsed);
-                                    self.selected_auto_idx = self.automations.len() - 1;
-                                    self.persist_automations();
-                                    self.import_json_text.clear();
-                                    self.show_import_box = false;
-                                    self.set_toast(true, format!("Imported '{name}'"));
-                                }
-                                Err(e) => self.set_toast(false, format!("Invalid JSON: {e}")),
+                            let text = self.import_json_text.clone();
+                            if self.import_automations_json(&text) {
+                                self.import_json_text.clear();
                             }
+                        }
+                        if ui
+                            .button("From file…")
+                            .on_hover_text("Pick a .json file: one exported automation, or a whole automations.json")
+                            .clicked()
+                        {
+                            pick_import_file_async(ctx.clone());
                         }
                     });
                 });
             ui.add_space(6.0);
+        }
+        let picked = IMPORT_FILE.lock().ok().and_then(|mut slot| slot.take());
+        match picked {
+            Some(Ok(text)) => {
+                self.import_automations_json(&text);
+            }
+            Some(Err(e)) => self.set_toast(false, e),
+            None => {}
         }
 
         // Row 2: Selected Routine Header (Name, Repeat, Schedule, Record, Run/Stop)
@@ -287,6 +331,28 @@ impl MirrorApp {
                             want_toggle_record = true;
                         }
                     });
+                });
+                if auto.name.trim().is_empty() {
+                    ui.label(
+                        egui::RichText::new("Give the automation a name.")
+                            .size(11.0)
+                            .color(theme::cur().red),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Description").size(11.5));
+                    if ui
+                        .add_enabled(
+                            !self.auto_running,
+                            egui::TextEdit::singleline(&mut auto.description)
+                                .hint_text("What it does, for you and anyone you share it with (optional)")
+                                .desired_width(ui.available_width()),
+                        )
+                        .changed()
+                    {
+                        modified = true;
+                    }
                 });
 
                 if is_recording {
@@ -550,6 +616,7 @@ impl MirrorApp {
         let mut move_up: Option<usize> = None;
         let mut move_down: Option<usize> = None;
         let mut remove_idx: Option<usize> = None;
+        let mut duplicate_idx: Option<usize> = None;
         let mut detect_app_for_step: Option<usize> = None;
         let mut capture_for_step: Option<usize> = None;
         let pkgs = self.installed_packages.clone();
@@ -633,6 +700,11 @@ impl MirrorApp {
                                             {
                                                 remove_idx = Some(idx);
                                             }
+                                            if Btn::new(Kind::Ghost, "Duplicate").small().enabled(!self.auto_running).show(ui).on_hover_text("Duplicate step: adds a copy right below it")
+                                                .clicked()
+                                            {
+                                                duplicate_idx = Some(idx);
+                                            }
                                             if idx + 1 < step_count
                                                 && Btn::new(Kind::Ghost, "↓").small().enabled(!self.auto_running).show(ui).on_hover_text("Move down")
                                                     .clicked()
@@ -648,6 +720,13 @@ impl MirrorApp {
                                         },
                                     );
                                 });
+                                if let Some(problem) = adb_mirror::automation::step_problem(step) {
+                                    ui.label(
+                                        egui::RichText::new(problem)
+                                            .size(11.0)
+                                            .color(theme::cur().red),
+                                    );
+                                }
                             });
                         ui.add_space(5.0);
                     }
@@ -728,10 +807,92 @@ impl MirrorApp {
             steps.remove(i);
             modified = true;
         }
+        if let Some(i) = duplicate_idx {
+            let copy = steps[i].clone();
+            steps.insert(i + 1, copy);
+            modified = true;
+        }
         if modified {
             self.persist_automations();
         }
     }
+}
+
+impl MirrorApp {
+    /// Adds the automations in `text`: one exported automation, a list of them, or a whole
+    /// automations.json. Each gets a new id. Returns true when something was imported.
+    fn import_automations_json(&mut self, text: &str) -> bool {
+        let text = text.trim().trim_start_matches('\u{feff}');
+        let parsed: Result<Vec<Automation>, String> = match serde_json::from_str::<Automation>(text) {
+            Ok(one) => Ok(vec![one]),
+            Err(e) => serde_json::from_str::<Vec<Automation>>(text)
+                .or_else(|_| {
+                    serde_json::from_str::<adb_mirror::automation::AutomationStore>(text)
+                        .map(|store| store.automations)
+                })
+                .map_err(|_| format!("Invalid JSON: {e}")),
+        };
+        let list = match parsed {
+            Ok(list) if !list.is_empty() => list,
+            Ok(_) => {
+                self.set_toast(false, "That file has no automations in it.");
+                return false;
+            }
+            Err(e) => {
+                self.set_toast(false, e);
+                return false;
+            }
+        };
+        let base = now_ms_id();
+        let count = list.len();
+        let first_name = list[0].name.clone();
+        for (i, mut auto) in list.into_iter().enumerate() {
+            auto.id = format!("auto-{}", base + i as u128);
+            if auto.schedule_mins > 0 {
+                self.schedule_last_run.insert(auto.id.clone(), Instant::now());
+            }
+            self.automations.push(auto);
+        }
+        self.selected_auto_idx = self.automations.len() - count;
+        self.persist_automations();
+        self.show_import_box = false;
+        if count == 1 {
+            self.set_toast(true, format!("Imported '{first_name}'"));
+        } else {
+            self.set_toast(true, format!("Imported {count} automations"));
+        }
+        true
+    }
+}
+
+/// Egui memory key for the automation waiting for "Delete?" to be answered.
+fn confirm_delete_id() -> egui::Id {
+    egui::Id::new("automations-confirm-delete")
+}
+
+/// Text of the .json file picked for import, handed from the file picker's thread.
+static IMPORT_FILE: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+
+/// Opens the Windows file picker on a helper thread; the chosen file's text lands in
+/// [`IMPORT_FILE`] and is imported on the next frame.
+fn pick_import_file_async(ctx: egui::Context) {
+    thread::spawn(move || {
+        let Some(path) = crate::devices::open_file_dialog(
+            "Automation (*.json)",
+            "*.json",
+            "Choose an automation to import",
+        ) else {
+            return;
+        };
+        let text = match std::fs::metadata(&path) {
+            Ok(m) if m.len() > 5 * 1024 * 1024 => Err("That file is too big to be an automation.".to_string()),
+            _ => std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display())),
+        };
+        if let Ok(mut slot) = IMPORT_FILE.lock() {
+            *slot = Some(text);
+        }
+        ctx.request_repaint();
+    });
 }
 
 fn now_ms_id() -> u128 {
@@ -765,6 +926,9 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
         }
     }
 }
+
+/// The run never stops at a failed step, so "Skip if not seen" only decides how the step is marked.
+const SKIP_IF_NOT_SEEN_TIP: &str = "On: a picture that doesn't show up counts as fine. Off: the step is marked failed in Last run. Either way the run carries on with the next step.";
 
 fn render_step_editor(
     ui: &mut egui::Ui,
@@ -1045,7 +1209,7 @@ fn render_step_editor(
                 .changed();
             changed |= ui
                 .checkbox(optional, "Skip if not seen")
-                .on_hover_text("Carry on instead of stopping when the picture doesn't show up")
+                .on_hover_text(SKIP_IF_NOT_SEEN_TIP)
                 .changed();
         }
         AutomationStep::WatchImage {
@@ -1083,7 +1247,7 @@ fn render_step_editor(
                 .changed();
             changed |= ui
                 .checkbox(optional, "Skip if not seen")
-                .on_hover_text("Carry on instead of stopping when the picture doesn't show up")
+                .on_hover_text(SKIP_IF_NOT_SEEN_TIP)
                 .changed();
         }
     }

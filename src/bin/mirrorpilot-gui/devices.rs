@@ -1307,14 +1307,15 @@ pub(super) fn segmented<T: PartialEq + Copy>(
 /// Opens the Windows file picker on a helper thread and reports the chosen APK.
 fn pick_apk_async(evt_tx: Sender<WorkerEvent>, serials: Vec<String>) {
     thread::spawn(move || {
-        if let Some(path) = open_file_dialog("Android app (*.apk)", "*.apk") {
+        if let Some(path) = open_file_dialog("Android app (*.apk)", "*.apk", "Choose an app to install") {
             let _ = evt_tx.send(WorkerEvent::ApkChosen { serials, path });
         }
     });
 }
 
+/// Shows the Windows "Open" file picker (blocks until it closes; call it off the UI thread).
 #[cfg(windows)]
-fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
+pub(super) fn open_file_dialog(filter_name: &str, pattern: &str, title: &str) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
@@ -1325,7 +1326,7 @@ fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
     }
     filter.push(0);
     let mut buf = vec![0u16; 4096];
-    let title: Vec<u16> = "Choose an app to install\0".encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: all pointers reference live, NUL-terminated buffers for the call's duration.
     unsafe {
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
@@ -1344,6 +1345,6 @@ fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn open_file_dialog(_filter_name: &str, _pattern: &str) -> Option<PathBuf> {
+pub(super) fn open_file_dialog(_filter_name: &str, _pattern: &str, _title: &str) -> Option<PathBuf> {
     None
 }
