@@ -3532,6 +3532,54 @@ pub fn launch_gui_detached() -> Result<(), String> {
     Ok(())
 }
 
+/// Brings the mirror window of the scrcpy process `pid` to the front, restoring it when
+/// minimised. False when that process shows no window.
+#[cfg(windows)]
+pub fn focus_mirror_window(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
+    };
+
+    struct Ctx {
+        pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+            ctx.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut ctx = Ctx {
+        pid,
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut ctx as *mut Ctx) as LPARAM);
+        if ctx.found.is_null() {
+            return false;
+        }
+        if IsIconic(ctx.found) != 0 {
+            ShowWindow(ctx.found, SW_RESTORE);
+        }
+        SetForegroundWindow(ctx.found);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn focus_mirror_window(_pid: u32) -> bool {
+    false
+}
+
 /// Neatly tiles all active mirrored `scrcpy` windows side-by-side inside the primary
 /// monitor work area, automatically wrapping into additional rows when needed.
 #[cfg(windows)]
