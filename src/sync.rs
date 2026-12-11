@@ -8,6 +8,96 @@
 //!   eliminating overlapping `input` processes that corrupt swipes into taps or dropped scrolls.
 //! - Rapid mouse-wheel ticks are coalesced into a single clean, smooth scroll gesture per device.
 
+/// Where the point (`x`, `y`) inside a `cw`×`ch` mirror window falls on the phone's picture,
+/// as `(nx, ny)` fractions of the picture. scrcpy keeps the phone's shape and centres the
+/// picture, with black bars filling the rest when the window has another shape. `phone` is
+/// the phone's screen size in pixels, either way round (the window's shape says whether it
+/// is turned sideways, as the hooks' `landscape` does); without it the whole window counts
+/// as the picture. A point on a bar or outside the window gives `None`, unless `clamp` is
+/// set: then it is pulled to the nearest edge of the picture.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn picture_point(
+    cw: i32,
+    ch: i32,
+    phone: Option<(u32, u32)>,
+    x: i32,
+    y: i32,
+    clamp: bool,
+) -> Option<(f32, f32)> {
+    if cw <= 0 || ch <= 0 {
+        return None;
+    }
+    let (cw_f, ch_f) = (cw as f32, ch as f32);
+    let (mut left, mut top, mut w, mut h) = (0.0, 0.0, cw_f, ch_f);
+    if let Some((a, b)) = phone.filter(|&(a, b)| a > 0 && b > 0) {
+        let (long, short) = (a.max(b) as f32, a.min(b) as f32);
+        let (pw, ph) = if cw > ch { (long, short) } else { (short, long) };
+        let scale = (cw_f / pw).min(ch_f / ph);
+        w = (pw * scale).min(cw_f);
+        h = (ph * scale).min(ch_f);
+        left = (cw_f - w) / 2.0;
+        top = (ch_f - h) / 2.0;
+    }
+    let (px, py) = (x as f32 - left, y as f32 - top);
+    // One pixel of slack: scrcpy rounds the picture to whole pixels.
+    if !clamp && (px < -1.0 || py < -1.0 || px > w + 1.0 || py > h + 1.0) {
+        return None;
+    }
+    Some(((px / w).clamp(0.0, 1.0), (py / h).clamp(0.0, 1.0)))
+}
+
+#[cfg(test)]
+mod picture_point_tests {
+    use super::picture_point;
+
+    fn near(a: Option<(f32, f32)>, b: (f32, f32)) -> bool {
+        a.is_some_and(|(x, y)| (x - b.0).abs() < 0.01 && (y - b.1).abs() < 0.01)
+    }
+
+    #[test]
+    fn whole_window_without_phone_size() {
+        assert!(near(picture_point(500, 1000, None, 250, 500, false), (0.5, 0.5)));
+        assert!(near(picture_point(500, 1000, None, 0, 1000, false), (0.0, 1.0)));
+        assert_eq!(picture_point(500, 1000, None, -5, 500, false), None);
+        assert_eq!(picture_point(0, 1000, None, 0, 0, true), None);
+    }
+
+    #[test]
+    fn exact_fit_matches_whole_window() {
+        assert!(near(picture_point(540, 1200, Some((1080, 2400)), 135, 900, false), (0.25, 0.75)));
+    }
+
+    #[test]
+    fn bars_left_and_right() {
+        // A phone standing up in a square window: the picture is 450 wide, 275 from the left.
+        let phone = Some((1080, 2400));
+        assert!(near(picture_point(1000, 1000, phone, 500, 500, false), (0.5, 0.5)));
+        assert!(near(picture_point(1000, 1000, phone, 275, 0, false), (0.0, 0.0)));
+        assert!(near(picture_point(1000, 1000, phone, 725, 1000, false), (1.0, 1.0)));
+        assert!(near(picture_point(1000, 1000, phone, 387, 250, false), (0.249, 0.25)));
+        assert_eq!(picture_point(1000, 1000, phone, 100, 500, false), None);
+        assert_eq!(picture_point(1000, 1000, phone, 900, 500, false), None);
+        assert!(near(picture_point(1000, 1000, phone, 100, 500, true), (0.0, 0.5)));
+        assert!(near(picture_point(1000, 1000, phone, 1200, 500, true), (1.0, 0.5)));
+    }
+
+    #[test]
+    fn bars_top_and_bottom() {
+        // Turned sideways in a 1000x900 window: the picture is 1000x450, 225 from the top.
+        let phone = Some((1080, 2400));
+        assert!(near(picture_point(1000, 900, phone, 500, 450, false), (0.5, 0.5)));
+        assert!(near(picture_point(1000, 900, phone, 500, 225, false), (0.5, 0.0)));
+        assert!(near(picture_point(1000, 900, phone, 250, 675, false), (0.25, 1.0)));
+        assert_eq!(picture_point(1000, 900, phone, 500, 100, false), None);
+        assert_eq!(picture_point(1000, 900, phone, 500, 800, false), None);
+        assert!(near(picture_point(1000, 900, phone, 500, 100, true), (0.5, 0.0)));
+        assert!(near(picture_point(1000, 900, phone, 500, -50, true), (0.5, 0.0)));
+        // Standing up in a tall window: bars above and below.
+        assert!(near(picture_point(600, 2000, Some((2400, 1080)), 300, 1000, false), (0.5, 0.5)));
+        assert_eq!(picture_point(600, 2000, Some((2400, 1080)), 300, 200, false), None);
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use crate::automation::AutomationStep;
@@ -420,10 +510,12 @@ mod imp {
         }
     }
 
-    /// Computes normalized `(nx, ny, landscape)` relative to the window's client rect.
-    /// When `allow_outside` is false (used on press), points outside the client rect (such as the
-    /// title bar) return `None`. When `allow_outside` is true (used on drag release), points that
-    /// crossed past the window edge clamp cleanly to `0.0..=1.0` so fast swipes never turn into taps.
+    /// Computes normalized `(nx, ny, landscape)` relative to the phone's picture inside the
+    /// window's client rect (scrcpy's black bars are not part of it; see `picture_point`).
+    /// When `allow_outside` is false (used on press), points outside the picture (such as the
+    /// title bar or a black bar) return `None`. When `allow_outside` is true (used on drag
+    /// release), points that crossed past the picture's edge clamp cleanly to `0.0..=1.0` so
+    /// fast swipes never turn into taps.
     fn client_norm_coords(hwnd: HWND, screen_pt: POINT, allow_outside: bool) -> Option<(f32, f32, bool)> {
         unsafe {
             let mut rect: RECT = std::mem::zeroed();
@@ -441,12 +533,8 @@ mod imp {
             }
             let local_x = screen_pt.x - top_left.x;
             let local_y = screen_pt.y - top_left.y;
-            if !allow_outside && (local_x < 0 || local_y < 0 || local_x > width || local_y > height)
-            {
-                return None;
-            }
-            let nx = (local_x as f32 / width as f32).clamp(0.0, 1.0);
-            let ny = (local_y as f32 / height as f32).clamp(0.0, 1.0);
+            let phone = hwnd_to_window(hwnd).map(|t| (t.width, t.height));
+            let (nx, ny) = super::picture_point(width, height, phone, local_x, local_y, allow_outside)?;
             Some((nx, ny, width > height))
         }
     }
