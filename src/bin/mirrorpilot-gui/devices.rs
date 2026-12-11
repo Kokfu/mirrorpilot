@@ -211,6 +211,8 @@ impl MirrorApp {
                     "settings"
                 } else if n.starts_with("automations.json") {
                     "automations"
+                } else if n.starts_with("keymaps.json") {
+                    "game key sets"
                 } else {
                     "files"
                 }

@@ -3,7 +3,6 @@
 //! live in `sync.rs`.
 
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::Path;
 
 /// One PC key bound to a spot on the phone screen.
@@ -87,16 +86,22 @@ impl KeyMaps {
 
 const FILE_NAME: &str = "keymaps.json";
 
-/// Loads key profiles; a missing or unreadable file gives one empty profile.
+/// Loads key profiles; a missing file gives one empty profile. A file that can't be read
+/// is moved aside (see [`crate::read_data_file`]) so the next save can't overwrite the
+/// key sets in it, and one empty profile is used, with a warning.
 pub fn load_keymaps() -> KeyMaps {
     load_keymaps_in(&crate::app_data_dir())
 }
 
 pub fn load_keymaps_in(dir: &Path) -> KeyMaps {
-    let mut maps = fs::read_to_string(dir.join(FILE_NAME))
-        .ok()
-        .and_then(|s| serde_json::from_str::<KeyMaps>(&s).ok())
-        .unwrap_or_default();
+    let mut maps = match crate::read_data_file::<KeyMaps>(
+        &dir.join(FILE_NAME),
+        "Game keys",
+        "an empty key set is in use",
+    ) {
+        crate::DataFile::Loaded(maps) => maps,
+        crate::DataFile::Missing | crate::DataFile::SetAside { .. } => KeyMaps::default(),
+    };
     maps.ensure_profile();
     maps
 }
@@ -107,12 +112,16 @@ pub fn save_keymaps(maps: &KeyMaps) -> Result<(), String> {
 
 pub fn save_keymaps_in(dir: &Path, maps: &KeyMaps) -> Result<(), String> {
     let json = serde_json::to_string_pretty(maps).map_err(|e| e.to_string())?;
-    crate::atomic_write(&dir.join(FILE_NAME), json.as_bytes())
+    let path = dir.join(FILE_NAME);
+    crate::check_before_overwrite::<KeyMaps>(&path, "Game keys")?;
+    crate::atomic_write(&path, json.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{data_warnings_snapshot, set_aside_data_files_in_for_tests as set_aside_in};
+    use std::fs;
 
     fn bind(vk: u16, nx: f32) -> KeyBind {
         KeyBind {
@@ -135,11 +144,16 @@ mod tests {
         assert_eq!(m.active_binds()[0].nx, 0.9);
     }
 
-    #[test]
-    fn saves_and_loads_and_survives_a_bad_file() {
-        let dir = std::env::temp_dir().join(format!("mirrorpilot-keymap-{}", std::process::id()));
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mirrorpilot-keymap-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn saves_and_loads() {
+        let dir = test_dir("io");
         assert_eq!(load_keymaps_in(&dir), KeyMaps::default());
         let mut m = KeyMaps::default();
         m.set_bind(KeyBind { hold: true, ..bind(0x20, 0.1) });
@@ -147,11 +161,38 @@ mod tests {
         m.active = 1;
         save_keymaps_in(&dir, &m).unwrap();
         assert_eq!(load_keymaps_in(&dir), m);
-        fs::write(dir.join(FILE_NAME), "{not json").unwrap();
-        assert_eq!(load_keymaps_in(&dir), KeyMaps::default());
         // An out-of-range selection is pulled back to the last profile.
         fs::write(dir.join(FILE_NAME), r#"{"active":7,"profiles":[{"name":"A"}]}"#).unwrap();
         assert_eq!(load_keymaps_in(&dir).active, 0);
+        assert!(set_aside_in(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_keymaps_are_set_aside_not_overwritten() {
+        let dir = test_dir("bad");
+        let bad = r#"{"active":0,"profiles":[{"name":"Mine","binds":[{"vk":"oops"}]}]}"#;
+        fs::write(dir.join(FILE_NAME), bad).unwrap();
+        assert_eq!(load_keymaps_in(&dir), KeyMaps::default());
+        let kept = set_aside_in(&dir);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].starts_with("keymaps.json.unreadable-"), "{kept:?}");
+        assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), bad);
+        assert!(
+            data_warnings_snapshot().iter().any(|w| w.kept_as.as_deref() == Some(kept[0].as_str())
+                && w.message.contains("Game keys file keymaps.json")),
+            "a warning names the kept file"
+        );
+        // Saving now writes a fresh file and leaves the kept one alone.
+        save_keymaps_in(&dir, &KeyMaps::default()).unwrap();
+        assert_eq!(set_aside_in(&dir), kept);
+        assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), bad);
+
+        // A file that turns bad after loading is moved aside before a save replaces it.
+        fs::write(dir.join(FILE_NAME), "{not json").unwrap();
+        save_keymaps_in(&dir, &KeyMaps::default()).unwrap();
+        assert_eq!(set_aside_in(&dir).len(), 2);
+        assert_eq!(load_keymaps_in(&dir), KeyMaps::default());
         let _ = fs::remove_dir_all(&dir);
     }
 }
