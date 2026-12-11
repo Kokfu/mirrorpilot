@@ -45,6 +45,17 @@ pub(super) struct AgentsUi {
     pub clients: Vec<ClientSession>,
     pub test: TestState,
     pub choosing_phones: bool,
+    /// The CLI that serves MCP and whether it exists, worked out on refresh.
+    pub cli: PathBuf,
+    pub cli_exists: bool,
+    /// Size and modified time of the activity file when it was last read.
+    activity_stamp: Option<(u64, SystemTime)>,
+}
+
+/// Size and modified time of a file; `None` when it is missing or can't be inspected.
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 impl AgentsUi {
@@ -57,6 +68,9 @@ impl AgentsUi {
             clients: Vec::new(),
             test: TestState::Idle,
             choosing_phones: false,
+            cli: PathBuf::new(),
+            cli_exists: false,
+            activity_stamp: None,
         };
         s.refresh();
         s
@@ -68,7 +82,16 @@ impl AgentsUi {
         self.perms = perms;
         self.perms_unreadable = bad;
         self.clients = agents::connected_clients();
-        self.activity = agents::recent_activity(40);
+        // The activity log (up to 64 KB) is read again only when its size or time
+        // changed. A read that found nothing (missing file, failed read) is always
+        // repeated. The file name is the one `agents.rs` writes.
+        let stamp = file_stamp(&app_data_dir().join("agent_activity.jsonl"));
+        if stamp.is_none() || stamp != self.activity_stamp {
+            self.activity = agents::recent_activity(40);
+            self.activity_stamp = if self.activity.is_empty() { None } else { stamp };
+        }
+        self.cli = cli_path();
+        self.cli_exists = self.cli.exists();
     }
 
     /// "Claude Desktop · last action 12 s ago" for the rail card, if any app is connected.
@@ -361,7 +384,7 @@ impl MirrorApp {
     }
 
     fn connect_panel(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let exe = cli_path();
+        let exe = self.agents_ui.cli.clone();
         let mut copy: Option<String> = None;
         let mut test = false;
         widgets::section(p).show(ui, |ui| {
@@ -425,7 +448,7 @@ impl MirrorApp {
                     _ => {}
                 }
             });
-            if !exe.exists() {
+            if !self.agents_ui.cli_exists {
                 ui.add_space(6.0);
                 widgets::caption(ui, &format!("Not found: {}. Reinstall MirrorPilot to fix this.", exe.display()));
             }
