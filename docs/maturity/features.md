@@ -95,9 +95,18 @@ Ordered by value for the launch.
 | Every scrcpy option | `--extra` covers it; the common ones get switches. |
 | Version cache refresh while running (scrcpy upgraded mid-session) | Rare; a restart fixes it. |
 
+## Where it stands (2026-12-12)
+
+All go-ahead items (A1–D5) and every item picked for the launch (X1, X2, X3, X4, X5, X7, X8, X13, X14) are merged into `claude/maturity-features-d3ab17`. `cargo build`, `cargo test` (136 library tests, 9 CLI integration tests on the demo fakes) and `cargo clippy --all-targets` pass. Emulator-only tests for conditions (X5) and game-key touches (X3) passed on `emulator-5554`.
+
+**Not yet checked in the running app** (needs the user's OK for desktop control, or a look by the user): Settings (tool versions, Camera / Second screen size, Backup, Updates, Diagnostics), the crash notice, Automations (If/Else indentation, Match menu, Duplicate, delete confirm, import from file, red notes), Cut out (replace question, colour picture + cut spot), Group Control key editor on a screenshot, phone-card preview click.
+
+**Merging with the main checkout's uncommitted work**: it applies cleanly to `CHANGELOG.md`, `src/mcp.rs`, `src/sync.rs`, the CLI and GUI `automations.rs`; it conflicts (neighbouring lines) in `src/automation.rs` (new step arms after `Screenshot`, `readable_by_07`), `src/lib.rs` (new `MirrorOptions` fields and the block after `optional_feature_args`) and GUI `main.rs` (`MirrorApp::new`: key sets now load right after automations).
+
 ## Refresh before launch
 
-- **Screenshots**: Settings (versions per tool, camera/second-screen options), Automations (validation, duplicate step), Devices (preview click). Use `scripts/demo/Start-DemoGui.ps1` + `Save-WindowShot.ps1`.
-- **Demo**: the fake `scrcpy --version` should report a 3.x/5.x version so the new gates show correctly.
-- **README**: Watch picture in the feature list and step-kind list; CLI `start --show/--h265`; MCP `start_mirror` arguments; camera "scrcpy 2.2+"; `doctor` exit code.
-- **COMPARISON.md / README comparison rows**: "Games" and "Automation editors" rows change only if X3/X5 are built; "Camera / virtual display" row can add "also from the CLI and MCP".
+- **Screenshots**: Settings (tool versions, Camera / Second screen size, Backup, Updates, Diagnostics), Automations (an If / Else block, the Match menu, red notes), Group Control (key editor on a screenshot with a pad and a swipe), Devices (preview). Use `scripts/demo/Start-DemoGui.ps1` + `Save-WindowShot.ps1`.
+- **Demo**: the fake `scrcpy --version` reports 3.3.1; fine for every gate. The demo could seed one automation with an If block and a key set with a pad so the screenshots show them.
+- **README feature rows**: already updated by the builds (Watch picture, conditions, game key kinds, backup, update check, CLI `start --show`, MCP `start_mirror` arguments, `run` / `doctor` exit codes). Re-read once as a whole before launch.
+- **COMPARISON.md / README comparison**: "Games" now says tap, hold, swipe, pad, turbo with one finger; "Automation editors" mentions If / Else per phone. The "Camera / virtual display" row can add "also from the CLI and MCP". Recheck competitor facts and star counts on launch day.
+- **CHANGELOG**: the Unreleased section is long; consider grouping it under a few headline features for the release notes.
