@@ -226,18 +226,73 @@ fn zncc_at(s: &Gray, ii: &Integral, tm: &Template, x: u32, y: u32) -> f32 {
     if s_var <= 1e-6 || t_norm <= 1e-6 {
         return -1.0;
     }
-    let mut cross = 0i64;
-    for ty in 0..t.h {
-        let srow = ((y + ty) * s.w + x) as usize;
-        let trow = (ty * t.w) as usize;
-        let sp = &s.px[srow..srow + t.w as usize];
-        let tp = &t.px[trow..trow + t.w as usize];
-        for i in 0..t.w as usize {
-            cross += sp[i] as i64 * tp[i] as i64;
-        }
-    }
+    let cross = cross(s, tm, x, y);
     let num = cross as f64 - t_mean as f64 * sum;
     (num / (s_var.sqrt() * t_norm as f64)) as f32
+}
+
+/// Sum of screen pixel times picture pixel, with the picture's top left at (`x`, `y`), exact.
+fn cross(s: &Gray, tm: &Template, x: u32, y: u32) -> i64 {
+    let (sw, tw, stride) = (s.w as usize, tm.g.w as usize, tm.stride);
+    let start = (y * s.w + x) as usize;
+    // Rows are read `stride` pixels wide: past the picture's width its padded rows are
+    // zeros, so reading on into the screen adds nothing. Rows where that would run past the
+    // screen's end (only at its bottom right) are added up at the picture's width instead.
+    let padded = match s.px.len().checked_sub(start + stride) {
+        Some(room) if stride <= 1 << 16 => (room / sw + 1).min(tm.g.h as usize),
+        _ => 0,
+    };
+    let mut total = cross_rows(&s.px[start..], sw, &tm.rows[..padded * stride], stride);
+    for (ty, tp) in tm.rows.chunks_exact(stride).enumerate().skip(padded) {
+        let row = start + ty * sw;
+        total += s.px[row..row + tw].iter().zip(tp).map(|(&p, &q)| p as u64 * q as u64).sum::<u64>();
+    }
+    total as i64
+}
+
+/// Sum of `s` times `t` for the rows of `t` (each `stride` wide, a multiple of 16 up to
+/// 2^16) against rows `sw` apart in `s`, 16 pixels at a time with SSE2, which every x86_64
+/// processor has. (The release build is optimised for size, so the compiler doesn't do
+/// this by itself.)
+#[cfg(target_arch = "x86_64")]
+fn cross_rows(s: &[u8], sw: usize, t: &[u8], stride: usize) -> u64 {
+    use std::arch::x86_64::*;
+    let rows = t.len() / stride;
+    assert!(stride.is_multiple_of(16) && stride <= 1 << 16 && t.len() == rows * stride);
+    // Every load below stays inside `s` and `t`.
+    assert!(rows == 0 || (rows - 1) * sw + stride <= s.len());
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let mut sums = zero;
+        for r in 0..rows {
+            let (sp, tp) = (s.as_ptr().add(r * sw), t.as_ptr().add(r * stride));
+            let mut acc = zero;
+            for i in (0..stride).step_by(16) {
+                let a = _mm_loadu_si128(sp.add(i) as *const __m128i);
+                let b = _mm_loadu_si128(tp.add(i) as *const __m128i);
+                // Widen the bytes to 16 bits; madd multiplies them and adds pairs into 32 bits.
+                let lo = _mm_madd_epi16(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero));
+                let hi = _mm_madd_epi16(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero));
+                acc = _mm_add_epi32(acc, _mm_add_epi32(lo, hi));
+            }
+            // Each 32-bit lane gained at most 4 products of at most 255 * 255 per 16 pixels:
+            // at most 4,096 * 260,100 = 1,065,369,600 < 2^31 for a 2^16-wide row. Add the
+            // lanes into the two 64-bit sums.
+            sums = _mm_add_epi64(sums, _mm_unpacklo_epi32(acc, zero));
+            sums = _mm_add_epi64(sums, _mm_unpackhi_epi32(acc, zero));
+        }
+        let mut out = [0u64; 2];
+        _mm_storeu_si128(out.as_mut_ptr() as *mut __m128i, sums);
+        out[0] + out[1]
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cross_rows(s: &[u8], sw: usize, t: &[u8], stride: usize) -> u64 {
+    t.chunks_exact(stride)
+        .enumerate()
+        .map(|(r, tp)| s[r * sw..r * sw + stride].iter().zip(tp).map(|(&p, &q)| p as u64 * q as u64).sum::<u64>())
+        .sum()
 }
 
 /// Sums and sums of squares of all pixels above and left of each point, as exact integers.
@@ -256,14 +311,19 @@ impl Integral {
         let h = g.h as usize + 1;
         let mut sum = vec![0i64; w * h];
         let mut sq = vec![0i64; w * h];
-        for y in 0..g.h as usize {
+        for (y, row) in g.px.chunks_exact((w - 1).max(1)).take(h - 1).enumerate() {
+            // Row y + 1 is row y plus the running sums of picture row y.
+            let (above, below) = sum.split_at_mut((y + 1) * w);
+            let (above_q, below_q) = sq.split_at_mut((y + 1) * w);
+            let cells = (below[1..w].iter_mut().zip(&above[y * w + 1..]))
+                .zip(below_q[1..w].iter_mut().zip(&above_q[y * w + 1..]));
             let (mut rs, mut rq) = (0i64, 0i64);
-            for x in 0..g.w as usize {
-                let p = g.px[y * g.w as usize + x] as i64;
+            for (&p, ((s, &s_above), (q, &q_above))) in row.iter().zip(cells) {
+                let p = p as i64;
                 rs += p;
                 rq += p * p;
-                sum[(y + 1) * w + x + 1] = sum[y * w + x + 1] + rs;
-                sq[(y + 1) * w + x + 1] = sq[y * w + x + 1] + rq;
+                *s = s_above + rs;
+                *q = q_above + rq;
             }
         }
         Self { w, sum, sq }
@@ -290,12 +350,21 @@ struct Template {
     g: Gray,
     mean: f32,
     norm: f32,
+    /// The rows again, each padded with zeros to `stride` (a multiple of 16) for `dot`.
+    rows: Vec<u8>,
+    stride: usize,
 }
 
 impl Template {
     fn new(g: Gray) -> Self {
         let (mean, norm) = stats(&g);
-        Self { g, mean, norm }
+        let w = (g.w as usize).max(1);
+        let stride = w.div_ceil(16) * 16;
+        let mut rows = vec![0u8; stride * g.h as usize];
+        for (dst, src) in rows.chunks_exact_mut(stride).zip(g.px.chunks_exact(w)) {
+            dst[..w].copy_from_slice(src);
+        }
+        Self { g, mean, norm, rows, stride }
     }
 }
 
@@ -334,17 +403,24 @@ fn search(s: &Gray, tm: &Template, keep: usize) -> Vec<(u32, u32, f32)> {
     best
 }
 
-/// Best score of `tm` in `s` (with integral image `ii`) near (`cx`, `cy`) (top-left), within
-/// `radius` pixels.
-fn refine(s: &Gray, ii: &Integral, tm: &Template, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
+/// Best score of `tm` in `s` near (`cx`, `cy`) (top-left), within `radius` pixels.
+fn refine(s: &Gray, tm: &Template, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
     let t = &tm.g;
     if t.w > s.w || t.h > s.h {
         return None;
     }
+    let (x0, x1) = (cx.saturating_sub(radius), (cx + radius).min(s.w - t.w));
+    let (y0, y1) = (cy.saturating_sub(radius), (cy + radius).min(s.h - t.h));
+    if x0 > x1 || y0 > y1 {
+        return None;
+    }
+    // Integral image of just the area searched, not the whole screen (same exact sums).
+    let area = s.crop(x0, y0, x1 - x0 + t.w, y1 - y0 + t.h);
+    let ii = Integral::new(&area);
     let mut best: Option<(u32, u32, f32)> = None;
-    for y in cy.saturating_sub(radius)..=(cy + radius).min(s.h - t.h) {
-        for x in cx.saturating_sub(radius)..=(cx + radius).min(s.w - t.w) {
-            let sc = zncc_at(s, ii, tm, x, y);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let sc = zncc_at(&area, &ii, tm, x - x0, y - y0);
             if best.is_none_or(|b| sc > b.2) {
                 best = Some((x, y, sc));
             }
@@ -426,10 +502,9 @@ pub fn find_prepared(screen: &Gray, p: &Prepared) -> Option<Found> {
     };
     let candidates = if let Some(t2) = &p.t2 {
         let s2 = s1.resize(s1.w.div_ceil(2), s1.h.div_ceil(2));
-        let ii = Integral::new(&s1);
         search(&s2, t2, 5)
             .into_iter()
-            .filter_map(|(x, y, _)| refine(&s1, &ii, &p.t1, x * 2, y * 2, 3))
+            .filter_map(|(x, y, _)| refine(&s1, &p.t1, x * 2, y * 2, 3))
             .collect::<Vec<_>>()
     } else {
         search(&s1, &p.t1, 1)
@@ -606,7 +681,7 @@ mod tests {
         for _ in 0..40 {
             let (bw, bh) = (8 + r.next() % (w / 3).max(1), 8 + r.next() % (h / 6).max(1));
             let (bx, by) = (r.next() % w.saturating_sub(bw).max(1), r.next() % h.saturating_sub(bh).max(1));
-            let (base, noisy) = (r.next() % 256, r.next() % 2 == 0);
+            let (base, noisy) = (r.next() % 256, r.next().is_multiple_of(2));
             for y in by..(by + bh).min(h) {
                 for x in bx..(bx + bw).min(w) {
                     let n = if noisy { r.next() % 64 } else { 0 };
@@ -680,6 +755,29 @@ mod tests {
         for ((name, s, t, short), want) in cases.iter().zip(expected) {
             let got = find(s, t, *short).map(|f| (f.x, f.y, f.score.to_bits()));
             assert_eq!(got, *want, "{name}");
+        }
+    }
+
+    /// `cross` against a plain sum, everywhere including the screen's bottom-right edge,
+    /// with all-255 pixels for the largest sums.
+    #[test]
+    fn cross_is_exact() {
+        let mut r = Rng(3);
+        for (sw, sh, tw, th) in [(40, 30, 7, 5), (64, 20, 16, 16), (50, 50, 33, 9), (300, 4, 290, 3)] {
+            for flat in [false, true] {
+                let px = |n: u32, r: &mut Rng| (0..n).map(|_| if flat { 255 } else { r.next() as u8 }).collect();
+                let s = Gray::new(sw, sh, px(sw * sh, &mut r));
+                let tm = Template::new(Gray::new(tw, th, px(tw * th, &mut r)));
+                for y in 0..=sh - th {
+                    for x in 0..=sw - tw {
+                        let want: i64 = (0..th)
+                            .flat_map(|ty| (0..tw).map(move |tx| (tx, ty)))
+                            .map(|(tx, ty)| s.at(x + tx, y + ty) as i64 * tm.g.at(tx, ty) as i64)
+                            .sum();
+                        assert_eq!(cross(&s, &tm, x, y), want, "{sw}x{sh} {tw}x{th} at {x},{y}");
+                    }
+                }
+            }
         }
     }
 

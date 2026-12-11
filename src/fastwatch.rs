@@ -646,7 +646,7 @@ mod tests {
         let t = Instant::now();
         let gray = g.grab().unwrap().expect("not copied");
         println!("pid {pid} hwnd {hwnd:#x}: {}x{} in {} ms, contrast {:.1}", gray.w, gray.h, t.elapsed().as_millis(), gray.contrast());
-        std::fs::write(&path, imagematch::encode_png_gray(&gray, gray.w.min(gray.h)).unwrap()).unwrap();
+        std::fs::write(&path, imagematch::encode_png_gray(gray, gray.w.min(gray.h)).unwrap()).unwrap();
     }
 
     fn adb_shell(serial: &str, cmd: &str) -> String {
