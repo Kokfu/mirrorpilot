@@ -153,6 +153,22 @@ pub const SCRCPY_FOR_CAMERA: (u32, u32) = (2, 2);
 pub const SCRCPY_FOR_NEW_DISPLAY: (u32, u32) = (3, 0);
 pub const SCRCPY_FOR_H265: (u32, u32) = (2, 0);
 pub const SCRCPY_FOR_LOCK_ON_CLOSE: (u32, u32) = (1, 21);
+/// Oldest scrcpy for flags `start_mirror` passes without a Settings switch of their own.
+pub const SCRCPY_FOR_NO_AUDIO: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_VIDEO_BIT_RATE: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_KEYBOARD_UHID: (u32, u32) = (2, 4);
+
+/// False when the installed scrcpy (its version known) is too old for `flag`, which is then
+/// left out so the mirror still opens. Flags not listed here are always passed.
+fn scrcpy_accepts(flag: &str, scrcpy: Option<(u32, u32)>) -> bool {
+    let need = match flag {
+        "--no-audio" => SCRCPY_FOR_NO_AUDIO,
+        "--video-bit-rate" => SCRCPY_FOR_VIDEO_BIT_RATE,
+        "--keyboard=uhid" => SCRCPY_FOR_KEYBOARD_UHID,
+        _ => return true,
+    };
+    scrcpy.is_none_or(|v| v >= need)
+}
 
 /// scrcpy flags for the optional Settings switches. A switch the installed scrcpy is too
 /// old for (when its version is known) is left out, so the mirror still opens.
@@ -1004,15 +1020,51 @@ fn search_winget_packages(prefix: &str, exe_name: &str) -> Option<PathBuf> {
             return Some(direct);
         }
         if let Ok(sub_entries) = fs::read_dir(&path) {
-            for sub in sub_entries.flatten() {
-                let candidate = sub.path().join(exe_name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+            let found: Vec<PathBuf> = sub_entries
+                .flatten()
+                .map(|sub| sub.path().join(exe_name))
+                .filter(|candidate| candidate.is_file())
+                .collect();
+            if let Some(best) = newest_versioned_folder(found) {
+                return Some(best);
             }
         }
     }
     None
+}
+
+/// Version in a folder name such as `scrcpy-win64-v3.3.1` → `[3, 3, 1]`.
+fn folder_version(name: &str) -> Option<Vec<u32>> {
+    name.rsplit(['-', '_', ' ']).find_map(|seg| {
+        let seg = seg.strip_prefix(['v', 'V']).unwrap_or(seg);
+        if !seg.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let parts: Vec<u32> = seg
+            .split('.')
+            .map_while(|p| {
+                let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse().ok()
+            })
+            .collect();
+        (!parts.is_empty()).then_some(parts)
+    })
+}
+
+/// Of several copies of a program (`<folder>\<exe>`), the one whose folder name has the highest
+/// version; the first one when no folder name has a version.
+fn newest_versioned_folder(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    let version = |p: &PathBuf| {
+        p.parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| folder_version(&n.to_string_lossy()))
+    };
+    let newest = candidates
+        .iter()
+        .filter_map(|p| version(p).map(|v| (v, p)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, p)| p.clone());
+    newest.or_else(|| candidates.into_iter().next())
 }
 
 pub fn find_scrcpy() -> Option<PathBuf> {
@@ -1632,13 +1684,18 @@ pub fn start_mirror(
     if opts.turn_screen_off && !camera {
         args.push("--turn-screen-off".to_string());
     }
-    if opts.no_audio || (is_wifi && opts.wifi_optimize) {
+    // Flags scrcpy 1.x (or before 2.4) doesn't know; its version is asked only if one is wanted.
+    let flag_version = std::cell::OnceCell::new();
+    let accepts = |flag: &str| {
+        scrcpy_accepts(flag, *flag_version.get_or_init(|| version.or_else(scrcpy_version)))
+    };
+    if (opts.no_audio || (is_wifi && opts.wifi_optimize)) && accepts("--no-audio") {
         args.push("--no-audio".to_string());
     }
     if opts.borderless {
         args.push("--window-borderless".to_string());
     }
-    if opts.keyboard_uhid && !camera {
+    if opts.keyboard_uhid && !camera && accepts("--keyboard=uhid") {
         args.push("--keyboard=uhid".to_string());
     }
     args.extend(optional_feature_args(opts, version));
@@ -1677,7 +1734,9 @@ pub fn start_mirror(
             }
         });
     if let Some(br) = effective_bit_rate {
-        args.push("--video-bit-rate".to_string());
+        // scrcpy 1.x names it --bit-rate.
+        let flag = if accepts("--video-bit-rate") { "--video-bit-rate" } else { "--bit-rate" };
+        args.push(flag.to_string());
         args.push(br);
     }
 
@@ -3635,5 +3694,43 @@ mod tests {
         assert!(!o.h265 && !o.lock_on_close);
         let json = serde_json::to_string(&MirrorOptions { video_source: VideoSource::NewDisplay, ..o }).unwrap();
         assert!(json.contains(r#""video_source":"new_display""#));
+    }
+
+    #[test]
+    fn camera_needs_scrcpy_2_2() {
+        let o = MirrorOptions { video_source: VideoSource::Camera, ..MirrorOptions::default() };
+        assert!(optional_feature_args(&o, Some((2, 1))).is_empty());
+        assert!(!shows_camera(&o, Some((2, 0))));
+        assert_eq!(optional_feature_args(&o, Some((2, 2))), ["--video-source=camera"]);
+    }
+
+    #[test]
+    fn always_passed_flags_are_left_out_for_old_scrcpy() {
+        for flag in ["--no-audio", "--video-bit-rate"] {
+            assert!(!scrcpy_accepts(flag, Some((1, 25))), "{flag} on 1.25");
+            assert!(scrcpy_accepts(flag, Some((2, 0))), "{flag} on 2.0");
+        }
+        assert!(!scrcpy_accepts("--keyboard=uhid", Some((2, 3))));
+        assert!(scrcpy_accepts("--keyboard=uhid", Some((2, 4))));
+        assert!(scrcpy_accepts("--keyboard=uhid", Some((3, 3))));
+        // Unknown version: pass the flag. Flags without a gate always pass.
+        assert!(scrcpy_accepts("--no-audio", None));
+        assert!(scrcpy_accepts("--keyboard=uhid", None));
+        assert!(scrcpy_accepts("--max-fps", Some((1, 0))));
+    }
+
+    #[test]
+    fn winget_lookup_prefers_the_newest_scrcpy_folder() {
+        assert_eq!(folder_version("scrcpy-win64-v3.3.1"), Some(vec![3, 3, 1]));
+        assert_eq!(folder_version("scrcpy-win64-v2.4"), Some(vec![2, 4]));
+        assert_eq!(folder_version("platform-tools"), None);
+        let pkg = PathBuf::from(r"C:\WinGet\Packages\Genymobile.scrcpy_x");
+        let at = |dir: &str| pkg.join(dir).join("scrcpy.exe");
+        let found = vec![at("scrcpy-win64-v2.4"), at("scrcpy-win64-v3.3.1"), at("scrcpy-win64-v3.10")];
+        assert_eq!(newest_versioned_folder(found), Some(at("scrcpy-win64-v3.10")));
+        // No versions in the names: the first one, as before.
+        let plain = vec![at("platform-tools"), at("other")];
+        assert_eq!(newest_versioned_folder(plain), Some(at("platform-tools")));
+        assert_eq!(newest_versioned_folder(Vec::new()), None);
     }
 }
