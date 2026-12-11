@@ -13,16 +13,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Camera, second screen and H.265 from the command line**: `mirrorpilot start` takes `--show screen|second-screen|camera`, `--h265` / `--no-h265` and `--lock-on-close` / `--no-lock-on-close`. They apply to that start only and don't change Settings; flags you leave out still follow Settings.
 - **Which camera, and how big a second screen**: **Settings › Mirroring** shows a **Camera** choice (Phone's pick, Front, Back; scrcpy 2.2+) under **Show: Camera** and a **Second screen size** choice (same as the phone, 720p, 1080p, 1440p; scrcpy 3.0+) under **Show: Second screen**. On the command line: `--camera-facing front|back` and `--display-size 1920x1080` (each side 200 to 4096).
 - **AI agents can ask for a camera or second screen**: the MCP `start_mirror` tool takes `show` (`screen`, `second_screen`, `camera`), `h265`, `lock_on_close`, `camera_facing` and `display_size`. Unknown values get a clear error instead of being ignored.
+- **Duplicate step** button on each automation step, and a **Description** field under the automation's name (it was already saved with shared automations, but you couldn't see or edit it).
+- **Import from a file**: **From file…** next to the paste box takes an exported automation, or a whole `automations.json` (every automation in it is added).
 
 ### Changed
 - **`mirrorpilot doctor` exits with code 1 when adb or scrcpy is missing**, so scripts can check it without reading the JSON (which already said `"ok": false`). The `adb-mirror` launcher behaves the same.
 - **Mirrors started by AI agents show the phone screen** unless the agent asks for something else. Before, MCP `start_mirror` used whatever **Show** was picked in Settings, so an agent could open a camera or second-screen window without meaning to. H.265 and lock-on-close still follow Settings.
+- **`mirrorpilot run` and the agents' `run_automation` only run an automation the name clearly fits**: its id, its full name (any case), or a part of the name that fits only one. When a part fits several, they list the candidates instead of running the first one found.
+- **Run waits until every step is set up**: a Tap or Watch picture step with no picture, a text step with no text, a Website step with no address or an automation with no name shows a red note on the step, and **Run** says which one to fix first.
+- **Deleting an automation asks first.**
+- **Cut out asks before replacing a picture** that's already saved under that name, and says how many other steps use it (they'll look for the new picture too). **Use another name** picks a free one.
 
 ### Fixed
 - **Older scrcpy no longer fails to open a mirror.** The sound, bit-rate and keyboard options are left out when the installed scrcpy is too old for them (scrcpy 1.x failed on every Wi-Fi mirror; the PC keyboard option needs 2.4). With scrcpy 1.x the bit rate is still applied under its old name.
 - **Camera needs scrcpy 2.2**, not 2.0: with 2.0 or 2.1 the mirror is now opened on the phone screen instead of failing, and Settings says so. README and GUIDE are corrected.
 - **When WinGet has several scrcpy versions installed**, MirrorPilot uses the newest one instead of whichever folder it found first.
 - Leftover "ADB Mirror" names: the install window now says "Restart MirrorPilot", and the MCP `get_status` description names MirrorPilot. The screenshots folder keeps its old name (`Pictures\ADB Mirror`), and Settings now says why.
+- **A run with failed steps no longer says "Completed"**: the message now reads "Finished 'X' with N failed step(s)" and shows as an error.
+- **Stop now stops a Tap picture step** within a fraction of a second; before, it kept looking for up to its full wait (as much as 120 s).
+- The **Skip if not seen** tip said the run stops when a picture doesn't show up; it never did. It now says what the switch really does: whether the step is marked failed. The run carries on either way.
 
 ## [0.8.0] - 2026-12-11
 

@@ -32,7 +32,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | :-- | :-- |
 | 📱 **Many phones, one window** | USB and Wi-Fi, mixed brands and screen sizes. Battery, nickname, encrypted PIN and one-click mirror for each. |
 | 👆 **Group Control** | Tap, swipe, scroll and type in one mirror window; every selected phone does the same, scaled to its screen. |
-| 🧩 **No-code automations** | Steps like *Unlock*, *Open app*, *Tap text*, *Tap picture*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
+| 🧩 **No-code automations** | Steps like *Unlock*, *Open app*, *Tap text*, *Tap picture*, *Watch picture*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
 | 🎮 **Game keys** | A PC key taps or holds a spot on the phone. Named key sets; the whole group follows. |
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
 | 🤖 **AI agents, supervised** | 20 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
@@ -156,10 +156,11 @@ Keys you haven't set, and `Ctrl`/`Alt` shortcuts, work as usual. Keep several la
 | **Website** / **App or game** | Opens a link in Chrome, or an app by package name (**Use Open App** fills it in from the phone). |
 | **Tap text** / **Tap if shown** / **Wait for text** | Finds a button by its visible label, on any screen size. *Tap if shown* skips quietly when it isn't there (pop-ups). |
 | **Tap picture** | For buttons without text (icons, game buttons). **Cut out…** takes a screenshot of the first phone and you drag a box around the button. The step waits up to N seconds for it, then taps its centre, also on phones with other screen sizes. **Skip if not seen** makes it optional. |
+| **Watch picture (fast)** | For things on screen only briefly (a reward to catch, a button that flashes). Looks for a saved picture many times a second and taps it at once; fastest with the phone's mirror open. **Keep tapping** taps every time it shows until it's been gone for 3 s. Watches for up to an hour; **Stop** ends it at once. |
 | **Tap / Swipe** | At a screen position in % (what **Record** produces). |
 | **Scroll**, **Type**, **Key**, **Wait**, **Screenshot** | Page or scroll, type text, press Home/Back/Enter/…, pause, save a PNG per phone. |
 
-Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N phones**. **Export** and **Import** share automations as JSON, and the same automations run from the command line (`mirrorpilot run`) and for AI agents (`run_automation`).
+Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N phones**. A step that isn't set up yet (no picture, no text) says so in red, and the message at the end says how many steps failed. **Export** and **Import** (paste, or **From file…**) share automations as JSON, and the same automations run from the command line (`mirrorpilot run`) and for AI agents (`run_automation`).
 
 <details>
 <summary><strong>Example: an automation as JSON</strong> (what <b>Export</b> gives you)</summary>
@@ -183,7 +184,7 @@ Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N ph
 }
 ```
 
-Step kinds: `unlock`, `open_url`, `launch_app`, `tap_text`, `if_text_tap`, `wait_text`, `tap_image`, `scroll` (`up`/`down`/`left`/`right`), `tap_pos`, `swipe_pos` (0.0–1.0 of the screen), `type_text`, `press_key` (`HOME`, `BACK`, `ENTER`, …), `wait` (`ms`), `screenshot`. `tap_image` names a picture in the data folder's `pictures` folder, without `.png`. An empty `pin` uses each phone's saved PIN.
+Step kinds: `unlock`, `open_url`, `launch_app`, `tap_text`, `if_text_tap`, `wait_text`, `tap_image`, `watch_image` (`timeout_secs`, `optional`, `keep_tapping`), `scroll` (`up`/`down`/`left`/`right`), `tap_pos`, `swipe_pos` (0.0–1.0 of the screen), `type_text`, `press_key` (`HOME`, `BACK`, `ENTER`, …), `wait` (`ms`), `screenshot`. `tap_image` and `watch_image` name a picture in the data folder's `pictures` folder, without `.png`. An empty `pin` uses each phone's saved PIN.
 </details>
 
 ### Camera, second screen and other mirror options
