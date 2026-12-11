@@ -379,6 +379,15 @@ pub fn picture_path_in(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{}.png", clean_picture_name(name)))
 }
 
+/// True when saving under `name` would replace a picture that is already saved.
+pub fn picture_exists(name: &str) -> bool {
+    picture_exists_in(&pictures_dir(), name)
+}
+
+fn picture_exists_in(dir: &Path, name: &str) -> bool {
+    !clean_picture_name(name).is_empty() && picture_path_in(dir, name).is_file()
+}
+
 /// Saved picture names, sorted.
 pub fn list_pictures() -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(pictures_dir())
@@ -497,6 +506,20 @@ mod tests {
         let (w, h, px) = shrink_rgba(4, 4, &rgba, 2, 10);
         assert_eq!((w, h), (2, 2));
         assert_eq!(&px[..4], &[100, 10, 20, 255]);
+    }
+
+    #[test]
+    fn picture_exists_after_cleaning_the_name() {
+        let dir = std::env::temp_dir().join(format!("mirrorpilot-pictures-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!picture_exists_in(&dir, "Claim?"));
+        fs::write(picture_path_in(&dir, "Claim?"), b"png").unwrap();
+        assert!(picture_exists_in(&dir, "Claim?"));
+        assert!(picture_exists_in(&dir, " Claim_ "), "same file name after cleaning");
+        assert!(!picture_exists_in(&dir, "Claim 2"));
+        assert!(!picture_exists_in(&dir, "   "));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

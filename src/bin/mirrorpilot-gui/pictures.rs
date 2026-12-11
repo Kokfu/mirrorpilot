@@ -19,6 +19,8 @@ pub(super) struct PictureCapture {
     /// Selection in screenshot pixels: x, y, w, h.
     sel: Option<[u32; 4]>,
     name: String,
+    /// Saved picture name waiting for "Replace it?" to be answered.
+    confirm_replace: Option<String>,
 }
 
 struct Shot {
@@ -39,6 +41,7 @@ impl PictureCapture {
             drag_from: None,
             sel: None,
             name,
+            confirm_replace: None,
         };
         cap.take();
         cap
@@ -113,9 +116,20 @@ impl MirrorApp {
         };
         cap.poll(ctx);
         let p = theme::pal(ctx);
+        // A changed name needs its own answer.
+        if cap.confirm_replace.as_deref().is_some_and(|n| n != imagematch::clean_picture_name(&cap.name)) {
+            cap.confirm_replace = None;
+        }
+        let other_users = cap
+            .confirm_replace
+            .as_deref()
+            .map(|n| steps_using_picture(&self.automations, n, (cap.auto_idx, cap.step_idx)))
+            .unwrap_or(0);
         let mut close = false;
         let mut retake = false;
         let mut save = false;
+        let mut replace = false;
+        let mut rename = false;
         let mut open = true;
         egui::Window::new("Cut out a picture")
             .open(&mut open)
@@ -187,9 +201,26 @@ impl MirrorApp {
                     ui.add(egui::TextEdit::singleline(&mut cap.name).desired_width(200.0));
                 });
                 ui.add_space(6.0);
+                if let Some(existing) = &cap.confirm_replace {
+                    let also = match other_users {
+                        0 => String::new(),
+                        1 => " 1 other step uses it and will look for the new picture too.".to_string(),
+                        n => format!(" {n} other steps use it and will look for the new picture too."),
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("A picture called '{existing}' is already saved. Replace it?{also}"))
+                            .color(p.danger_text),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        replace = Btn::new(Kind::Danger, "Replace").show(ui).clicked();
+                        rename = Btn::new(Kind::Secondary, "Use another name").show(ui).clicked();
+                    });
+                    ui.add_space(6.0);
+                }
                 ui.horizontal(|ui| {
                     save = Btn::primary("Save picture")
-                        .enabled(cap.sel.is_some_and(|s| s[2] >= 8 && s[3] >= 8))
+                        .enabled(cap.sel.is_some_and(|s| s[2] >= 8 && s[3] >= 8) && cap.confirm_replace.is_none())
                         .show(ui)
                         .clicked();
                     retake = Btn::new(Kind::Secondary, "Take again").enabled(cap.rx.is_none()).show(ui).clicked();
@@ -198,6 +229,25 @@ impl MirrorApp {
             });
         if retake {
             cap.take();
+        }
+        if rename {
+            let base = imagematch::clean_picture_name(&cap.name);
+            cap.name = (2..1000)
+                .map(|n| format!("{base} {n}"))
+                .find(|candidate| !imagematch::picture_exists(candidate))
+                .unwrap_or(base);
+            cap.confirm_replace = None;
+        }
+        if save && cap.confirm_replace.is_none() {
+            let clean = imagematch::clean_picture_name(&cap.name);
+            if imagematch::picture_exists(&clean) {
+                cap.confirm_replace = Some(clean);
+                save = false;
+            }
+        }
+        if replace {
+            cap.confirm_replace = None;
+            save = true;
         }
         if save {
             if let (Some(shot), Some([x, y, w, h])) = (&cap.shot, cap.sel) {
@@ -227,4 +277,19 @@ impl MirrorApp {
             self.picture_cap = None;
         }
     }
+}
+
+/// How many steps other than `this` (automation, step) look for the picture `name`.
+fn steps_using_picture(automations: &[Automation], name: &str, this: (usize, usize)) -> usize {
+    automations
+        .iter()
+        .enumerate()
+        .flat_map(|(ai, a)| a.steps.iter().enumerate().map(move |(si, s)| ((ai, si), s)))
+        .filter(|(at, step)| {
+            *at != this
+                && matches!(step,
+                    AutomationStep::TapImage { image, .. } | AutomationStep::WatchImage { image, .. }
+                        if image.eq_ignore_ascii_case(name))
+        })
+        .count()
 }
