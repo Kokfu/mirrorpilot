@@ -1007,7 +1007,10 @@ fn render_step_editor(
         }
         AutomationStep::Screenshot => {
             ui.label(
-                egui::RichText::new("Saves PNG of each checked phone to Pictures\\ADB Mirror")
+                egui::RichText::new(format!(
+                    "Saves a PNG of each checked phone to the screenshots folder, Pictures\\{}",
+                    adb_mirror::brand::SCREENSHOTS_DIR_NAME
+                ))
                     .size(11.0)
                     .color(theme::cur().faint),
             );
