@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Run waits until every step is set up**: a Tap or Watch picture step with no picture, a text step with no text, a Website step with no address or an automation with no name shows a red note on the step, and **Run** says which one to fix first.
 - **Deleting an automation asks first.**
 - **Cut out asks before replacing a picture** that's already saved under that name, and says how many other steps use it (they'll look for the new picture too). **Use another name** picks a free one.
+- **Click a phone card's preview** to open that phone's mirror, or to bring its window to the front when it's already open.
+- **Previews show the phone's screen without a play icon on top.** A black preview is labelled **Screen off or protected** (the screen is off, or the app on it blocks screenshots).
+- **APK installs and file copies say why a phone failed**, in plain words: "APK installed on 0/3 device(s). R58M…: A newer version of this app is already on the phone. Uninstall it first…" instead of only the count. Covers the common refusals (older version, signed by someone else, not enough space, needs a newer Android, wrong processor type, blocked by the phone, damaged or test-only APK). `mirrorpilot install-apk` prints the same words; `--json` still gives adb's own message.
 
 ### Fixed
 - **Older scrcpy no longer fails to open a mirror.** The sound, bit-rate and keyboard options are left out when the installed scrcpy is too old for them (scrcpy 1.x failed on every Wi-Fi mirror; the PC keyboard option needs 2.4). With scrcpy 1.x the bit rate is still applied under its old name.
@@ -32,13 +35,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A run with failed steps no longer says "Completed"**: the message now reads "Finished 'X' with N failed step(s)" and shows as an error.
 - **Stop now stops a Tap picture step** within a fraction of a second; before, it kept looking for up to its full wait (as much as 120 s).
 - The **Skip if not seen** tip said the run stops when a picture doesn't show up; it never did. It now says what the switch really does: whether the step is marked failed. The run carries on either way.
-
-### Changed
-- **Click a phone card's preview** to open that phone's mirror, or to bring its window to the front when it's already open.
-- **Previews show the phone's screen without a play icon on top.** A black preview is labelled **Screen off or protected** (the screen is off, or the app on it blocks screenshots).
-- **APK installs and file copies say why a phone failed**, in plain words: "APK installed on 0/3 device(s). R58M…: A newer version of this app is already on the phone. Uninstall it first…" instead of only the count. Covers the common refusals (older version, signed by someone else, not enough space, needs a newer Android, wrong processor type, blocked by the phone, damaged or test-only APK). `mirrorpilot install-apk` prints the same words; `--json` still gives adb's own message.
-
-### Fixed
 - **Game keys and Group Control taps land on target when the mirror window has black bars.** Clicks were measured across the whole window, so after resizing it to another shape than the phone's, taps drifted. They are now measured on the phone's picture, and clicks on the bars are ignored. A game key you placed while the window had bars may need placing again.
 - **Settings or automations that can't be saved now show an error** saying why (a full disk, a read-only or locked file), instead of being lost without a word.
 
