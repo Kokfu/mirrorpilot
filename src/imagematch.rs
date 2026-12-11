@@ -17,6 +17,13 @@ const SHORT_SIDE_KEY: &str = "mirrorpilot-screen-short-side";
 const WORK_SHORT_SIDE: u32 = 288;
 /// Smallest template side (in shrunk pixels) worth searching for.
 const MIN_TEMPLATE_SIDE: u32 = 6;
+/// Range a picture's recorded screen short side is kept in. A shared picture can carry any
+/// number, and a tiny one would scale the picture up enormously.
+const SHORT_SIDE_RANGE: std::ops::RangeInclusive<u32> = 100..=10_000;
+
+fn clamp_short_side(s: u32) -> u32 {
+    s.clamp(*SHORT_SIDE_RANGE.start(), *SHORT_SIDE_RANGE.end())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gray {
@@ -35,12 +42,12 @@ pub struct Found {
 
 impl Gray {
     pub fn new(w: u32, h: u32, px: Vec<u8>) -> Self {
-        debug_assert_eq!(px.len(), (w * h) as usize);
+        debug_assert_eq!(px.len(), w as usize * h as usize);
         Self { w, h, px }
     }
 
     fn at(&self, x: u32, y: u32) -> u8 {
-        self.px[(y * self.w + x) as usize]
+        self.px[y as usize * self.w as usize + x as usize]
     }
 
     /// The part of the picture inside the rectangle, clamped to the picture.
@@ -49,9 +56,9 @@ impl Gray {
         let y = y.min(self.h);
         let w = w.min(self.w - x);
         let h = h.min(self.h - y);
-        let mut px = Vec::with_capacity((w * h) as usize);
+        let mut px = Vec::with_capacity(w as usize * h as usize);
         for row in y..y + h {
-            let start = (row * self.w + x) as usize;
+            let start = row as usize * self.w as usize + x as usize;
             px.extend_from_slice(&self.px[start..start + w as usize]);
         }
         Gray::new(w, h, px)
@@ -68,18 +75,18 @@ impl Gray {
             let b = (((d + 1) as u64 * src as u64 / dst as u64) as u32).max(a + 1).min(src);
             (a.min(src - 1), b)
         };
-        let mut px = Vec::with_capacity((w * h) as usize);
+        let mut px = Vec::with_capacity(w as usize * h as usize);
         for dy in 0..h {
             let (y0, y1) = span(dy, h, self.h);
             for dx in 0..w {
                 let (x0, x1) = span(dx, w, self.w);
-                let mut sum = 0u32;
+                let mut sum = 0u64;
                 for y in y0..y1 {
                     for x in x0..x1 {
-                        sum += self.at(x, y) as u32;
+                        sum += self.at(x, y) as u64;
                     }
                 }
-                px.push((sum / ((y1 - y0) * (x1 - x0))) as u8);
+                px.push((sum / ((y1 - y0) as u64 * (x1 - x0) as u64)) as u8);
             }
         }
         Gray::new(w, h, px)
@@ -97,7 +104,7 @@ impl Gray {
 /// Decodes a PNG to 8-bit RGBA (for showing it) as (width, height, pixels).
 pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let (w, h, channels, buf) = decode(bytes)?;
-    let n = (w * h) as usize;
+    let n = w as usize * h as usize;
     let rgba: Vec<u8> = match channels {
         1 => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         2 => buf.as_chunks::<2>().0.iter().flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
@@ -114,16 +121,16 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 pub fn shrink_rgba(w: u32, h: u32, rgba: &[u8], max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
     let f = (max_w as f32 / w as f32).min(max_h as f32 / h as f32).min(1.0);
     let (nw, nh) = (((w as f32 * f).round() as u32).max(1), ((h as f32 * f).round() as u32).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
     for dy in 0..nh {
-        let y0 = dy * h / nh;
-        let y1 = ((dy + 1) * h / nh).max(y0 + 1).min(h);
+        let y0 = (dy as u64 * h as u64 / nh as u64) as u32;
+        let y1 = (((dy + 1) as u64 * h as u64 / nh as u64) as u32).max(y0 + 1).min(h);
         for dx in 0..nw {
-            let x0 = dx * w / nw;
-            let x1 = ((dx + 1) * w / nw).max(x0 + 1).min(w);
+            let x0 = (dx as u64 * w as u64 / nw as u64) as u32;
+            let x1 = (((dx + 1) as u64 * w as u64 / nw as u64) as u32).max(x0 + 1).min(w);
             let mut acc = [0u32; 4];
             for y in y0..y1 {
-                let row = (y * w) as usize * 4;
+                let row = y as usize * w as usize * 4;
                 for x in x0..x1 {
                     let i = row + x as usize * 4;
                     for c in 0..4 {
@@ -148,7 +155,8 @@ pub fn decode_png_gray(bytes: &[u8]) -> Result<(Gray, Option<u32>), String> {
         .uncompressed_latin1_text
         .iter()
         .find(|t| t.keyword == SHORT_SIDE_KEY)
-        .and_then(|t| t.text.trim().parse::<u32>().ok());
+        .and_then(|t| t.text.trim().parse::<u32>().ok())
+        .map(clamp_short_side);
     let (w, h, channels, buf) = read_frame(&mut reader)?;
     let px: Vec<u8> = match channels {
         1 => buf,
@@ -200,7 +208,7 @@ pub fn encode_png_gray(g: &Gray, screen_short_side: u32) -> Result<Vec<u8>, Stri
 
 /// Similarity of `t` (with precomputed mean / norm) at (`x`, `y`) in `s`, using integral images.
 fn zncc_at(s: &Gray, ii: &Integral, t: &Gray, t_mean: f32, t_norm: f32, x: u32, y: u32) -> f32 {
-    let n = (t.w * t.h) as f64;
+    let n = t.w as f64 * t.h as f64;
     let (sum, sq) = ii.window(x, y, t.w, t.h);
     let s_var = sq - sum * sum / n;
     if s_var <= 1e-6 || t_norm <= 1e-6 {
@@ -208,8 +216,8 @@ fn zncc_at(s: &Gray, ii: &Integral, t: &Gray, t_mean: f32, t_norm: f32, x: u32, 
     }
     let mut cross = 0i64;
     for ty in 0..t.h {
-        let srow = ((y + ty) * s.w + x) as usize;
-        let trow = (ty * t.w) as usize;
+        let srow = (y + ty) as usize * s.w as usize + x as usize;
+        let trow = ty as usize * t.w as usize;
         let sp = &s.px[srow..srow + t.w as usize];
         let tp = &t.px[trow..trow + t.w as usize];
         for i in 0..t.w as usize {
@@ -254,7 +262,7 @@ impl Integral {
 }
 
 fn stats(t: &Gray) -> (f32, f32) {
-    let n = (t.w * t.h) as f64;
+    let n = t.w as f64 * t.h as f64;
     let mean = t.px.iter().map(|&p| p as f64).sum::<f64>() / n;
     let norm = t.px.iter().map(|&p| (p as f64 - mean).powi(2)).sum::<f64>().sqrt();
     (mean as f32, norm as f32)
@@ -320,7 +328,7 @@ pub fn find(screen: &Gray, picture: &Gray, picture_screen_short_side: Option<u32
     let screen_short = screen.w.min(screen.h).max(1);
     let to_screen = picture_screen_short_side
         .filter(|&s| s > 0)
-        .map(|s| screen_short as f32 / s as f32)
+        .map(|s| screen_short as f32 / clamp_short_side(s) as f32)
         .unwrap_or(1.0);
     // Shrink so the screen's short side is ~WORK_SHORT_SIDE, but keep the picture big enough.
     let pic_short = (picture.w.min(picture.h) as f32 * to_screen).max(1.0);
@@ -329,14 +337,14 @@ pub fn find(screen: &Gray, picture: &Gray, picture_screen_short_side: Option<u32
         work = ((MIN_TEMPLATE_SIDE * 2) as f32 / pic_short).min(1.0);
     }
     let size = |v: u32, f: f32| ((v as f32 * f).round() as u32).max(1);
-    let s1 = screen.resize(size(screen.w, work), size(screen.h, work));
-    let t1 = picture.resize(
-        size(picture.w, to_screen * work),
-        size(picture.h, to_screen * work),
-    );
-    if t1.w > s1.w || t1.h > s1.h {
+    let (sw, sh) = (size(screen.w, work), size(screen.h, work));
+    let (tw, th) = (size(picture.w, to_screen * work), size(picture.h, to_screen * work));
+    // Checked before resizing, so an oversized picture is never built.
+    if tw > sw || th > sh {
         return None;
     }
+    let s1 = screen.resize(sw, sh);
+    let t1 = picture.resize(tw, th);
     // Coarse pass at half that size when the picture stays big enough.
     let candidates = if t1.w.min(t1.h) >= MIN_TEMPLATE_SIDE * 2 {
         let s2 = s1.resize(s1.w.div_ceil(2), s1.h.div_ceil(2));
@@ -489,6 +497,28 @@ mod tests {
         assert_eq!(short, Some(1080));
         let (w, h, rgba) = decode_png_rgba(&png).unwrap();
         assert_eq!((w, h, rgba.len()), (33, 21, 33 * 21 * 4));
+    }
+
+    #[test]
+    fn recorded_screen_size_is_kept_in_range() {
+        let pat = pattern(33, 21);
+        for (written, read) in [(1, 100), (99, 100), (100, 100), (10_000, 10_000), (4_000_000, 10_000)] {
+            let png = encode_png_gray(&pat, written).unwrap();
+            assert_eq!(decode_png_gray(&png).unwrap().1, Some(read), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_picture_scaled_past_the_screen_is_not_searched() {
+        // Recorded on a "1-pixel" screen: clamped to 100, so ×10.8 on a 1080-wide phone,
+        // which is wider than the screen. No match, and no giant picture is built.
+        let pat = pattern(200, 60);
+        let screen = scene(1080, 2400, 0, 0, &Gray::new(1, 1, vec![120]));
+        assert_eq!(find(&screen, &pat, Some(1)), None);
+        assert_eq!(find(&screen, &pattern(400, 400), Some(100)), None);
+        // Still found when the recorded size is sane.
+        let screen = scene(1080, 2400, 300, 900, &pat);
+        assert!(find(&screen, &pat, Some(1080)).is_some_and(|f| f.score > MATCH_THRESHOLD));
     }
 
     #[test]
