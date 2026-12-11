@@ -29,7 +29,7 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 | **Phone card** | Name (click to rename; empty resets to the model), battery, connection, and **`Mirror`** / **`Stop`**. **`Use over Wi-Fi`** on a USB phone switches it to wireless so you can unplug it. |
 | **Note / PIN** | A private note or unlock PIN per phone, hidden by default and encrypted for your Windows account (DPAPI). **`Unlock`** uses it. |
 | **Selection bar** | With phones selected: **`Control together`**, **`Unlock`**, **`Install APK…`** and **`Tile windows`** (arrange mirror windows side by side). |
-| **Drag & drop** | Drop an `.apk` on the window to install it on the selected phones, or another file to copy it to `/sdcard/Download/`. |
+| **Drag & drop** | Drop an `.apk` on the window to install it on the selected phones, or another file to copy it to `/sdcard/Download/`. If a phone refuses, the message says why in plain words (a newer version is already installed, not enough space, the app needs a newer Android…). |
 
 ---
 
@@ -50,7 +50,7 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 Also on the **Group Control** page. A game key taps, or holds, one spot on the phone when you press a PC key while that phone's mirror window is in front.
 
 1. Mirror the phone and open **Group Control › Game keys**.
-2. Click **`Add key`**, click the spot in the phone's mirror window, then press the key to use (`Esc` cancels). The list shows where it taps, as a percentage of the screen, so it works at any window size.
+2. Click **`Add key`**, click the spot in the phone's mirror window, then press the key to use (`Esc` cancels). The list shows where it taps, as a percentage of the screen, so it works at any window size. Black bars around the picture (when the window's shape differs from the phone's) don't count: clicks there are ignored.
 3. Tick **Hold** for keys that should keep the finger down while the key is held (moving, charging a shot).
 4. Turn on **Use game keys**. It starts **off** each time MirrorPilot opens, so your typing is never taken over by surprise.
 
@@ -93,7 +93,7 @@ Open **Automations** to build routines that run on several phones at once:
 | **Sharper video (H.265)** | Better picture at the same bit rate. Not every phone can encode it; turn it off if the window stays black. | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 
-If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open).
+If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). Click a preview to open that phone's mirror, or to bring its window to the front when it's already open. A black preview is labelled **Screen off or protected**: the screen is off, or what's on it blocks screenshots (see section 5).
 
 ---
 

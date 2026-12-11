@@ -51,11 +51,11 @@ Grouped into four builds that touch different code.
 
 | # | Item | Value | Size | Files | Status |
 |---|---|---|---|---|---|
-| D1 | Game keys and Group Control map clicks over the whole window, ignoring black bars, so taps land off-target when the window shape differs from the phone. Use the content rectangle (as Watch picture does). | H | S | `src/sync.rs` (`client_norm_coords` only), maybe `src/fastwatch.rs` (share `content_rect`) | todo |
-| D2 | Clicking a phone-card preview opens (or brings forward) that phone's mirror. | M | S | GUI `devices.rs` | todo |
-| D3 | Preview: no play icon drawn over the picture; a black preview (locked or protected screen) says so. | L | S | GUI `devices.rs` | todo |
-| D4 | GUI settings save failures show an error toast instead of being dropped (`let _ = save_config`). | H | S | GUI `main.rs` (`persist_options`) | todo |
-| D5 | APK install / file push toasts say why a phone failed (map common `INSTALL_FAILED_*` to plain words). | M | S–M | GUI `main.rs` (install/push events), `src/lib.rs` (install message helper) | todo |
+| D1 | Game keys and Group Control map clicks over the whole window, ignoring black bars, so taps land off-target when the window shape differs from the phone. Use the content rectangle (as Watch picture does). | H | S | `src/sync.rs` (`client_norm_coords` only), maybe `src/fastwatch.rs` (share `content_rect`) | done |
+| D2 | Clicking a phone-card preview opens (or brings forward) that phone's mirror. | M | S | GUI `devices.rs` | done |
+| D3 | Preview: no play icon drawn over the picture; a black preview (locked or protected screen) says so. | L | S | GUI `devices.rs` | done |
+| D4 | GUI settings save failures show an error toast instead of being dropped (`let _ = save_config`). | H | S | GUI `main.rs` (`persist_options`) | done |
+| D5 | APK install / file push toasts say why a phone failed (map common `INSTALL_FAILED_*` to plain words). | M | S–M | GUI `main.rs` (install/push events), `src/lib.rs` (install message helper) | done |
 
 ## Ask first (large, new UI area, new dependency or data format change)
 
