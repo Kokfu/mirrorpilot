@@ -231,6 +231,8 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 | Apps and files on every phone | `mirrorpilot install-apk app.apk`, `push-file`, `stop-app`, `clear-app` |
 | Automations | `mirrorpilot automations --json`, `mirrorpilot run "Morning app check" --json` |
 | AI agent pause (Take over) | `mirrorpilot agent-pause on\|off --json` |
+| Back up settings, automations, pictures, game keys and agent permissions | `mirrorpilot backup [MirrorPilot.mpbackup] --json` |
+| Restore a backup (agent permissions only with `--only …,agents`) | `mirrorpilot restore backup.mpbackup [--only settings,automations,pictures,keys,agents] [--add] --json` |
 
 Add `--serial <serial>` (repeatable) to target specific phones; without it, commands use every online phone.
 

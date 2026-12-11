@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **AI agents can ask for a camera or second screen**: the MCP `start_mirror` tool takes `show` (`screen`, `second_screen`, `camera`), `h265`, `lock_on_close`, `camera_facing` and `display_size`. Unknown values get a clear error instead of being ignored.
 - **Duplicate step** button on each automation step, and a **Description** field under the automation's name (it was already saved with shared automations, but you couldn't see or edit it).
 - **Import from a file**: **From file…** next to the paste box takes an exported automation, or a whole `automations.json` (every automation in it is added).
+- **Back up and restore everything**: **Settings › Backup** (and `mirrorpilot backup` / `mirrorpilot restore`) saves settings, automations, pictures, game keys and agent permissions to one `.mpbackup` file. Restoring shows what's in the file and lets you pick parts; agent permissions are only restored when you tick them. Automations can replace yours or be added to them (same-name pictures are then kept as `name 2`). Every file a restore replaces is copied to a `before-restore-…` folder in the data folder first. Saved notes and PINs only work on the Windows account that made the backup.
 
 ### Changed
 - **`mirrorpilot doctor` exits with code 1 when adb or scrcpy is missing**, so scripts can check it without reading the JSON (which already said `"ok": false`). The `adb-mirror` launcher behaves the same.

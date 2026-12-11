@@ -217,6 +217,10 @@ mirrorpilot agent-pause on --json
 mirrorpilot agent-pause off --json
 mirrorpilot mcp
 mirrorpilot gui
+
+# Back up and restore (see "Back up and restore" in section 9)
+mirrorpilot backup --json
+mirrorpilot restore MirrorPilot-backup-2026-12-12.mpbackup --only settings,automations --add --json
 ```
 
 ### Giving Other AI Agents Instructions (e.g., `CLAUDE.md` / `.cursorrules`)
@@ -250,5 +254,18 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ### If a settings or automations file can't be read
 
 MirrorPilot never overwrites a data file it can't read. It renames it to `<name>.unreadable-<date>-<time>` (UTC) in the data folder, carries on with default settings or the starter automations, and tells you: a banner on **Devices** (**`Open folder`** shows the file), a `"warnings"` list in `--json` replies, and a `Warning:` line on stderr. To get your data back, fix the JSON in that file (or send it with a bug report) and rename it back while MirrorPilot is closed. **`Dismiss`** hides the banner for that file.
+
+### Back up and restore
+
+**Settings › Backup › Back up…** (or `mirrorpilot backup`) saves one file, `MirrorPilot-backup-<date>.mpbackup`, with your settings, automations, saved pictures, game key sets and agent permissions. Logs, live sessions, the agent activity log and set-aside files are left out.
+
+**Restore…** (or `mirrorpilot restore <file>`) first checks the file and shows what's in it, then lets you choose the parts:
+
+- **Agent permissions are off unless you tick them** (on the command line: `--only …,agents`), because restoring them can change what AI agents may do on your phones.
+- **Replace mine** puts the backup's automations in place of yours, and its pictures replace saved ones with the same name. **Add to mine** (`--add`) adds them next to yours with new ids; a picture whose name you already use is kept as `name 2` and the added automations use it. Identical pictures are left alone.
+- **Before anything is replaced**, the current files are copied to `before-restore-<date>-<time>` (UTC) in the data folder, so you can go back by copying them in while MirrorPilot is closed.
+- **Saved notes and PINs are encrypted for your Windows account.** On another PC or Windows account they are restored as stored but can't be read there, so type them again.
+
+After a restore in the app, settings, automations, pictures and game keys show at once. After `mirrorpilot restore`, close and reopen MirrorPilot if it was open. Only backup files made by MirrorPilot are accepted (a file from a newer version asks you to update first), and a restore only ever writes inside the data folder.
 
 To uninstall, use **Settings › Apps › MirrorPilot**, or run `uninstall.ps1` in the program folder. It keeps your data unless you type `YES` (or pass `-RemoveData`).
