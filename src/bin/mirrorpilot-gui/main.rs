@@ -1226,6 +1226,12 @@ impl eframe::App for MirrorApp {
             storage.set_string(onboarding::ONBOARDED_KEY, "1".to_string());
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Close fast input (adb child, forward, monkey on the phone) so nothing can use it
+        // after MirrorPilot is gone.
+        adb_mirror::sync::shutdown();
+    }
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
@@ -1272,9 +1278,12 @@ fn main() -> eframe::Result<()> {
 
     // The app id names eframe's storage folder (%APPDATA%\ADB Mirror) that holds window
     // size and the theme choice. It keeps the legacy name so both launchers share it.
-    eframe::run_native(
+    let result = eframe::run_native(
         brand::legacy::PRODUCT_NAME,
         options,
         Box::new(|cc| Ok(Box::new(MirrorApp::new(cc)))),
-    )
+    );
+    // Also on paths that skip `on_exit` (for example, the window failed to start).
+    adb_mirror::sync::shutdown();
+    result
 }
