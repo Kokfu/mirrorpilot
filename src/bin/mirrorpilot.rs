@@ -1305,7 +1305,8 @@ fn run() -> ExitCode {
                         );
                     } else {
                         for r in &results {
-                            println!("{}: {}", r.serial, r.message);
+                            let msg = if r.ok { r.message.clone() } else { adb_mirror::explain_install_error(&r.message) };
+                            println!("{}: {}", r.serial, msg);
                         }
                     }
                     if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }

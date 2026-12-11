@@ -3122,6 +3122,120 @@ pub fn broadcast_push_file(
     Ok(results)
 }
 
+/// Says in plain words why `adb install` failed, from its output (`Failure [INSTALL_FAILED_…]`
+/// and the like). Unknown failures come back as adb's own short reason.
+pub fn explain_install_error(raw: &str) -> String {
+    let up = raw.to_ascii_uppercase();
+    const REASONS: &[(&str, &str)] = &[
+        ("VERSION_DOWNGRADE", "A newer version of this app is already on the phone. Uninstall it first to put this older one on."),
+        ("UPDATE_INCOMPATIBLE", "The app on the phone was signed by someone else (another store or build). Uninstall it first; that deletes its data."),
+        ("INSUFFICIENT_STORAGE", "Not enough free space on the phone."),
+        ("OLDER_SDK", "The app needs a newer Android version than this phone has."),
+        ("NO_MATCHING_ABIS", "The app isn't made for this phone's processor type."),
+        ("ALREADY_EXISTS", "The app is already installed and couldn't be replaced."),
+        ("USER_RESTRICTED", "The phone blocked the install. Turn on Install via USB in Developer options, or allow the prompt on the phone."),
+        ("TEST_ONLY", "This is a developer test build, which Android won't install this way. Use a release build."),
+        ("MISSING_SPLIT", "The app comes in several parts (split APKs) and this file is only one of them."),
+        ("NO_CERTIFICATES", "The APK isn't signed, so Android won't install it."),
+        ("INVALID_APK", "The file isn't a valid APK, or it's damaged. Download it again."),
+        ("INSTALL_PARSE_FAILED", "The file isn't a valid APK, or it's damaged. Download it again."),
+        ("INSTALL_FAILED_ABORTED", "The install was cancelled on the phone."),
+    ];
+    if let Some((_, reason)) = REASONS.iter().find(|(code, _)| up.contains(code)) {
+        return reason.to_string();
+    }
+    explain_adb_error(raw)
+}
+
+/// Says in plain words why `adb push` failed, from adb's error text.
+pub fn explain_push_error(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("no space left") {
+        "Not enough free space on the phone.".to_string()
+    } else if low.contains("permission denied") || low.contains("read-only file system") {
+        "The phone didn't allow saving to its Download folder.".to_string()
+    } else {
+        explain_adb_error(raw)
+    }
+}
+
+/// Plain words for adb's own connection errors; otherwise adb's last line, shortened.
+fn explain_adb_error(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("unauthorized") {
+        return "The phone hasn't allowed this PC yet. Tap Allow on the phone.".to_string();
+    }
+    if low.contains("device offline") || (low.contains("not found") && low.contains("device")) {
+        return "The phone stopped answering. Unlock it, or plug it back in.".to_string();
+    }
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("");
+    // `… Failure [INSTALL_FAILED_X: details]` → `INSTALL_FAILED_X: details`.
+    let line = match line.find("Failure [") {
+        Some(i) => line[i + 9..].split(']').next().unwrap_or(""),
+        None => line.strip_prefix("adb: error: ").unwrap_or(line),
+    }
+    .trim();
+    if line.is_empty() {
+        return "adb gave no reason.".to_string();
+    }
+    let mut short: String = line.chars().take(140).collect();
+    if short.len() < line.len() {
+        short.push('…');
+    }
+    short
+}
+
+#[cfg(test)]
+mod install_error_tests {
+    use super::{explain_install_error, explain_push_error};
+
+    #[test]
+    fn known_install_codes_get_plain_words() {
+        let cases = [
+            ("Performing Streamed Install\nadb: failed to install a.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", "newer version"),
+            ("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.x signatures do not match previously installed version; ignoring!]", "signed by someone else"),
+            ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", "free space"),
+            ("Failure [INSTALL_FAILED_OLDER_SDK: Failed parse during installPackageLI]", "newer Android"),
+            ("Failure [INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries, res=-113]", "processor"),
+            ("Failure [INSTALL_FAILED_ALREADY_EXISTS]", "already installed"),
+            ("Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]", "Install via USB"),
+            ("Failure [INSTALL_FAILED_INVALID_APK: Split null was defined multiple times]", "valid APK"),
+            ("Failure [INSTALL_FAILED_TEST_ONLY: installPackageLI]", "test build"),
+            ("Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl.tmp/base.apk]", "valid APK"),
+            ("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No signature found]", "isn't signed"),
+            ("Failure [INSTALL_FAILED_MISSING_SPLIT: Missing split for com.x]", "split APKs"),
+        ];
+        for (raw, want) in cases {
+            let got = explain_install_error(raw);
+            assert!(got.contains(want), "{raw} -> {got}");
+        }
+    }
+
+    #[test]
+    fn unknown_failures_keep_adbs_reason() {
+        assert_eq!(
+            explain_install_error("adb: failed to install a.apk: Failure [INSTALL_FAILED_SOMETHING_NEW: odd]"),
+            "INSTALL_FAILED_SOMETHING_NEW: odd"
+        );
+        assert_eq!(explain_install_error("Failure [INSTALL_FAILED_SOMETHING_NEW]"), "INSTALL_FAILED_SOMETHING_NEW");
+        assert_eq!(explain_install_error("  \n "), "adb gave no reason.");
+        assert!(explain_install_error("adb: device unauthorized.").contains("Tap Allow"));
+        assert!(explain_install_error("adb: device 'abc' not found").contains("stopped answering"));
+        assert!(explain_install_error(&"x".repeat(400)).ends_with('…'));
+    }
+
+    #[test]
+    fn push_errors_get_plain_words() {
+        assert!(explain_push_error("adb: error: failed to copy 'a' to '/sdcard/Download/a': remote No space left on device").contains("free space"));
+        assert!(explain_push_error("adb: error: failed to copy: remote couldn't create file: Permission denied").contains("Download folder"));
+        assert_eq!(explain_push_error("adb: error: cannot stat 'a': No such file"), "cannot stat 'a': No such file");
+    }
+}
+
 pub fn broadcast_stop_app(
     serials: &[String],
     package: &str,

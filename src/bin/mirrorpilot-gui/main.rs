@@ -555,8 +555,9 @@ impl MirrorApp {
                                 WorkerEvent::Toast {
                                     ok: ok_cnt == results.len(),
                                     message: format!(
-                                        "APK installed on {ok_cnt}/{} device(s)",
-                                        results.len()
+                                        "APK installed on {ok_cnt}/{} device(s){}",
+                                        results.len(),
+                                        first_failure(&results, adb_mirror::explain_install_error)
                                     ),
                                 }
                             }
@@ -574,8 +575,9 @@ impl MirrorApp {
                                 WorkerEvent::Toast {
                                     ok: ok_cnt == results.len(),
                                     message: format!(
-                                        "Pushed file to /sdcard/Download/ on {ok_cnt}/{} device(s)",
-                                        results.len()
+                                        "Pushed file to /sdcard/Download/ on {ok_cnt}/{} device(s){}",
+                                        results.len(),
+                                        first_failure(&results, adb_mirror::explain_push_error)
                                     ),
                                 }
                             }
@@ -1242,6 +1244,21 @@ impl eframe::App for MirrorApp {
             storage.set_string(onboarding::ONBOARDED_KEY, "1".to_string());
         }
     }
+}
+
+/// `". <phone>: <why>"` for the first phone that failed, in plain words, or `""` when none did.
+fn first_failure(results: &[adb_mirror::BroadcastResult], explain: fn(&str) -> String) -> String {
+    let mut failed = results.iter().filter(|r| !r.ok);
+    let Some(first) = failed.next() else {
+        return String::new();
+    };
+    let more = failed.count();
+    let also = if more > 0 {
+        format!(" Also failed on {more} more.")
+    } else {
+        String::new()
+    };
+    format!(". {}: {}{also}", first.serial, explain(&first.message))
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
