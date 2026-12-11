@@ -665,7 +665,7 @@ impl MirrorApp {
 
             let mut on = self.sync_ctrl.game_keys_on();
             if widgets::setting_row(ui, "Use game keys", "Starts off each time MirrorPilot opens, so typing is never taken over by surprise.", |ui| widgets::switch(ui, &mut on).changed()) {
-                self.sync_ctrl.set_game_keys(on, self.keymaps.active_binds().to_vec());
+                self.sync_ctrl.set_game_keys(on, &self.keymaps.active_profile());
             }
             widgets::hdivider(ui);
 
@@ -704,7 +704,7 @@ impl MirrorApp {
                     }
                     if Btn::new(Kind::Ghost, "New set").small().icon(Icon::Plus).show(ui).clicked() {
                         let n = self.keymaps.profiles.len() + 1;
-                        self.keymaps.profiles.push(adb_mirror::keymap::KeyProfile { name: format!("Game {n}"), binds: Vec::new() });
+                        self.keymaps.profiles.push(adb_mirror::keymap::KeyProfile::new(format!("Game {n}")));
                         self.keymaps.active = self.keymaps.profiles.len() - 1;
                         changed = true;
                     }

@@ -101,7 +101,7 @@ mod picture_point_tests {
 #[cfg(windows)]
 mod imp {
     use crate::automation::AutomationStep;
-    use crate::keymap::KeyBind;
+    use crate::keymap::{KeyBind, KeyPlayer, KeyProfile, Touch};
     use crate::{escape_adb_input_text, find_adb, map_normalized_coords, new_hidden_command};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
@@ -200,22 +200,13 @@ mod imp {
         Text(String),
         /// A tap at a spot in phone pixels (screen as it's turned now), for automations.
         TapPx { x: u32, y: u32 },
-        /// A game key: tap, or press / release for keys held down.
+        /// A game key: a tap, a swipe, or a finger going down, moving or lifting.
         Touch {
             width: u32,
             height: u32,
-            nx: f32,
-            ny: f32,
             landscape: bool,
-            phase: TouchPhase,
+            touch: Touch,
         },
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum TouchPhase {
-        Tap,
-        Down,
-        Up,
     }
 
     /// Choosing a spot and key for a new game key.
@@ -227,11 +218,12 @@ mod imp {
         Done(KeyBind),
     }
 
-    /// A game key currently held down, remembered so its release reaches the same phone even
-    /// if another window came to the front meanwhile.
-    struct HeldKey {
+    /// Where a game key press goes: the phones and which way round the window was. Kept with
+    /// the key while it is held, so its release reaches the same phones even if another
+    /// window came to the front meanwhile.
+    #[derive(Clone)]
+    struct KeyCtx {
         targets: Vec<SyncTarget>,
-        bind: KeyBind,
         landscape: bool,
     }
 
@@ -261,8 +253,10 @@ mod imp {
         /// Every mirrored phone (Group Control's `targets` leaves some out); used by game keys.
         windows: Mutex<Vec<SyncTarget>>,
         game_keys_on: AtomicBool,
-        keybinds: Mutex<Vec<KeyBind>>,
-        held_keys: Mutex<HashMap<u16, HeldKey>>,
+        /// The selected key set and the keys held now (one finger; see `keymap`).
+        keys: Mutex<KeyPlayer<KeyCtx>>,
+        /// A thread is making turbo taps.
+        turbo_ticking: AtomicBool,
         picking: AtomicBool,
         pick: Mutex<Pick>,
         swallow_lbutton_up: AtomicBool,
@@ -287,8 +281,8 @@ mod imp {
             synced_actions: AtomicU64::new(0),
             windows: Mutex::new(Vec::new()),
             game_keys_on: AtomicBool::new(false),
-            keybinds: Mutex::new(Vec::new()),
-            held_keys: Mutex::new(HashMap::new()),
+            keys: Mutex::new(KeyPlayer::default()),
+            turbo_ticking: AtomicBool::new(false),
             picking: AtomicBool::new(false),
             pick: Mutex::new(Pick::Idle),
             swallow_lbutton_up: AtomicBool::new(false),
@@ -750,13 +744,9 @@ mod imp {
 
         if up {
             // Release what was pressed, wherever the focus is now.
-            let held = state.held_keys.try_lock().ok().and_then(|mut h| h.remove(&vk));
-            if let Some(h) = held {
-                if h.bind.hold {
-                    for t in &h.targets {
-                        send_touch(t, &h.bind, h.landscape, TouchPhase::Up);
-                    }
-                }
+            let out = state.keys.lock().ok().and_then(|mut k| k.key_up(vk));
+            if let Some(out) = out {
+                play_touches(out);
                 return true;
             }
             return false;
@@ -772,19 +762,8 @@ mod imp {
         let Some(window) = hwnd_to_window(fg) else {
             return false;
         };
-        let bind = state
-            .keybinds
-            .try_lock()
-            .ok()
-            .and_then(|b| b.iter().find(|b| b.vk == vk).cloned());
-        let Some(bind) = bind else {
+        if !state.keys.lock().is_ok_and(|k| k.handles(vk)) {
             return false;
-        };
-        let Ok(mut held) = state.held_keys.try_lock() else {
-            return true;
-        };
-        if held.contains_key(&vk) {
-            return true; // key auto-repeat
         }
         // With Group Control on, the other phones in the group follow along.
         let mut targets = vec![window.clone()];
@@ -793,27 +772,66 @@ mod imp {
                 targets.extend(group.iter().filter(|t| t.serial != window.serial).cloned());
             }
         }
-        let landscape = is_landscape(fg);
-        let phase = if bind.hold { TouchPhase::Down } else { TouchPhase::Tap };
-        for t in &targets {
-            send_touch(t, &bind, landscape, phase);
+        let ctx = KeyCtx { targets, landscape: is_landscape(fg) };
+        let (out, turbo) = match state.keys.lock() {
+            Ok(mut k) => (k.key_down(vk, ctx, Instant::now()), k.next_due().is_some()),
+            Err(_) => (None, false),
+        };
+        let Some(out) = out else {
+            return false;
+        };
+        play_touches(out);
+        if turbo {
+            ensure_turbo_thread();
         }
-        held.insert(vk, HeldKey { targets, bind, landscape });
         true
     }
 
-    fn send_touch(target: &SyncTarget, bind: &KeyBind, landscape: bool, phase: TouchPhase) {
-        send_job(
-            &target.serial,
-            DeviceJob::Touch {
-                width: target.width,
-                height: target.height,
-                nx: bind.nx,
-                ny: bind.ny,
-                landscape,
-                phase,
-            },
-        );
+    /// Sends game key touches to their phones.
+    fn play_touches(out: Vec<(Touch, KeyCtx)>) {
+        for (touch, ctx) in out {
+            for t in &ctx.targets {
+                send_job(
+                    &t.serial,
+                    DeviceJob::Touch {
+                        width: t.width,
+                        height: t.height,
+                        landscape: ctx.landscape,
+                        touch,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Makes turbo taps while a turbo key is held (one thread for all of them).
+    fn ensure_turbo_thread() {
+        let state = global_state();
+        if state.turbo_ticking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        thread::spawn(|| {
+            let state = global_state();
+            loop {
+                let (out, next) = match state.keys.lock() {
+                    Ok(mut k) => (k.tick(Instant::now()), k.next_due()),
+                    Err(_) => (Vec::new(), None),
+                };
+                play_touches(out);
+                match next {
+                    // Short naps, so a faster turbo key pressed meanwhile isn't kept waiting.
+                    Some(at) => thread::sleep(at.saturating_duration_since(Instant::now()).min(Duration::from_millis(20))),
+                    None => {
+                        state.turbo_ticking.store(false, Ordering::SeqCst);
+                        // A turbo key pressed just now may have seen this thread still running.
+                        let again = state.keys.lock().is_ok_and(|k| k.next_due().is_some());
+                        if !again || state.turbo_ticking.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1253,26 +1271,104 @@ mod imp {
                 DeviceJob::Touch {
                     width,
                     height,
-                    nx,
-                    ny,
                     landscape,
-                    phase,
+                    touch,
                 } => {
-                    let (x, y) = map_normalized_coords(*width, *height, *nx, *ny, *landscape);
-                    match (self, phase) {
-                        (Self::Monkey(m), TouchPhase::Tap) => m.tap(x, y),
-                        (Self::Monkey(m), TouchPhase::Down) => m.send_cmd(&format!("touch down {x} {y}")),
-                        (Self::Monkey(m), TouchPhase::Up) => m.send_cmd(&format!("touch up {x} {y}")),
-                        (Self::Shell(s), TouchPhase::Tap) => s.exec_sync(&format!("input tap {x} {y}")),
-                        (Self::Shell(s), TouchPhase::Down) => {
-                            s.exec_sync(&format!("input motionevent DOWN {x} {y}"))
+                    let px = |s: &crate::keymap::Spot| s.to_px(*width, *height, *landscape);
+                    let (verb, (x, y)) = match touch {
+                        Touch::Swipe { from, to, ms } => {
+                            let ((x1, y1), (x2, y2)) = (px(from), px(to));
+                            return match self {
+                                Self::Monkey(m) => m.swipe(x1, y1, x2, y2, *ms),
+                                Self::Shell(s) => s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} {ms}")),
+                            };
                         }
-                        (Self::Shell(s), TouchPhase::Up) => {
-                            s.exec_sync(&format!("input motionevent UP {x} {y}"))
-                        }
+                        Touch::Tap(s) => ("tap", px(s)),
+                        Touch::Down(s) => ("down", px(s)),
+                        Touch::Move(s) => ("move", px(s)),
+                        Touch::Up(s) => ("up", px(s)),
+                    };
+                    // monkey: `touch down|move|up x y`; the shell fallback: `input motionevent`.
+                    match (self, verb) {
+                        (Self::Monkey(m), "tap") => m.tap(x, y),
+                        (Self::Monkey(m), _) => m.send_cmd(&format!("touch {verb} {x} {y}")),
+                        (Self::Shell(s), "tap") => s.exec_sync(&format!("input tap {x} {y}")),
+                        (Self::Shell(s), _) => s.exec_sync(&format!(
+                            "input motionevent {} {x} {y}",
+                            verb.to_ascii_uppercase()
+                        )),
                     }
                 }
             }
+        }
+    }
+
+    /// TOUCHES THE SCREEN: run on the test emulator only, never on a real phone:
+    /// `$env:MP_TEST_SERIAL="emulator-5554"; cargo test game_key_touches -- --ignored --nocapture`.
+    /// Pulls the notification shade down with a swipe key and with a direction pad's
+    /// finger (down, moves, up), through monkey and through the `input` fallback.
+    // Kept next to the code it drives rather than at the end of `imp`.
+    #[cfg(test)]
+    #[allow(clippy::items_after_test_module)]
+    mod game_key_phone_tests {
+        use super::*;
+        use crate::keymap::Spot;
+
+        fn shell(serial: &str, cmd: &str) -> String {
+            let out = new_hidden_command(&find_adb().expect("adb"))
+                .args(["-s", serial, "shell", cmd])
+                .output()
+                .expect("adb shell");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        fn shade_open(serial: &str) -> bool {
+            thread::sleep(Duration::from_millis(900));
+            shell(serial, "dumpsys window | grep mCurrentFocus").contains("NotificationShade")
+        }
+
+        fn close_shade(serial: &str) {
+            shell(serial, "cmd statusbar collapse");
+            thread::sleep(Duration::from_millis(700));
+        }
+
+        fn job(touch: Touch) -> DeviceJob {
+            // The emulator's screen size; the fractions below don't depend on it.
+            DeviceJob::Touch { width: 720, height: 1600, landscape: false, touch }
+        }
+
+        fn check(name: &str, serial: &str, conn: &mut FastOrShell) {
+            close_shade(serial);
+            let swipe = Touch::Swipe { from: Spot::at(0.5, 0.0), to: Spot::at(0.5, 0.6), ms: 250 };
+            assert!(conn.execute(&job(swipe), 1), "{name}: swipe sent");
+            assert!(shade_open(serial), "{name}: the swipe key pulled the shade down");
+            close_shade(serial);
+
+            // A pad at the top edge pushed down 0.9 picture widths, in steps.
+            let c = Spot::at(0.5, 0.0);
+            assert!(conn.execute(&job(Touch::Down(c)), 1), "{name}: down");
+            for i in 1..=6 {
+                let at = Spot { dy: 0.15 * i as f32, ..c };
+                assert!(conn.execute(&job(Touch::Move(at)), 1), "{name}: move");
+                thread::sleep(Duration::from_millis(30));
+            }
+            assert!(conn.execute(&job(Touch::Up(Spot { dy: 0.9, ..c })), 1), "{name}: up");
+            assert!(shade_open(serial), "{name}: the pad's finger pulled the shade down");
+            close_shade(serial);
+            println!("{name}: ok");
+        }
+
+        #[test]
+        #[ignore]
+        fn game_key_touches_on_the_emulator() {
+            let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+            assert!(serial.starts_with("emulator-"), "touches the screen: emulator only");
+            let mut monkey = FastOrShell::connect(&serial).expect("connect");
+            assert!(matches!(monkey, FastOrShell::Monkey(_)), "monkey --port started");
+            check("monkey", &serial, &mut monkey);
+            drop(monkey);
+            let mut sh = FastOrShell::Shell(SyncShellConn::spawn(&serial).expect("adb shell"));
+            check("input fallback", &serial, &mut sh);
         }
     }
 
@@ -1469,12 +1565,11 @@ mod imp {
             global_state().game_keys_on.load(Ordering::Relaxed)
         }
 
-        /// Turns game keys on or off and sets the keys to use.
-        pub fn set_game_keys(&self, on: bool, binds: Vec<KeyBind>) {
+        /// Turns game keys on or off and sets the keys to use. A finger still down is lifted.
+        pub fn set_game_keys(&self, on: bool, keys: &KeyProfile) {
             let state = global_state();
-            if let Ok(mut b) = state.keybinds.lock() {
-                *b = binds;
-            }
+            let lifted = state.keys.lock().map(|mut k| k.set_keys(keys)).unwrap_or_default();
+            play_touches(lifted);
             if on == state.game_keys_on.load(Ordering::Relaxed) {
                 return;
             }
@@ -1482,17 +1577,6 @@ mod imp {
             if on {
                 ensure_hook_thread_started();
             } else {
-                // Lift any finger still down.
-                let held: Vec<HeldKey> = state
-                    .held_keys
-                    .lock()
-                    .map(|mut h| h.drain().map(|(_, v)| v).collect())
-                    .unwrap_or_default();
-                for h in held.iter().filter(|h| h.bind.hold) {
-                    for t in &h.targets {
-                        send_touch(t, &h.bind, h.landscape, TouchPhase::Up);
-                    }
-                }
                 prune_workers();
                 maybe_stop_hook_thread();
             }
@@ -1504,6 +1588,18 @@ mod imp {
             let state = global_state();
             if let Ok(mut p) = state.pick.lock() {
                 *p = Pick::WaitClick;
+            }
+            state.picking.store(true, Ordering::SeqCst);
+            ensure_hook_thread_started();
+        }
+
+        /// Waits for a key only (the spot is chosen in MirrorPilot's own key editor): the
+        /// next key pressed anywhere is taken, Esc cancels. Read it with
+        /// [`Self::take_picked_key`]; its spot is (0, 0).
+        pub fn start_key_capture(&self) {
+            let state = global_state();
+            if let Ok(mut p) = state.pick.lock() {
+                *p = Pick::WaitKey { nx: 0.0, ny: 0.0, landscape: false };
             }
             state.picking.store(true, Ordering::SeqCst);
             ensure_hook_thread_started();
@@ -1606,7 +1702,7 @@ mod imp {
         fn drop(&mut self) {
             self.set_recording(false);
             self.set_enabled(false);
-            self.set_game_keys(false, Vec::new());
+            self.set_game_keys(false, &KeyProfile::new(""));
             self.cancel_key_pick();
         }
     }
@@ -1643,8 +1739,9 @@ mod imp {
         pub fn game_keys_on(&self) -> bool {
             false
         }
-        pub fn set_game_keys(&self, _on: bool, _binds: Vec<crate::keymap::KeyBind>) {}
+        pub fn set_game_keys(&self, _on: bool, _keys: &crate::keymap::KeyProfile) {}
         pub fn start_key_pick(&self) {}
+        pub fn start_key_capture(&self) {}
         pub fn cancel_key_pick(&self) {}
         pub fn key_pick_waiting_for_click(&self) -> Option<bool> {
             None
