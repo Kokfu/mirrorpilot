@@ -10,6 +10,7 @@ use adb_mirror::{
     read_logcat, run_doctor, set_agent_paused, set_device_alias, set_device_note, start_all,
     start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
+use adb_mirror::{CameraFacing, DisplaySize, MirrorOverrides, VideoSource};
 use adb_mirror::brand;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
@@ -388,6 +389,69 @@ struct StartArgs {
     /// Extra raw arguments passed straight through to scrcpy
     #[arg(long = "extra")]
     extra_args: Vec<String>,
+
+    /// What the window shows, for this start only (default: what Settings says)
+    #[arg(long, value_enum)]
+    show: Option<ShowArg>,
+
+    /// Ask for H.265 video for this start (sharper; not every phone encodes it)
+    #[arg(long, conflicts_with = "no_h265")]
+    h265: bool,
+
+    /// Don't ask for H.265 video for this start (overrides Settings)
+    #[arg(long)]
+    no_h265: bool,
+
+    /// Lock the phone when its mirror window closes (this start only)
+    #[arg(long, conflicts_with = "no_lock_on_close")]
+    lock_on_close: bool,
+
+    /// Don't lock the phone when its mirror window closes (overrides Settings)
+    #[arg(long)]
+    no_lock_on_close: bool,
+
+    /// Which camera a camera view uses (with --show camera; scrcpy 2.2+)
+    #[arg(long, value_enum)]
+    camera_facing: Option<FacingArg>,
+
+    /// Second-screen size, WIDTHxHEIGHT like 1920x1080 (with --show second-screen; scrcpy 3.0+)
+    #[arg(long, value_name = "WxH", value_parser = DisplaySize::parse)]
+    display_size: Option<DisplaySize>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ShowArg {
+    /// The phone's own screen
+    Screen,
+    /// A second, empty phone screen just for the PC
+    SecondScreen,
+    /// A phone camera (Android 12+)
+    Camera,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FacingArg {
+    Front,
+    Back,
+}
+
+/// The --show / --h265 / --lock-on-close / camera / second-screen flags, as one-off overrides.
+fn start_overrides(args: &StartArgs) -> MirrorOverrides {
+    let pick = |on: bool, off: bool| if on { Some(true) } else if off { Some(false) } else { None };
+    MirrorOverrides {
+        video_source: args.show.map(|s| match s {
+            ShowArg::Screen => VideoSource::Screen,
+            ShowArg::SecondScreen => VideoSource::NewDisplay,
+            ShowArg::Camera => VideoSource::Camera,
+        }),
+        h265: pick(args.h265, args.no_h265),
+        lock_on_close: pick(args.lock_on_close, args.no_lock_on_close),
+        camera_facing: args.camera_facing.map(|f| match f {
+            FacingArg::Front => CameraFacing::Front,
+            FacingArg::Back => CameraFacing::Back,
+        }),
+        display_size: args.display_size,
+    }
 }
 
 fn build_options(args: &StartArgs) -> MirrorOptions {
@@ -428,6 +492,7 @@ fn build_options(args: &StartArgs) -> MirrorOptions {
     if !args.extra_args.is_empty() {
         opts.extra_args.extend(args.extra_args.iter().cloned());
     }
+    start_overrides(args).apply(&mut opts);
     opts
 }
 
@@ -1383,5 +1448,46 @@ fn run() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(flags: &[&str]) -> Result<StartArgs, clap::Error> {
+        let argv = ["mirrorpilot", "start"].iter().chain(flags);
+        match Cli::try_parse_from(argv)?.command {
+            Some(Commands::Start(args)) => Ok(args),
+            _ => unreachable!("parsed as start"),
+        }
+    }
+
+    #[test]
+    fn start_flags_become_one_off_overrides() {
+        assert_eq!(start_overrides(&start(&[]).unwrap()), MirrorOverrides::default());
+        let o = start_overrides(
+            &start(&["--show", "camera", "--camera-facing", "back", "--no-h265", "--lock-on-close"])
+                .unwrap(),
+        );
+        assert_eq!(o.video_source, Some(VideoSource::Camera));
+        assert_eq!(o.camera_facing, Some(CameraFacing::Back));
+        assert_eq!((o.h265, o.lock_on_close), (Some(false), Some(true)));
+        let o = start_overrides(
+            &start(&["--show", "second-screen", "--display-size", "1280x720", "--h265"]).unwrap(),
+        );
+        assert_eq!(o.video_source, Some(VideoSource::NewDisplay));
+        assert_eq!(o.display_size, Some(DisplaySize { width: 1280, height: 720 }));
+        assert_eq!((o.h265, o.lock_on_close), (Some(true), None));
+    }
+
+    #[test]
+    fn bad_start_flags_are_refused() {
+        assert!(start(&["--show", "tv"]).is_err());
+        assert!(start(&["--camera-facing", "side"]).is_err());
+        assert!(start(&["--display-size", "big"]).is_err());
+        assert!(start(&["--display-size", "50x50"]).is_err());
+        assert!(start(&["--h265", "--no-h265"]).is_err());
+        assert!(start(&["--lock-on-close", "--no-lock-on-close"]).is_err());
     }
 }
