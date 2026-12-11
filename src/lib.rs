@@ -1529,25 +1529,29 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
     }
 
     // Fetch Android version & screen resolution in parallel for online devices
-    let handles: Vec<_> = devices
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.online)
-        .map(|(idx, d)| {
-            let adb_clone = adb.clone();
-            let serial_clone = d.serial.clone();
-            thread::spawn(move || (idx, query_device_props(&adb_clone, &serial_clone)))
-        })
-        .collect();
+    // (a thread only for phones whose cached values are not fresh).
+    let mut ready = Vec::new();
+    let mut handles = Vec::new();
+    for (idx, d) in devices.iter().enumerate().filter(|(_, d)| d.online) {
+        let cached = cached_device_props(&d.serial);
+        if device_props_are_fresh(&cached) {
+            ready.push((idx, cached));
+            continue;
+        }
+        let adb_clone = adb.clone();
+        let serial_clone = d.serial.clone();
+        handles.push(thread::spawn(move || {
+            (idx, query_device_props(&adb_clone, &serial_clone))
+        }));
+    }
+    ready.extend(handles.into_iter().filter_map(|h| h.join().ok()));
 
-    for handle in handles {
-        if let Ok((idx, props)) = handle.join() {
-            if let Some(dev) = devices.get_mut(idx) {
-                dev.android_version = props.android_version;
-                dev.screen_size = props.screen_size;
-                dev.battery_level = props.battery_level;
-                dev.battery_charging = props.battery_charging;
-            }
+    for (idx, props) in ready {
+        if let Some(dev) = devices.get_mut(idx) {
+            dev.android_version = props.android_version;
+            dev.screen_size = props.screen_size;
+            dev.battery_level = props.battery_level;
+            dev.battery_charging = props.battery_charging;
         }
     }
 
