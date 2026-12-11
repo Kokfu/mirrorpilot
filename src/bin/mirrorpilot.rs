@@ -1152,9 +1152,23 @@ fn run() -> ExitCode {
                 );
                 println!(
                     "  scrcpy: {} ({})",
-                    if report.scrcpy_found { "OK" } else { "MISSING" },
+                    if !report.scrcpy_found {
+                        "MISSING"
+                    } else if report.scrcpy_outdated {
+                        "TOO OLD"
+                    } else {
+                        "OK"
+                    },
                     report.scrcpy_version.as_deref().unwrap_or("-")
                 );
+                println!(
+                    "  data:   {} ({})",
+                    if report.data_folder_writable { "OK" } else { "NOT WRITABLE" },
+                    report.data_folder
+                );
+                if !report.set_aside_files.is_empty() {
+                    println!("  set aside (unreadable): {}", report.set_aside_files.join(", "));
+                }
                 println!(
                     "  devices: {} online, {} unauthorized | {} active mirror(s) | agent paused: {}",
                     report.online_devices,
@@ -1166,7 +1180,12 @@ fn run() -> ExitCode {
                     println!("  -> {rec}");
                 }
             }
-            ExitCode::SUCCESS
+            // Scripts can check the exit code: 1 when a phone tool is missing.
+            if report.adb_found && report.scrcpy_found {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
 
         Commands::UiTree { serial } => {

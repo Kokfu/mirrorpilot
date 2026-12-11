@@ -3003,6 +3003,74 @@ pub struct DoctorReport {
     pub active_mirrors: usize,
     pub agent_paused: bool,
     pub recommendations: Vec<String>,
+    /// scrcpy is older than [`SCRCPY_RECOMMENDED`]: sound and several settings are left out.
+    #[serde(default)]
+    pub scrcpy_outdated: bool,
+    /// The data folder (settings, automations, logs).
+    #[serde(default)]
+    pub data_folder: String,
+    /// A file could be created and deleted in the data folder.
+    #[serde(default)]
+    pub data_folder_writable: bool,
+    /// Files in the data folder that couldn't be read and were set aside (`*.unreadable-*`).
+    #[serde(default)]
+    pub set_aside_files: Vec<String>,
+}
+
+/// Oldest scrcpy that mirrors with every setting; `doctor` suggests an update below it.
+pub const SCRCPY_RECOMMENDED: (u32, u32) = (2, 0);
+
+/// True when a file can be created and deleted in `dir`.
+fn folder_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".write-check-{}", std::process::id()));
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    created && fs::remove_file(&probe).is_ok()
+}
+
+/// Platform-tools version from `adb version` output ("Version 35.0.2-12147458" → "35.0.2"),
+/// else the protocol version on the first line ("... version 1.0.41" → "1.0.41").
+pub fn parse_adb_version(output: &str) -> Option<String> {
+    let tools = output.lines().find_map(|l| {
+        let v = l.trim().strip_prefix("Version ")?;
+        let v = v.split(['-', ' ']).next()?.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    });
+    tools.or_else(|| {
+        let first = output.lines().next()?;
+        first
+            .split_whitespace()
+            .last()
+            .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+            .map(str::to_string)
+    })
+}
+
+/// Installed adb version (see [`parse_adb_version`]), asked once per adb path and remembered
+/// for this process.
+pub fn adb_version() -> Option<String> {
+    type Cached = Option<(PathBuf, Option<String>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let path = find_adb()?;
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((p, v)) = cache.as_ref() {
+            if *p == path {
+                return v.clone();
+            }
+        }
+    }
+    let version = new_hidden_command(&path)
+        .arg("version")
+        .output()
+        .ok()
+        .and_then(|o| parse_adb_version(&String::from_utf8_lossy(&o.stdout)));
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((path, version.clone()));
+    }
+    version
 }
 
 pub fn run_doctor() -> DoctorReport {
@@ -3045,6 +3113,31 @@ pub fn run_doctor() -> DoctorReport {
     if scrcpy.is_none() {
         recommendations.push("Install scrcpy: winget install Genymobile.scrcpy".to_string());
     }
+    let scrcpy_outdated = scrcpy_version
+        .as_deref()
+        .and_then(parse_scrcpy_version)
+        .is_some_and(|v| v < SCRCPY_RECOMMENDED);
+    if scrcpy_outdated {
+        recommendations.push(format!(
+            "Update scrcpy: winget upgrade Genymobile.scrcpy (this one is older than {}.{}, so sound and several settings are left out of mirrors).",
+            SCRCPY_RECOMMENDED.0, SCRCPY_RECOMMENDED.1
+        ));
+    }
+    let data_dir = app_data_dir();
+    let data_folder_writable = folder_is_writable(&data_dir);
+    if !data_folder_writable {
+        recommendations.push(format!(
+            "MirrorPilot can't save files in its data folder ({}), so settings and automations won't be kept. Check that the disk isn't full and that you can write to that folder.",
+            data_dir.display()
+        ));
+    }
+    let set_aside_files = set_aside_files_in(&data_dir);
+    if !set_aside_files.is_empty() {
+        recommendations.push(format!(
+            "Some saved files couldn't be read and were set aside in the data folder: {}. MirrorPilot started fresh for them; open the data folder to look at or delete them.",
+            set_aside_files.join(", ")
+        ));
+    }
     if unauthorized_devices > 0 {
         recommendations.push("Unlock your phone and accept the 'Allow USB debugging' prompt.".to_string());
     }
@@ -3065,6 +3158,10 @@ pub fn run_doctor() -> DoctorReport {
         active_mirrors,
         agent_paused,
         recommendations,
+        scrcpy_outdated,
+        data_folder: data_dir.display().to_string(),
+        data_folder_writable,
+        set_aside_files,
     }
 }
 
@@ -3075,7 +3172,7 @@ pub fn launch_winget_prereq_install() -> Result<(), String> {
         .args([
             "-NoExit",
             "-Command",
-            "winget install -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements; winget install -e --id Google.PlatformTools --accept-package-agreements --accept-source-agreements; Write-Host 'Done! Restart ADB Mirror.' -ForegroundColor Green",
+            "winget install -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements; winget install -e --id Google.PlatformTools --accept-package-agreements --accept-source-agreements; Write-Host 'Done! Restart MirrorPilot.' -ForegroundColor Green",
         ])
         .spawn()
         .map_err(|e| format!("Failed to open WinGet installer: {e}"))?;
@@ -3732,5 +3829,23 @@ mod tests {
         let plain = vec![at("platform-tools"), at("other")];
         assert_eq!(newest_versioned_folder(plain), Some(at("platform-tools")));
         assert_eq!(newest_versioned_folder(Vec::new()), None);
+    }
+
+    #[test]
+    fn adb_version_output_is_parsed() {
+        let out = "Android Debug Bridge version 1.0.41\r\nVersion 35.0.2-12147458\r\nInstalled as C:\\x\\adb.exe\r\n";
+        assert_eq!(parse_adb_version(out).as_deref(), Some("35.0.2"));
+        assert_eq!(parse_adb_version("Android Debug Bridge version 1.0.39\n").as_deref(), Some("1.0.39"));
+        assert_eq!(parse_adb_version(""), None);
+    }
+
+    #[test]
+    fn data_folder_write_check() {
+        let dir = std::env::temp_dir().join(format!("mp-write-check-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(folder_is_writable(&dir));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "the probe file is removed");
+        assert!(!folder_is_writable(&dir.join("missing")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
