@@ -75,7 +75,7 @@ Ordered by value for the launch.
 | X10 | **Automation editor, bigger**: undo/redo, turn a step off without deleting it (new `enabled` field), run one step / run from here, drag to reorder. | M | M | GUI `automations.rs`, `src/automation.rs` | not picked: after launch |
 | X11 | **Parity**: Wi-Fi connect/pair and stop-app/clear-app for MCP (security-sensitive), recording switch in the GUI, picture capture from the CLI. | M | M | `src/mcp.rs`, GUI, CLI | not picked: after launch |
 | X12 | **Clear mirror failures**: when H.265 or the camera can't start, say why (read the scrcpy log) and offer H.264 instead of reconnecting three times. Keep scrcpy logs from the last two starts. | M | M | `src/lib.rs` (`start_mirror` error path), GUI `main.rs` | not picked: after launch |
-| X13 | **Picture matching, more robust**: per-step match strictness (new field), a few scales, optional colour check, search region. | M | M | `src/imagematch.rs`, `src/automation.rs`, GUI | ask |
+| X13 | **Picture matching, more robust**: per-step match strictness (new field), a few scales, optional colour check, search region. | M | M | `src/imagematch.rs`, `src/automation.rs`, GUI | done |
 | X14 | **Integration tests with the fake adb/scrcpy** for the CLI (`start`, `run`, `broadcast`, exit codes). | M | M | `tests/`, `Cargo.toml` (test-only), `scripts/demo/fake_adb.rs` | done |
 
 ## Handed to the other leads

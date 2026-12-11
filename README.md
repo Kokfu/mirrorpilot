@@ -155,8 +155,8 @@ Keys you haven't set, and `Ctrl`/`Alt` shortcuts, work as usual. Keep several la
 | **Unlock** | Wakes the phone, swipes up and enters its saved PIN (skipped when already unlocked). |
 | **Website** / **App or game** | Opens a link in Chrome, or an app by package name (**Use Open App** fills it in from the phone). |
 | **Tap text** / **Tap if shown** / **Wait for text** | Finds a button by its visible label, on any screen size. *Tap if shown* skips quietly when it isn't there (pop-ups). |
-| **Tap picture** | For buttons without text (icons, game buttons). **Cut out…** takes a screenshot of the first phone and you drag a box around the button. The step waits up to N seconds for it, then taps its centre, also on phones with other screen sizes. **Skip if not seen** makes it optional. |
-| **Watch picture (fast)** | For things on screen only briefly (a reward to catch, a button that flashes). Looks for a saved picture many times a second and taps it at once; fastest with the phone's mirror open. **Keep tapping** taps every time it shows until it's been gone for 3 s. Watches for up to an hour; **Stop** ends it at once. |
+| **Tap picture** | For buttons without text (icons, game buttons). **Cut out…** takes a screenshot of the first phone and you drag a box around the button. The step waits up to N seconds for it, then taps its centre, also on phones with other screen sizes, and tries a few other sizes when it isn't found at the usual one. **Skip if not seen** makes it optional. **Match** sets how strict it is (Loose, Normal, Strict), **Check colour** (a red button isn't taken for a green one) and **Look in** (whole screen, a half, or around where the picture was cut out). |
+| **Watch picture (fast)** | For things on screen only briefly (a reward to catch, a button that flashes). Looks for a saved picture many times a second and taps it at once; fastest with the phone's mirror open. **Keep tapping** taps every time it shows until it's been gone for 3 s. Watches for up to an hour; **Stop** ends it at once. Same **Match** menu as Tap picture. |
 | **If picture shown** / **If text shown**, **Else**, **End if** | Runs the steps between **If** and **End if** only on the phones where the picture or text shows (it looks for up to 3 s by default); the steps after **Else** run on the other phones. Adding an **If** adds its **End if**; steps inside are indented. Blocks can sit inside each other. A step no phone reaches is skipped, not failed. |
 | **Wait until picture gone** | Waits until a picture is no longer on screen (a loading circle, a pop-up that closes by itself). |
 | **Tap / Swipe** | At a screen position in % (what **Record** produces). |
@@ -186,7 +186,7 @@ Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N ph
 }
 ```
 
-Step kinds: `unlock`, `open_url`, `launch_app`, `tap_text`, `if_text_tap`, `wait_text`, `tap_image`, `watch_image` (`timeout_secs`, `optional`, `keep_tapping`), `scroll` (`up`/`down`/`left`/`right`), `tap_pos`, `swipe_pos` (0.0–1.0 of the screen), `type_text`, `press_key` (`HOME`, `BACK`, `ENTER`, …), `wait` (`ms`), `screenshot`, `if_image` (`image`, `wait_secs`, default 3), `if_text` (`query`, `exact`, `wait_secs`), `else`, `end_if`, `wait_image_gone` (`image`, `timeout_secs`, `optional`). Every `if_image` / `if_text` needs its `end_if`, with at most one `else` between them. `tap_image`, `watch_image`, `if_image` and `wait_image_gone` name a picture in the data folder's `pictures` folder, without `.png`. An empty `pin` uses each phone's saved PIN.
+Step kinds: `unlock`, `open_url`, `launch_app`, `tap_text`, `if_text_tap`, `wait_text`, `tap_image`, `watch_image` (`timeout_secs`, `optional`, `keep_tapping`; both picture steps also take `min_score` 0.3–0.99 (default 0.80), `check_colour` and `region` `[left, top, right, bottom]` as 0–1 of the screen, each left out when not set), `scroll` (`up`/`down`/`left`/`right`), `tap_pos`, `swipe_pos` (0.0–1.0 of the screen), `type_text`, `press_key` (`HOME`, `BACK`, `ENTER`, …), `wait` (`ms`), `screenshot`, `if_image` (`image`, `wait_secs`, default 3), `if_text` (`query`, `exact`, `wait_secs`), `else`, `end_if`, `wait_image_gone` (`image`, `timeout_secs`, `optional`). Every `if_image` / `if_text` needs its `end_if`, with at most one `else` between them. `tap_image`, `watch_image`, `if_image` and `wait_image_gone` name a picture in the data folder's `pictures` folder, without `.png`. An empty `pin` uses each phone's saved PIN.
 </details>
 
 ### Camera, second screen and other mirror options
@@ -550,7 +550,7 @@ Keep **Smoother over Wi-Fi** on, use 5 GHz Wi-Fi, or lower the size and frame ra
 
 <details><summary><b>A "Tap picture" step doesn't find the button.</b></summary>
 
-Cut out a tighter box around just the button (no changing text or background), from the same screen it should be found on. Raise the wait time for slow screens, or tick **Skip if not seen** for buttons that only sometimes appear.
+Cut out a tighter box around just the button (no changing text or background), from the same screen it should be found on. Raise the wait time for slow screens, or tick **Skip if not seen** for buttons that only sometimes appear. The run log says how close it got ("best match 0.74, needs 0.80"): close to the bar, set **Match** to Loose; when it taps the wrong thing, set it to Strict, turn on **Check colour**, or narrow **Look in**.
 </details>
 
 <details><summary><b>MirrorPilot says it couldn't read my settings or automations.</b></summary>
