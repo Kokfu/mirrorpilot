@@ -17,8 +17,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Client name used by the GUI's "Test connection"; never shown as a connected app
-/// and never written to the activity log.
+/// Client name used by the GUI's "Test connection"; never shown as a connected app.
+/// Its tool calls are still logged like any other client's, since any client can claim it.
 pub const TEST_CLIENT_NAME: &str = "mirrorpilot-connection-test";
 
 const PERMISSIONS_FILE: &str = "agent_permissions.json";
@@ -88,6 +88,21 @@ impl AgentPermissions {
 
     pub fn allows_serial(&self, serial: &str) -> bool {
         self.only_serials.is_empty() || self.only_serials.iter().any(|s| s == serial)
+    }
+
+    /// The refusal an agent gets for `tool`, or `None` when these switches allow it.
+    /// `run_automation` also needs "Control phones": its steps unlock, tap, type and
+    /// open links.
+    pub fn refusal_for_tool(&self, tool: &str) -> Option<&'static str> {
+        if tool == "run_automation" && !self.control {
+            return refusal_for(ToolClass::Control);
+        }
+        let class = tool_class(tool);
+        if self.allows(class) {
+            None
+        } else {
+            Some(refusal_for(class).unwrap_or("NOT_PERMITTED"))
+        }
     }
 }
 
@@ -308,6 +323,25 @@ mod tests {
         assert_eq!(tool_class("run_automation"), ToolClass::InstallOrAutomation);
         // Unknown tools are never treated as read-only.
         assert_eq!(tool_class("something_new"), ToolClass::Control);
+    }
+
+    #[test]
+    fn run_automation_needs_control_and_automations() {
+        let control = refusal_for(ToolClass::Control);
+        let automations = refusal_for(ToolClass::InstallOrAutomation);
+        let mut p = AgentPermissions::default();
+        assert_eq!(p.refusal_for_tool("run_automation"), None);
+        p.control = false;
+        assert_eq!(p.refusal_for_tool("run_automation"), control);
+        assert_eq!(p.refusal_for_tool("install_apk"), None);
+        assert_eq!(p.refusal_for_tool("tap_text"), control);
+        assert_eq!(p.refusal_for_tool("get_ui_tree"), None);
+        p.install_and_automations = false;
+        assert_eq!(p.refusal_for_tool("run_automation"), control);
+        p.control = true;
+        assert_eq!(p.refusal_for_tool("run_automation"), automations);
+        assert_eq!(p.refusal_for_tool("install_apk"), automations);
+        assert_eq!(p.refusal_for_tool("tap_text"), None);
     }
 
     #[test]

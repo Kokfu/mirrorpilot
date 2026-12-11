@@ -240,25 +240,25 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "install_apk",
-            "description": "Batch-install a local .apk file onto one or all online Android devices concurrently.",
+            "description": "Batch-install a local .apk file onto one or all online Android devices concurrently. apk_path must be a full path on a local drive letter ending in .apk (e.g. C:\\Users\\me\\Downloads\\app.apk); network shares (\\\\server\\...), device paths (\\\\.\\...), relative paths and '..' are refused with APK_PATH_NOT_ALLOWED.",
             "inputSchema": {
                 "type": "object",
                 "required": ["apk_path"],
                 "properties": {
-                    "apk_path": { "type": "string" },
+                    "apk_path": { "type": "string", "description": "Absolute path on a local drive, e.g. C:\\Users\\me\\Downloads\\app.apk" },
                     "serials": { "type": "array", "items": { "type": "string" } }
                 }
             }
         },
         {
             "name": "run_automation",
-            "description": "Run a saved no-code automation by name or ID across selected/online devices.",
+            "description": "Run a saved no-code automation by its exact name or ID (case-insensitive; see list_automations) across selected/online devices. Needs both \"Control phones\" and \"Install apps & run automations\". The run stops early with PAUSED_BY_HUMAN, NOT_PERMITTED or PHONE_NOT_ALLOWED if the user pauses agents or changes those settings while it runs.",
             "inputSchema": {
                 "type": "object",
                 "required": ["name"],
                 "properties": {
-                    "name": { "type": "string" },
-                    "repeat": { "type": "integer" },
+                    "name": { "type": "string", "description": "Exact automation name or ID" },
+                    "repeat": { "type": "integer", "minimum": 1, "maximum": MAX_AGENT_REPEAT, "description": "How many times to run it (1-100; larger values are capped at 100). Omit to use the automation's own setting." },
                     "serials": { "type": "array", "items": { "type": "string" } }
                 }
             }
@@ -366,17 +366,114 @@ impl ToolOutcome {
     }
 }
 
-fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
-    if is_mutating_tool(name) && is_agent_paused() {
+const PAUSED_MSG: &str = "PAUSED_BY_HUMAN: Human operator has paused AI agent actions in ADB Mirror GUI. Wait until human resumes control.";
+
+/// Most times an agent may ask `run_automation` to repeat.
+const MAX_AGENT_REPEAT: u32 = 100;
+
+/// Longest `client` and `tool` kept in the activity log.
+const ACTIVITY_FIELD_MAX: usize = 64;
+
+/// Why a running automation must stop now, or `None` to let it go on. Checked again
+/// and again while `run_automation` runs, so pausing or narrowing access takes effect
+/// mid-run.
+fn should_stop(paused: bool, perms: &AgentPermissions, targets: &[String]) -> Option<&'static str> {
+    if paused {
+        return Some(PAUSED_MSG);
+    }
+    if let Some(refusal) = perms.refusal_for_tool("run_automation") {
+        return Some(refusal);
+    }
+    if targets.iter().any(|s| !perms.allows_serial(s)) {
+        return Some(
+            "PHONE_NOT_ALLOWED: The user changed which phones AI agents may use in MirrorPilot, and this automation's phones are no longer all allowed.",
+        );
+    }
+    None
+}
+
+/// The agent's `repeat` for `run_automation`, kept to 1..=100.
+fn agent_repeat(args: &Value) -> Option<u32> {
+    args.get("repeat")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(1, MAX_AGENT_REPEAT as u64) as u32)
+}
+
+/// Checks an agent's `apk_path` without touching the file system: only an absolute
+/// path on a local drive letter, with no `..`, ending in `.apk`. Network shares (which
+/// make Windows sign in to another computer), device paths and relative paths are refused.
+fn check_apk_path(raw: &str) -> Result<&Path, String> {
+    use std::path::{Component, Prefix};
+    let refuse = |why: &str| {
+        Err(format!(
+            "APK_PATH_NOT_ALLOWED: '{raw}' {why}. Give the full path of an .apk file on a local drive, like C:\\Users\\me\\Downloads\\app.apk."
+        ))
+    };
+    let path = Path::new(raw);
+    let mut parts = path.components();
+    let local_drive = matches!(
+        parts.next(),
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    if !local_drive || !matches!(parts.next(), Some(Component::RootDir)) {
+        return refuse("isn't a full path on a local drive letter (network shares, device paths and relative paths aren't allowed)");
+    }
+    if raw.split(['\\', '/']).any(|part| part == "..")
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return refuse("contains '..'");
+    }
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+    {
+        return refuse("doesn't end in .apk");
+    }
+    Ok(path)
+}
+
+/// The automation whose id or name is exactly `name` (case-insensitive). With no exact
+/// match, the error lists up to 5 names that contain it.
+fn find_automation<'a>(
+    list: &'a [crate::automation::Automation],
+    name: &str,
+) -> Result<&'a crate::automation::Automation, String> {
+    let q = name.trim().to_lowercase();
+    if q.is_empty() {
         return Err(
-            "PAUSED_BY_HUMAN: Human operator has paused AI agent actions in ADB Mirror GUI. Wait until human resumes control."
+            "Missing 'name': give the exact name or ID of a saved automation (see list_automations)."
                 .to_string(),
         );
     }
+    if let Some(a) = list
+        .iter()
+        .find(|a| a.id.to_lowercase() == q || a.name.to_lowercase() == q)
+    {
+        return Ok(a);
+    }
+    let close: Vec<String> = list
+        .iter()
+        .filter(|a| a.name.to_lowercase().contains(&q))
+        .take(5)
+        .map(|a| format!("'{}'", a.name))
+        .collect();
+    Err(if close.is_empty() {
+        format!("Automation '{name}' not found. Use the exact name or ID from list_automations.")
+    } else {
+        format!(
+            "Automation '{name}' not found. Use the exact name or ID. Did you mean: {}?",
+            close.join(", ")
+        )
+    })
+}
+
+fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
+    if is_mutating_tool(name) && is_agent_paused() {
+        return Err(PAUSED_MSG.to_string());
+    }
     let (perms, _unreadable) = agents::load_permissions();
-    let class = agents::tool_class(name);
-    if !perms.allows(class) {
-        return Err(agents::refusal_for(class).unwrap_or("NOT_PERMITTED").to_string());
+    if let Some(refusal) = perms.refusal_for_tool(name) {
+        return Err(refusal.to_string());
     }
     let scope = (!perms.only_serials.is_empty()).then(|| perms.only_serials.clone());
     SCOPE.with(|s| *s.borrow_mut() = scope);
@@ -588,13 +685,14 @@ fn call_tool_scoped(
             ))
         }
         "install_apk" => {
-            let serials = extract_serials(args)?;
             let apk = args
                 .get("apk_path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'apk_path'")?;
+            let apk = check_apk_path(apk)?;
+            let serials = extract_serials(args)?;
             Ok(ToolOutcome::json(
-                json!({ "results": broadcast_install_apk(&serials, Path::new(apk))? }),
+                json!({ "results": broadcast_install_apk(&serials, apk)? }),
             ))
         }
         "run_automation" => {
@@ -602,14 +700,9 @@ fn call_tool_scoped(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'name'")?;
-            let repeat = args.get("repeat").and_then(|v| v.as_u64()).map(|n| n as u32);
+            let repeat = agent_repeat(args);
             let list = load_automations();
-            let q = name.trim().to_ascii_lowercase();
-            let auto = list
-                .iter()
-                .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
-                .or_else(|| list.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)))
-                .ok_or_else(|| format!("Automation '{name}' not found"))?;
+            let auto = find_automation(&list, name)?;
             let mut serials = extract_serials(args)?;
             if !has_explicit_serials(args) && !auto.excluded_serials.is_empty() {
                 serials.retain(|s| !auto.excluded_serials.contains(s));
@@ -618,7 +711,37 @@ fn call_tool_scoped(
                 }
             }
             let cancel = Arc::new(AtomicBool::new(false));
-            let report = run_automation(auto, &serials, repeat, &cancel, |_, _, _, _| {});
+            let stopped_by: Mutex<Option<&'static str>> = Mutex::new(None);
+            // A watcher re-checks pause and permissions while the run goes on, and stops
+            // it when they no longer allow it. Dropping `done_tx` ends the watcher.
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let report = std::thread::scope(|scope| {
+                let (serials, cancel, stopped_by) = (&serials, &cancel, &stopped_by);
+                scope.spawn(move || {
+                    let tick = std::time::Duration::from_millis(250);
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        done_rx.recv_timeout(tick)
+                    {
+                        let (perms, _unreadable) = agents::load_permissions();
+                        if let Some(reason) = should_stop(is_agent_paused(), &perms, serials) {
+                            if let Ok(mut s) = stopped_by.lock() {
+                                *s = Some(reason);
+                            }
+                            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                });
+                let report = run_automation(auto, serials, repeat, cancel, |_, _, _, _| {});
+                drop(done_tx);
+                report
+            });
+            if let Some(reason) = stopped_by.lock().ok().and_then(|s| *s) {
+                return Err(format!(
+                    "{reason} The automation '{}' was stopped after {} step(s).",
+                    auto.name, report.steps_executed
+                ));
+            }
             Ok(ToolOutcome::json(json!(report)))
         }
         other => Err(format!("Unknown MCP tool '{other}'")),
@@ -744,9 +867,21 @@ fn activity_target(tool: &str, args: &Value) -> String {
 
 fn log_activity(tool: &str, args: &Value, outcome: &Result<ToolOutcome, String>) {
     let client = CLIENT_NAME.lock().map(|c| c.clone()).unwrap_or_default();
-    if client == agents::TEST_CLIENT_NAME {
-        return;
-    }
+    agents::record_activity(&activity_entry(&client, tool, args, outcome));
+}
+
+fn cap_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// The activity-log line for one `tools/call`. Every client is logged, the
+/// connection-test name included, since any client can claim that name.
+fn activity_entry(
+    client: &str,
+    tool: &str,
+    args: &Value,
+    outcome: &Result<ToolOutcome, String>,
+) -> ActivityEntry {
     let note = match outcome {
         Ok(_) => String::new(),
         Err(e) => match e.split_once(':') {
@@ -756,14 +891,14 @@ fn log_activity(tool: &str, args: &Value, outcome: &Result<ToolOutcome, String>)
             _ => "failed".to_string(),
         },
     };
-    agents::record_activity(&ActivityEntry {
+    ActivityEntry {
         t_ms: agents::now_ms(),
-        client,
-        tool: tool.to_string(),
+        client: cap_chars(client, ACTIVITY_FIELD_MAX),
+        tool: cap_chars(tool, ACTIVITY_FIELD_MAX),
         target: activity_target(tool, args),
         ok: outcome.is_ok(),
         note,
-    });
+    }
 }
 
 pub fn run_stdio_server() -> Result<(), String> {
@@ -843,5 +978,134 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    fn code(msg: Option<&str>) -> Option<&str> {
+        msg.map(|m| m.split(':').next().unwrap())
+    }
+
+    #[test]
+    fn running_automation_stops_when_access_is_taken_away() {
+        let targets = vec!["A".to_string(), "B".to_string()];
+        let mut p = AgentPermissions::default();
+        assert_eq!(should_stop(false, &p, &targets), None);
+        assert_eq!(code(should_stop(true, &p, &targets)), Some("PAUSED_BY_HUMAN"));
+
+        p.install_and_automations = false;
+        assert_eq!(code(should_stop(false, &p, &targets)), Some("NOT_PERMITTED"));
+        p.install_and_automations = true;
+        p.control = false;
+        assert_eq!(
+            should_stop(false, &p, &targets),
+            agents::refusal_for(ToolClass::Control)
+        );
+        p.control = true;
+
+        p.only_serials = vec!["A".into(), "B".into(), "C".into()];
+        assert_eq!(should_stop(false, &p, &targets), None);
+        p.only_serials = vec!["A".into()];
+        assert_eq!(code(should_stop(false, &p, &targets)), Some("PHONE_NOT_ALLOWED"));
+        // Pausing wins over everything else.
+        assert_eq!(code(should_stop(true, &p, &targets)), Some("PAUSED_BY_HUMAN"));
+        // An unreadable permissions file stops the run.
+        assert!(should_stop(false, &AgentPermissions::read_only(), &targets).is_some());
+    }
+
+    #[test]
+    fn apk_path_must_be_local_absolute_apk() {
+        for bad in [
+            r"\\attacker.example@SSL\x\a.apk",
+            r"\\server\share\a.apk",
+            r"//server/share/a.apk",
+            r"\\?\UNC\server\share\a.apk",
+            r"\\.\C:\a.apk",
+            r"\\?\GLOBALROOT\Device\a.apk",
+            r"a.apk",
+            r"apps\a.apk",
+            r"C:a.apk",
+            r"\a.apk",
+            r"C:\apps\..\a.apk",
+            r"C:\apps/../a.apk",
+            r"\\?\C:\apps\..\a.apk",
+            r"C:\apps\a.txt",
+            r"C:\apps\a.apk.exe",
+            r"C:\apps\a",
+            "",
+        ] {
+            let err = check_apk_path(bad).expect_err(bad);
+            assert!(err.starts_with("APK_PATH_NOT_ALLOWED: "), "{bad}: {err}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apk_path_accepts_local_drive_paths() {
+        for good in [
+            r"C:\Users\me\Downloads\app.apk",
+            r"d:\APPS\Game.APK",
+            "C:/Users/me/app.apk",
+            r"\\?\C:\Users\me\app.apk",
+            r"C:\my..dir\app.apk",
+        ] {
+            assert!(check_apk_path(good).is_ok(), "{good}");
+        }
+    }
+
+    fn automation(id: &str, name: &str) -> crate::automation::Automation {
+        serde_json::from_value(json!({ "id": id, "name": name, "steps": [] })).unwrap()
+    }
+
+    #[test]
+    fn automation_lookup_needs_an_exact_match() {
+        let list = vec![
+            automation("a1", "Daily check-in"),
+            automation("a2", "Check mail"),
+            automation("a3", "Open game"),
+        ];
+        for blank in ["", "   "] {
+            assert!(find_automation(&list, blank).unwrap_err().starts_with("Missing 'name'"));
+        }
+        assert_eq!(find_automation(&list, " check MAIL ").unwrap().id, "a2");
+        assert_eq!(find_automation(&list, "A3").unwrap().id, "a3");
+        // A partial name no longer runs anything; it lists the close matches.
+        let err = find_automation(&list, "check").unwrap_err();
+        assert!(err.contains("'Daily check-in'") && err.contains("'Check mail'"), "{err}");
+        assert!(!err.contains("Open game"), "{err}");
+        let many: Vec<_> = (0..8).map(|i| automation(&format!("x{i}"), &format!("Run {i}"))).collect();
+        let err = find_automation(&many, "run").unwrap_err();
+        assert_eq!(err.matches("'Run ").count(), 5, "{err}");
+        assert!(find_automation(&list, "zzz").unwrap_err().contains("not found"));
+    }
+
+    #[test]
+    fn activity_logs_every_client_with_capped_fields() {
+        let ok: Result<ToolOutcome, String> = Ok(ToolOutcome::json(json!({})));
+        let e = activity_entry(agents::TEST_CLIENT_NAME, "tap_text", &json!({}), &ok);
+        assert_eq!(e.client, agents::TEST_CLIENT_NAME);
+        assert_eq!(e.tool, "tap_text");
+
+        let long = "x".repeat(10_000);
+        let err: Result<ToolOutcome, String> = Err(PAUSED_MSG.to_string());
+        let e = activity_entry(&long, &long, &json!({}), &err);
+        assert_eq!(e.client.chars().count(), ACTIVITY_FIELD_MAX);
+        assert_eq!(e.tool.chars().count(), ACTIVITY_FIELD_MAX);
+        assert_eq!(e.note, "PAUSED_BY_HUMAN");
+    }
+
+    #[test]
+    fn run_automation_repeat_is_capped() {
+        assert_eq!(agent_repeat(&json!({})), None);
+        assert_eq!(agent_repeat(&json!({ "repeat": 0 })), Some(1));
+        assert_eq!(agent_repeat(&json!({ "repeat": 7 })), Some(7));
+        assert_eq!(agent_repeat(&json!({ "repeat": 4_000_000_000u64 })), Some(100));
+        assert_eq!(agent_repeat(&json!({ "repeat": u64::MAX })), Some(100));
+        let tools = tool_definitions();
+        let run = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "run_automation")
+            .unwrap();
+        assert_eq!(run["inputSchema"]["properties"]["repeat"]["maximum"], MAX_AGENT_REPEAT);
     }
 }
