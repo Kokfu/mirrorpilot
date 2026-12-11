@@ -13,24 +13,24 @@ Line numbers refer to `b0272f5`.
 
 | ID | Severity | Finding | Status |
 | :-- | :-- | :-- | :-- |
-| S1 | High | Pausing agents or changing permissions doesn't stop an agent's automation that is already running; `repeat` is unbounded | Planned (batch A) |
-| S2 | Medium | `install_apk` accepts any path, including UNC/WebDAV (leaks the NTLM hash, probes for files) | Planned (batch A) |
+| S1 | High | Pausing agents or changing permissions doesn't stop an agent's automation that is already running; `repeat` is unbounded | Fixed (`fe96a11`) |
+| S2 | Medium | `install_apk` accepts any path, including UNC/WebDAV (leaks the NTLM hash, probes for files) | Fixed (`fe96a11`) |
 | S3 | Medium | The fast-input forward and `monkey --port` are left running after MirrorPilot closes, open to anyone | Planned (batch C) |
 | S4 | Low | Predictable fast-input port, which a web page can reach; port picking can silently steal another phone's forward | Planned (batch C) |
-| S5 | Low | `run_automation` ignores the "Control phones" switch; an empty or partial name runs some automation | Planned (batch A) |
-| S6 | Low | The activity log can be hidden (test client name) or bloated (unbounded fields) | Planned (batch A) |
-| S7 | Low | Unticking the last allowed phone silently means "all phones" | Planned (batch A) |
+| S5 | Low | `run_automation` ignores the "Control phones" switch; an empty or partial name runs some automation | Fixed (`fe96a11`, `17a7433`) |
+| S6 | Low | The activity log can be hidden (test client name) or bloated (unbounded fields) | Fixed (`fe96a11`) |
+| S7 | Low | Unticking the last allowed phone silently means "all phones" | Fixed (`17a7433`) |
 | S8 | Low | `list_automations` shows serials of phones outside the allow-list and the text of TypeText steps; `doctor` counts all phones | Deferred |
-| S9 | Low | A PIN or note is saved in plain text when DPAPI fails, or when the typed text starts with `dpapi:` | Planned (batch B) |
+| S9 | Low | A PIN or note is saved in plain text when DPAPI fails, or when the typed text starts with `dpapi:` | Fixed (`977866f`) |
 | S10 | Low | "Copy PIN" puts the PIN on the clipboard, into clipboard history and the cloud clipboard | Planned (batch C) |
 | S11 | Low | The CLI takes PINs as arguments, so they end up in PowerShell history | Planned (batch C) |
-| S12 | Low | UI dumps (full screen text) are left on the phone at one fixed path, and concurrent callers race on it | Planned (batch B) |
-| S13 | Low | The PATH search accepts empty or relative entries, so scrcpy can run an `adb.exe` from the current folder | Planned (batch B) |
-| S14 | Low | The data folder falls back to a shared temp path, or a relative path | Planned (batch B) |
-| S15 | Low | A reused PID can get an unrelated process closed or killed | Planned (batch B) |
-| S16 | Low | A crafted saved picture causes a huge allocation or `u32` overflow in the matcher | Planned (batch B) |
-| S17 | Low | Wireless setup trusts the IP the phone reports and copies the saved PIN to it | Planned (batch B) |
-| S18 | Low | Hardening: package names can start with `-`; tabs and control characters in typed text; `u32` overflow in centre maths | Planned (batch B) |
+| S12 | Low | UI dumps (full screen text) are left on the phone at one fixed path, and concurrent callers race on it | Fixed (`977866f`) |
+| S13 | Low | The PATH search accepts empty or relative entries, so scrcpy can run an `adb.exe` from the current folder | Fixed (`977866f`) |
+| S14 | Low | The data folder falls back to a shared temp path, or a relative path | Fixed (`977866f`) |
+| S15 | Low | A reused PID can get an unrelated process closed or killed | Fixed (`977866f`) |
+| S16 | Low | A crafted saved picture causes a huge allocation or `u32` overflow in the matcher | Fixed (`bb2f0e8`) |
+| S17 | Low | Wireless setup trusts the IP the phone reports and copies the saved PIN to it | Partly fixed (`977866f`) |
+| S18 | Low | Hardening: package names can start with `-`; tabs and control characters in typed text; `u32` overflow in centre maths | Fixed (`977866f`) |
 | S19 | Info | `uninstall.ps1`'s recursive data delete has no guard rails | Planned (batch C) |
 | S20 | Info | `extra_args` from `config.json` reach scrcpy unchanged (`--record=<any file>`) | Accepted |
 | S21 | Info | A missing `agent_permissions.json` means everything is allowed | Accepted (documented) |
@@ -57,6 +57,8 @@ Line numbers refer to `b0272f5`.
   - Cap `repeat` for agents (1–100).
   - Return a clear `PAUSED_BY_HUMAN` result when a run is stopped this way.
 
+- **Status: fixed in `fe96a11`.** A watcher thread re-checks pause and permissions every 250 ms (`should_stop`, tested). `Wait` sleeps in 100 ms slices that check the cancel flag, and the agent's `repeat` is clamped to 1–100. A stopped run returns `PAUSED_BY_HUMAN`, `NOT_PERMITTED` or `PHONE_NOT_ALLOWED`. **Limit:** steps that wait on their own timeout (Wait for text, Tap picture) stop at the next step boundary, not mid-step. Those timeouts are set by the user, since agents can't edit automations.
+
 ### S2: `install_apk` accepts any path (Medium)
 
 - **Where:** `src/mcp.rs:590-598` hands the agent's `apk_path` straight to `broadcast_install_apk` (`src/lib.rs:2792`). That calls `is_file()` and then `adb install -r <path>`.
@@ -67,6 +69,8 @@ Line numbers refer to `b0272f5`.
 - **Fix:**
   - In `mcp.rs`, before touching the file system, accept only absolute paths on a local drive letter (`Prefix::Disk` or `Prefix::VerbatimDisk`) that end in `.apk` and contain no `..`.
   - Refuse UNC, device (`\\.\`) and relative paths with `APK_PATH_NOT_ALLOWED`.
+
+- **Status: fixed in `fe96a11`** (`check_apk_path`, tested against UNC, `\\?\UNC\`, `\\.\`, `\\?\GLOBALROOT`, relative paths and `..`). **Limit:** a mapped network drive letter (`Z:` pointing at a share) is still a drive-letter path and is accepted.
 
 ### S3: The fast-input channel outlives MirrorPilot (Medium)
 
@@ -138,6 +142,8 @@ Line numbers refer to `b0272f5`.
   - Notes that start with `dpapi:` are always encrypted.
   - The signatures of `encrypt_note_dpapi`/`decrypt_note_dpapi` stay unchanged, because the uncommitted PIN work calls them.
 
+- **Status: fixed in `977866f`.** A typed note that starts with `dpapi:` is escaped with a `\u{1}` marker before encryption, so the `dpapi:` prefix on disk always means real encryption. **Follow-up:** several GUI saves (settings in `persist_options`, remembered Wi-Fi hosts, the wireless alias copy) ignore `save_config` errors (`let _ = save_config(..)`). On a PC where DPAPI fails and a note exists, those settings now fail to save without a message. No PIN leaks, but the error should be shown. Separately, the uncommitted Unlock-step PIN work in the main checkout calls `encrypt_note_dpapi` directly and so still falls back to plain text. Apply the same check there once it's committed.
+
 ### S10: "Copy PIN" puts the PIN into clipboard history and the cloud (Low)
 
 - **Where:** `src/bin/mirrorpilot-gui/devices.rs:694`, `:801-803` (`ctx.copy_text`).
@@ -197,6 +203,8 @@ Line numbers refer to `b0272f5`.
 - **Where:** `src/lib.rs:1942-1954` takes whatever follows `src` in the phone's `ip route` output. `:1976-1984` copies the USB serial's alias and note (the saved PIN) to `<ip>:5555`.
 - **Exploit:** a tampered phone reports another host. MirrorPilot connects to it, and a later Unlock types the saved PIN into whatever device answers there.
 - **Fix:** require a valid IPv4 address, and copy only the alias, not the PIN note. The user can re-enter the PIN for the Wi-Fi entry, or it stays reachable through the USB entry.
+
+- **Status: partly fixed in `977866f`.** The phone's address must be a real, usable IPv4 address (`wifi_ip_from_route`, tested). **Not changed:** the note/PIN is still copied to the Wi-Fi entry. Unlock looks PINs up by serial, and the README tells users to save the PIN over USB and then switch to Wi-Fi, so removing the copy would break that. **Follow-up:** copy the note only after `getprop ro.serialno` on `<ip>:5555` matches the USB phone's serial.
 
 ### S18: Input hardening (Low)
 
