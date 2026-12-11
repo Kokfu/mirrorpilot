@@ -29,9 +29,9 @@ Grouped into four builds that touch different code.
 
 | # | Item | Value | Size | Files | Status |
 |---|---|---|---|---|---|
-| B1 | `mirrorpilot start` gets `--show screen\|second-screen\|camera`, `--h265`/`--no-h265`, `--lock-on-close`. Today only the GUI sets them, and CLI starts silently use whatever the GUI saved. | H | S | `src/bin/mirrorpilot.rs` (Start args/arm) | todo |
-| B2 | MCP `start_mirror` gets optional `show` (`screen`, `second_screen`, `camera`) and `h265`. **`show` defaults to the phone screen**, so an agent never gets a camera or second-screen window it didn't ask for (today it inherits the GUI's choice); H.265 and lock-on-close still follow Settings unless given. | H | S | `src/mcp.rs` (start_mirror schema + arm) | todo |
-| B3 | Camera facing (`--camera-facing=front\|back`) and second-screen size (`--new-display=WxH`) as options on the CLI and MCP and in Settings. | M | S–M | `src/lib.rs` (`MirrorOptions`, `optional_feature_args`), CLI, MCP, `pages.rs` | todo |
+| B1 | `mirrorpilot start` gets `--show screen\|second-screen\|camera`, `--h265`/`--no-h265`, `--lock-on-close`. Today only the GUI sets them, and CLI starts silently use whatever the GUI saved. | H | S | `src/bin/mirrorpilot.rs` (Start args/arm) | done |
+| B2 | MCP `start_mirror` gets optional `show` (`screen`, `second_screen`, `camera`) and `h265`. **`show` defaults to the phone screen**, so an agent never gets a camera or second-screen window it didn't ask for (today it inherits the GUI's choice); H.265 and lock-on-close still follow Settings unless given. | H | S | `src/mcp.rs` (start_mirror schema + arm) | done |
+| B3 | Camera facing (`--camera-facing=front\|back`) and second-screen size (`--new-display=WxH`) as options on the CLI and MCP and in Settings. | M | S–M | `src/lib.rs` (`MirrorOptions`, `optional_feature_args`), CLI, MCP, `pages.rs` | done |
 
 ### Build C: automations polish
 

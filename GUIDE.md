@@ -82,12 +82,14 @@ Open **Automations** to build routines that run on several phones at once:
 | Setting | What it does | Needs |
 | :--- | :--- | :--- |
 | **Show: Phone screen** | The normal mirror (default). | |
-| **Show: Second screen** | Opens a new, empty virtual display on the phone. Launch apps on it without disturbing the phone's own screen. | scrcpy 3.0+ |
+| **Show: Second screen** | Opens a new, empty virtual display on the phone. Open apps on it from the phone's own launcher shown in that window, without disturbing the phone's own screen. (MirrorPilot's **Launch app**, screenshots and automations still act on the phone's main screen.) | scrcpy 3.0+ |
+| **Second screen size** *(with Second screen)* | **Same as the phone** (default), or 1280 x 720, 1920 x 1080 or 2560 x 1440. Bigger sizes give apps more room, like a tablet. | scrcpy 3.0+ |
 | **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.2+, Android 12+ |
+| **Camera** *(with Camera)* | **Phone's pick** (the first camera the phone lists, default), **Front** or **Back**. | scrcpy 2.2+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate. Not every phone can encode it; turn it off if the window stays black. | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 
-If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open).
+If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open).
 
 ---
 
@@ -141,6 +143,7 @@ If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the 
 - **Paused by default** on a new install: agents can look (list phones, screenshots, screen contents, logs) but every other tool returns `PAUSED_BY_HUMAN` until you click **`Let agents continue`**. **`Take over`** pauses them again at any time. If the pause setting can't be read, agents are treated as paused.
 - **What agents may do**: switches for **Control phones** and **Install apps & run automations**, and **Which phones** to limit them to specific devices. Blocked calls return `NOT_PERMITTED` or `PHONE_NOT_ALLOWED`.
 - **Recent activity** lists each call with its phone and result; typed text is recorded only as a length.
+- **Mirrors an agent opens** show the phone screen, whatever **Show** says in Settings, unless the agent asks for `show: "second_screen"` (optionally with `display_size: "1920x1080"`) or `show: "camera"` (optionally with `camera_facing: "front"` or `"back"`). H.265 and lock-on-close follow Settings unless the agent passes `h265` or `lock_on_close`. Nothing an agent picks is saved.
 - **Connect an AI app** shows a ready config for Claude Desktop, Claude Code, Cursor, Codex and Antigravity with the full program path, and **`Test connection`** runs a real handshake.
 
 ### CLI Command Reference
@@ -157,6 +160,10 @@ mirrorpilot start --all --json
 # Mirror with options or hardware-encoded MP4 screen recording
 mirrorpilot start K7ENW19708002130 --always-on-top --keyboard-uhid --max-size 1280 --max-fps 60 --json
 mirrorpilot start --all --record demo.mp4 --json
+
+# This start only (Settings stay as they are): back camera, or a 1920x1080 second screen in H.265
+mirrorpilot start K7ENW19708002130 --show camera --camera-facing back --json
+mirrorpilot start K7ENW19708002130 --show second-screen --display-size 1920x1080 --h265 --json
 
 # Gracefully stop one device or all active mirrors (finalizes recordings cleanly)
 mirrorpilot stop K7ENW19708002130 --json

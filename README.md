@@ -192,7 +192,8 @@ In **Settings › Mirroring**:
 
 | Setting | Effect | Needs |
 | :-- | :-- | :-- |
-| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on without touching the phone's own screen, or show a phone camera. | scrcpy 3.0+ (second screen), 2.2+ and Android 12+ (camera) |
+| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on (from the phone's launcher in that window) without touching the phone's own screen, or show a phone camera. | scrcpy 3.0+ (second screen), 2.2+ and Android 12+ (camera) |
+| **Second screen size** / **Camera** | Shown under the matching **Show** choice: the second screen's size (same as the phone, 720p, 1080p, 1440p), or the front or back camera. | scrcpy 3.0+ / 2.2+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate (not every phone can encode it). | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone screen off when you close its mirror. | scrcpy 1.21+ |
 | **Type with your PC keyboard** | Real keyboard mode (`--keyboard=uhid`), also for PIN screens. | |
@@ -200,7 +201,7 @@ In **Settings › Mirroring**:
 | **Reconnect automatically** *(on)* | Reopens a mirror that dropped (for example HyperOS after unlocking). | |
 | **Live previews on phone cards** *(Appearance)* | Small, slowly refreshed screen pictures on Devices. Off by default. | |
 
-A switch your scrcpy is too old for is left out (the mirror still opens), and Settings tells you which version you need.
+A switch your scrcpy is too old for is left out (the mirror still opens), and Settings tells you which version you need. The CLI and MCP can pick these for one start without changing Settings (see below).
 
 <table>
 <tr>
@@ -220,6 +221,7 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 | Check the setup (exits 1 if adb or scrcpy is missing) | `mirrorpilot doctor --json` |
 | List phones / full status | `mirrorpilot list --json`, `mirrorpilot status --json` |
 | Mirror all phones, record each to MP4 | `mirrorpilot start --all --record session.mp4 --json` |
+| Camera, second screen, H.265 for this start only | `mirrorpilot start <serial> --show screen\|second-screen\|camera`, `--camera-facing front\|back`, `--display-size 1920x1080`, `--h265`/`--no-h265`, `--lock-on-close`/`--no-lock-on-close` |
 | Arrange and close windows | `mirrorpilot tile --json`, `mirrorpilot stop --all --json` |
 | Nickname and encrypted PIN | `mirrorpilot rename <serial> "Desk phone" --json`, `mirrorpilot note <serial> "1234" --json` |
 | Wi-Fi | `mirrorpilot wireless <serial> --json`, `mirrorpilot pair 192.168.1.50:37123 123456`, `mirrorpilot connect 192.168.1.50:5555` |
@@ -360,6 +362,8 @@ if (-not $r.ok) { $r.report.logs | Where-Object { -not $_.ok } | Format-List; ex
 - **See:** `list_devices`, `get_status`, `doctor`, `get_ui_tree`, `capture_screenshot` (`inline_image: true` returns the PNG to vision models), `current_app`, `read_logcat`, `list_automations`
 - **Control:** `start_mirror`, `stop_mirror`, `unlock_devices`, `tap_text`, `tap_position`, `scroll`, `type_text`, `press_key`, `open_url`, `launch_app`
 - **Install and run:** `install_apk`, `run_automation`
+
+`start_mirror` shows the phone screen unless the agent passes `show: "second_screen"` (with optional `display_size: "1920x1080"`) or `show: "camera"` (with optional `camera_facing: "front"`/`"back"`); `h265` and `lock_on_close` follow Settings unless given. Nothing it picks is saved.
 
 ### Connect your AI app
 
