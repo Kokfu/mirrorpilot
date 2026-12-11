@@ -743,8 +743,10 @@ impl MirrorApp {
         let _ = self.cmd_tx.send(cmd);
     }
 
-    fn persist_options(&self) {
-        let _ = save_config(&self.options);
+    fn persist_options(&mut self) {
+        if let Err(e) = save_config(&self.options) {
+            self.set_toast(false, format!("Couldn't save settings: {e}"));
+        }
     }
 
     fn set_toast(&mut self, ok: bool, message: impl Into<String>) {
@@ -988,8 +990,10 @@ impl MirrorApp {
         }
     }
 
-    fn persist_automations(&self) {
-        let _ = save_automations(&self.automations);
+    fn persist_automations(&mut self) {
+        if let Err(e) = save_automations(&self.automations) {
+            self.set_toast(false, format!("Couldn't save automations: {e}"));
+        }
     }
 
     fn selected_automation_targets(&self) -> Vec<String> {
