@@ -154,7 +154,16 @@ enum Commands {
     Mcp,
 
     /// Run environment and device diagnostics (adb, scrcpy, unauthorized devices, agent lock)
-    Doctor,
+    Doctor {
+        /// Print the shareable diagnostics report instead (versions, Windows, phone counts,
+        /// recent app-log lines; serials, names and user folders replaced)
+        #[arg(long)]
+        report: bool,
+    },
+
+    /// Ask GitHub whether a newer MirrorPilot or scrcpy is out (sends only a version request;
+    /// never downloads anything)
+    UpdateCheck,
 
     /// Dump clickable/labeled Android UI elements with bounds & center coordinates
     UiTree {
@@ -563,6 +572,7 @@ fn parse_cli() -> Cli {
 }
 
 fn main() -> ExitCode {
+    adb_mirror::applog::install_panic_hook(brand::CLI_NAME);
     let code = run();
     // Warnings not already put in a --json reply go to stderr, so stdout stays parseable.
     for w in adb_mirror::take_data_warnings() {
@@ -737,6 +747,12 @@ fn run() -> ExitCode {
             };
 
             let any_failed = results.iter().any(|r| !r.started && !r.already_running);
+            for r in results.iter().filter(|r| !r.started && !r.already_running) {
+                adb_mirror::applog::error(&format!(
+                    "Mirror start failed (command line) for {}: {}",
+                    r.serial, r.message
+                ));
+            }
             if cli.json {
                 println!(
                     "{}",
@@ -1195,7 +1211,43 @@ fn run() -> ExitCode {
             Err(e) => print_err(cli.json, &e),
         },
 
-        Commands::Doctor => {
+        Commands::Doctor { report: true } => {
+            let text = adb_mirror::diagnostics::build_report();
+            if cli.json {
+                println!("{}", reply(json!({ "ok": true, "report": text })));
+            } else {
+                print!("{text}");
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::UpdateCheck => {
+            let r = adb_mirror::updates::check_for_updates();
+            if cli.json {
+                println!(
+                    "{}",
+                    pretty(json!({
+                        "ok": !matches!(r.mirrorpilot, adb_mirror::updates::UpdateStatus::Failed { .. }),
+                        "update_check": r
+                    }))
+                    .unwrap()
+                );
+            } else {
+                for (name, status) in [(brand::PRODUCT_NAME, &r.mirrorpilot), ("scrcpy", &r.scrcpy)] {
+                    println!("{}", status.describe(name));
+                    if let Some(url) = status.download_url() {
+                        println!("  Download page: {url}");
+                    }
+                }
+            }
+            if matches!(r.mirrorpilot, adb_mirror::updates::UpdateStatus::Failed { .. }) {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+
+        Commands::Doctor { report: false } => {
             let report = run_doctor();
             if cli.json {
                 println!(
@@ -1475,6 +1527,23 @@ mod tests {
         assert_eq!(o.video_source, Some(VideoSource::NewDisplay));
         assert_eq!(o.display_size, Some(DisplaySize { width: 1280, height: 720 }));
         assert_eq!((o.h265, o.lock_on_close), (Some(true), None));
+    }
+
+    #[test]
+    fn doctor_report_and_update_check_parse() {
+        let parse = |argv: &[&str]| Cli::try_parse_from(argv).unwrap().command;
+        assert!(matches!(
+            parse(&["mirrorpilot", "doctor"]),
+            Some(Commands::Doctor { report: false })
+        ));
+        assert!(matches!(
+            parse(&["mirrorpilot", "doctor", "--report"]),
+            Some(Commands::Doctor { report: true })
+        ));
+        assert!(matches!(
+            parse(&["mirrorpilot", "update-check", "--json"]),
+            Some(Commands::UpdateCheck)
+        ));
     }
 
     #[test]

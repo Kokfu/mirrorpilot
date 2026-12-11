@@ -90,7 +90,7 @@ pub fn build_report() -> String {
     line(format!(
         "adb: {}",
         match (&doctor.adb_found, &doctor.adb_version) {
-            (true, Some(v)) => v.clone(),
+            (true, Some(v)) => crate::adb_version().unwrap_or_else(|| v.clone()),
             (true, None) => "found, version unknown".to_string(),
             (false, _) => "missing".to_string(),
         }
@@ -98,7 +98,7 @@ pub fn build_report() -> String {
     line(format!(
         "scrcpy: {}{}",
         match (&doctor.scrcpy_found, &doctor.scrcpy_version) {
-            (true, Some(v)) => v.clone(),
+            (true, Some(v)) => crate::updates::parse_scrcpy_full_version(v).unwrap_or_else(|| v.clone()),
             (true, None) => "found, version unknown".to_string(),
             (false, _) => "missing".to_string(),
         },
