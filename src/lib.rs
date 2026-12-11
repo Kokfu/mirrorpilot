@@ -1015,6 +1015,25 @@ fn search_winget_packages(prefix: &str, exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Returns the path `search` found earlier if it is still a file; otherwise searches again
+/// and remembers the result (also when nothing was found, so the next call searches again).
+fn cached_tool_path(
+    cache: &'static OnceLock<Mutex<Option<PathBuf>>>,
+    search: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let slot = cache.get_or_init(|| Mutex::new(None));
+    if let Some(p) = slot.lock().ok().and_then(|g| g.clone()) {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let found = search();
+    if let Ok(mut g) = slot.lock() {
+        *g = found.clone();
+    }
+    found
+}
+
 pub fn find_scrcpy() -> Option<PathBuf> {
     if let Ok(custom) = env::var("SCRCPY_PATH") {
         let p = PathBuf::from(custom);
@@ -1022,6 +1041,11 @@ pub fn find_scrcpy() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    static FOUND: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    cached_tool_path(&FOUND, search_scrcpy)
+}
+
+fn search_scrcpy() -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         "scrcpy.exe"
     } else {
@@ -1045,6 +1069,11 @@ pub fn find_adb() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    static FOUND: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    cached_tool_path(&FOUND, search_adb)
+}
+
+fn search_adb() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
     if let Some(p) = search_in_path(exe) {
         return Some(p);
@@ -3454,6 +3483,23 @@ mod tests {
             Some((720, 1600))
         );
         assert_eq!(parse_wm_size("invalid output"), None);
+    }
+
+    #[test]
+    fn tool_path_is_remembered_while_the_file_exists() {
+        static CACHE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+        let dir = data_test_dir("tool-cache");
+        let exe = dir.join("tool.exe");
+        fs::write(&exe, b"x").unwrap();
+        // Never found: searched again on the next call.
+        assert_eq!(cached_tool_path(&CACHE, || None), None);
+        assert_eq!(cached_tool_path(&CACHE, || Some(exe.clone())), Some(exe.clone()));
+        // Still a file: no new search.
+        assert_eq!(cached_tool_path(&CACHE, || panic!("searched again")), Some(exe.clone()));
+        // Gone: searched again.
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(cached_tool_path(&CACHE, || None), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
