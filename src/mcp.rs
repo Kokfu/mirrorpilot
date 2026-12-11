@@ -62,7 +62,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_status",
-            "description": "Get full MirrorPilot status:adb/scrcpy paths, screenshots folder, connected devices, active mirror sessions, and whether agent control is paused by human.",
+            "description": "Get full MirrorPilot status: adb/scrcpy paths, screenshots folder, connected devices, active mirror sessions, and whether agent control is paused by human.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
