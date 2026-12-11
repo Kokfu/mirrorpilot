@@ -53,7 +53,7 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 | AI agents can use the phones | Yes: built-in MCP server, 20 tools, for Claude, Cursor, Codex, … | No | No | Yes: in-app "Copilot" built on MCP |
 | Human take-over / agent permissions | Yes (pause button, per-action switches, phone limit, activity log) | — | — | Not listed |
 | Command line with JSON output | Yes (`--json` on every command) | Command-line flags, no JSON | No | No |
-| Camera / virtual display | Yes (Settings › Show; needs scrcpy 2.0+ / 3.0+) | Yes | Not listed | Not listed |
+| Camera / virtual display | Yes (Settings › Show; needs scrcpy 2.2+ / 3.0+) | Yes | Not listed | Not listed |
 | Project age / popularity (GitHub stars) | New (0) | 157k | 33.2k | 12.6k |
 
 ¹ Escrcpy's README: "some advanced features come from the private extension repository EscrcpyX and are offered on a paid basis."

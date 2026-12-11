@@ -83,7 +83,7 @@ Open **Automations** to build routines that run on several phones at once:
 | :--- | :--- | :--- |
 | **Show: Phone screen** | The normal mirror (default). | |
 | **Show: Second screen** | Opens a new, empty virtual display on the phone. Launch apps on it without disturbing the phone's own screen. | scrcpy 3.0+ |
-| **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.0+, Android 12+ |
+| **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.2+, Android 12+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate. Not every phone can encode it; turn it off if the window stays black. | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 

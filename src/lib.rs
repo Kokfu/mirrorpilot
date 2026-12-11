@@ -144,12 +144,12 @@ pub enum VideoSource {
     Screen,
     /// A new virtual display (scrcpy 3.0+): a second screen you can open apps on.
     NewDisplay,
-    /// A phone camera (scrcpy 2.0+, Android 12+). Control and screen options don't apply.
+    /// A phone camera (scrcpy 2.2+, Android 12+). Control and screen options don't apply.
     Camera,
 }
 
 /// Oldest scrcpy (major, minor) that understands each optional flag.
-pub const SCRCPY_FOR_CAMERA: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_CAMERA: (u32, u32) = (2, 2);
 pub const SCRCPY_FOR_NEW_DISPLAY: (u32, u32) = (3, 0);
 pub const SCRCPY_FOR_H265: (u32, u32) = (2, 0);
 pub const SCRCPY_FOR_LOCK_ON_CLOSE: (u32, u32) = (1, 21);

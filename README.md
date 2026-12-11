@@ -59,7 +59,7 @@ MirrorPilot drives the free `scrcpy` and `adb` tools. The app's setup guide inst
 winget install Genymobile.scrcpy Google.PlatformTools
 ```
 
-scrcpy 2.0 or newer is recommended; camera needs 2.0+, the second screen 3.0+. Already have them elsewhere? Set `SCRCPY_PATH` and `ADB_PATH` to the `.exe` files.
+scrcpy 2.0 or newer is recommended; camera needs 2.2+, the second screen 3.0+. Already have them elsewhere? Set `SCRCPY_PATH` and `ADB_PATH` to the `.exe` files.
 
 ### 2. MirrorPilot
 
@@ -192,7 +192,7 @@ In **Settings › Mirroring**:
 
 | Setting | Effect | Needs |
 | :-- | :-- | :-- |
-| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on without touching the phone's own screen, or show a phone camera. | scrcpy 3.0+ (second screen), 2.0+ and Android 12+ (camera) |
+| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on without touching the phone's own screen, or show a phone camera. | scrcpy 3.0+ (second screen), 2.2+ and Android 12+ (camera) |
 | **Sharper video (H.265)** | Better picture at the same bit rate (not every phone can encode it). | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone screen off when you close its mirror. | scrcpy 1.21+ |
 | **Type with your PC keyboard** | Real keyboard mode (`--keyboard=uhid`), also for PIN screens. | |
