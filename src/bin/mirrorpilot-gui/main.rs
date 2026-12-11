@@ -17,7 +17,7 @@ use adb_mirror::{
     AgentPause, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -155,6 +155,8 @@ struct Toast {
 
 struct MirrorApp {
     cmd_tx: Sender<WorkerCmd>,
+    /// A Refresh is queued and not yet started; at most one waits at a time.
+    refresh_pending: Arc<AtomicBool>,
     evt_tx: Sender<WorkerEvent>,
     evt_rx: Receiver<WorkerEvent>,
     page: Page,
@@ -243,26 +245,58 @@ impl MirrorApp {
         let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
         let evt_tx_worker = evt_tx.clone();
         let ctx = cc.egui_ctx.clone();
+        // The Refresh sent at the end of `new` is pending from the start.
+        let refresh_pending = Arc::new(AtomicBool::new(true));
+        let refresh_pending_worker = refresh_pending.clone();
 
         thread::spawn(move || {
             let evt_tx = evt_tx_worker;
-            let emit_refresh = |tx: &Sender<WorkerEvent>| {
+            // What the last refresh reported, to repaint only when that changes.
+            let mut last_shown: Option<String> = None;
+            // Sends the refresh; true when it differs from the last one.
+            let mut emit_refresh = |tx: &Sender<WorkerEvent>| {
                 let devices = list_devices();
                 let cfg = load_config();
+                let adb_ready = find_adb().is_some();
+                let scrcpy_ready = find_scrcpy().is_some();
+                let scrcpy_version = adb_mirror::scrcpy_version();
+                // DeviceInfo has no PartialEq, so compare the Debug text (maps sorted).
+                let shown = format!(
+                    "{:?}",
+                    (
+                        &devices,
+                        &cfg.saved_wifi_hosts,
+                        cfg.device_aliases.iter().collect::<BTreeMap<_, _>>(),
+                        cfg.device_notes.iter().collect::<BTreeMap<_, _>>(),
+                        adb_ready,
+                        scrcpy_ready,
+                        scrcpy_version,
+                    )
+                );
+                let changed = last_shown.as_ref() != Some(&shown);
+                last_shown = Some(shown);
                 let _ = tx.send(WorkerEvent::Devices {
                     devices,
                     saved_wifi_hosts: cfg.saved_wifi_hosts,
                     device_aliases: cfg.device_aliases,
                     device_notes: cfg.device_notes,
-                    adb_ready: find_adb().is_some(),
-                    scrcpy_ready: find_scrcpy().is_some(),
-                    scrcpy_version: adb_mirror::scrcpy_version(),
+                    adb_ready,
+                    scrcpy_ready,
+                    scrcpy_version,
                 });
+                changed
             };
 
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
-                    WorkerCmd::Refresh => emit_refresh(&evt_tx),
+                    WorkerCmd::Refresh => {
+                        // From here on a new Refresh may be queued again.
+                        refresh_pending_worker.store(false, Ordering::Relaxed);
+                        if !emit_refresh(&evt_tx) {
+                            // Nothing shown changed: the event waits for the next frame.
+                            continue;
+                        }
+                    }
                     WorkerCmd::Start {
                         serial,
                         label,
@@ -647,6 +681,7 @@ impl MirrorApp {
 
         Self {
             cmd_tx,
+            refresh_pending,
             evt_tx,
             evt_rx,
             page: Page::Devices,
@@ -730,6 +765,8 @@ impl MirrorApp {
                 self.wanted_mirrors.clear();
                 self.reconnect_state.clear();
             }
+            // One is already waiting and will run after this point anyway.
+            WorkerCmd::Refresh if self.refresh_pending.swap(true, Ordering::Relaxed) => return,
             _ => {}
         }
         let _ = self.cmd_tx.send(cmd);
@@ -1099,7 +1136,7 @@ impl eframe::App for MirrorApp {
             self.last_poll = Instant::now();
             self.refresh_agent_pause();
             self.agents_ui.refresh();
-            let _ = self.cmd_tx.send(WorkerCmd::Refresh);
+            self.send(WorkerCmd::Refresh);
         }
 
         // Drag-and-drop: .apk installs, any other file goes to the phone's Downloads.
