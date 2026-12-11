@@ -1228,6 +1228,12 @@ impl eframe::App for MirrorApp {
     }
 }
 
+/// True while the window is in front and not minimized. Only then do the "waiting for a
+/// phone" rings redraw 20 times a second; otherwise the 600 ms heartbeat redraws them.
+fn animating(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+}
+
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     let bg = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
     egui::Frame::NONE
