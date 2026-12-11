@@ -620,7 +620,16 @@ fn call_tool_scoped(
             }
             let cancel = Arc::new(AtomicBool::new(false));
             let report = run_automation(auto, &serials, repeat, &cancel, |_, _, _, _| {});
-            Ok(ToolOutcome::json(json!(report)))
+            // `completed` only means "not cancelled"; failed steps make this an error result,
+            // with the whole report still in the body.
+            let failed_steps = report.logs.iter().filter(|l| !l.ok).count();
+            let failed = failed_steps > 0 || !report.completed;
+            let mut body = json!(report);
+            body["failed_steps"] = json!(failed_steps);
+            if failed {
+                return Err(serde_json::to_string_pretty(&body).unwrap_or_default());
+            }
+            Ok(ToolOutcome::json(body))
         }
         other => Err(format!("Unknown MCP tool '{other}'")),
     }
