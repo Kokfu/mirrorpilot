@@ -31,6 +31,7 @@ mod backup_ui;
 mod devices;
 mod diagnostics;
 mod icons;
+mod keys_editor;
 mod mark_raster;
 mod onboarding;
 mod pages;
@@ -819,7 +820,7 @@ impl MirrorApp {
         }
         self.sync_ctrl.set_game_keys(
             self.sync_ctrl.game_keys_on(),
-            self.keymaps.active_binds().to_vec(),
+            &self.keymaps.active_profile(),
         );
     }
 

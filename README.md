@@ -33,7 +33,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | 📱 **Many phones, one window** | USB and Wi-Fi, mixed brands and screen sizes. Battery, nickname, encrypted PIN and one-click mirror for each. |
 | 👆 **Group Control** | Tap, swipe, scroll and type in one mirror window; every selected phone does the same, scaled to its screen. |
 | 🧩 **No-code automations** | Steps like *Unlock*, *Open app*, *Tap text*, *Tap picture*, *Watch picture*, *If picture shown … Else … End if*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
-| 🎮 **Game keys** | A PC key taps or holds a spot on the phone. Named key sets; the whole group follows. |
+| 🎮 **Game keys** | A PC key taps, holds, swipes or turbo-taps a spot on the phone; WASD or the arrow keys steer a direction pad. Place keys on a phone screenshot. Named key sets; the whole group follows. |
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
 | 🤖 **AI agents, supervised** | 20 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
 | ⌨️ **Scriptable** | Every CLI command answers in JSON (`--json`) and returns cleanly when piped. |
@@ -131,11 +131,10 @@ The input goes through a fast `monkey --port` path (26–39 ms per tap over Wi-F
 
 ### Game keys
 
-1. On **Group Control › Game keys**, click **Add key**, click a spot in a phone's mirror window, then press the key (`Esc` cancels).
-2. Tick **Hold** for keys that should keep the finger down while held (moving, charging).
-3. Turn on **Use game keys**. The switch starts off every time the app opens, so typing is never taken over by surprise.
+1. On **Group Control › Game keys**, click **Take screenshot**, pick a kind (**Tap**, **Hold**, **Swipe**, **Direction pad**, **Turbo**), click on the screenshot where it should touch (a swipe: start, then end), then press the key (`Esc` cancels). Drag keys to move them; click one to change it. Or click **Add key**, click a spot in a phone's mirror window and press the key.
+2. Turn on **Use game keys**. The switch starts off every time the app opens, so typing is never taken over by surprise.
 
-Keys you haven't set, and `Ctrl`/`Alt` shortcuts, work as usual. Keep several layouts as **Key sets**. With **controlling together** on, the whole group follows.
+A direction pad works like a joystick: WASD (or the arrow keys) push a finger from its centre, diagonals too. Game keys use one finger: pressing another game key while a hold key or the pad is down lifts that finger first. Keys you haven't set, and `Ctrl`/`Alt` shortcuts, work as usual. Keep several layouts as **Key sets**. With **controlling together** on, the whole group follows. See the [guide](GUIDE.md#game-keys-keyboard--touch) for details.
 
 <table>
 <tr>
@@ -593,7 +592,7 @@ All four tools below use scrcpy to show and control the phone; MirrorPilot adds 
 | Built with | Rust (native) | C / SDL | C++ / Qt | Electron |
 | Windows download (per GitHub Releases API) | 2.8 MiB + scrcpy | 10.7 MiB (v5.0.1) | 30.9 MiB (v4.2.1) | 116–162 MiB (v3.3.1) |
 | Group control | Yes | No | Yes | Yes |
-| Game key mapping | Yes (tap / hold) | No | Yes | Yes |
+| Game key mapping | Yes (tap, hold, swipe, direction pad, turbo) | No | Yes | Yes |
 | No-code automations | Yes (steps, recorder, schedule) | No | No | Yes (visual workflows) |
 | Find and tap by image | Yes | No | No | Yes |
 | Camera / virtual display | Yes | Yes | Not listed | Not listed |
@@ -605,7 +604,7 @@ All four tools below use scrcpy to show and control the phone; MirrorPilot adds 
 
 - **Mac and Linux.** MirrorPilot is Windows-only.
 - **One window.** Escrcpy shows phones inside its own window; MirrorPilot opens one scrcpy window per phone (and tiles them).
-- **Richer game mapping.** MirrorPilot's game keys tap or hold one spot per key; QtScrcpy's and Escrcpy's key mapping offer more kinds of mapping.
+- **Game mapping with several fingers.** MirrorPilot's game keys use one finger at a time (tap, hold, swipe, direction pad, turbo), so you can't move and shoot at the very same moment; QtScrcpy's and Escrcpy's key mapping offer more kinds of mapping.
 - **Visual workflow editor and in-app AI.** Escrcpy has both; MirrorPilot uses a step list and outside AI apps over MCP.
 - **Maturity.** scrcpy, QtScrcpy and Escrcpy have years of releases and large communities. MirrorPilot is new.
 

@@ -46,7 +46,7 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 | Wi-Fi connection | Yes (connect + pairing code) | Yes | Yes | Yes, plus LAN auto-discovery |
 | Sound from the phone | Yes (via scrcpy, Android 11+) | Yes (Android 11+) | Yes (Android 10+, via sndcpy) | Not listed |
 | Screen recording | Yes (CLI `--record`) | Yes | Yes | Not listed |
-| Game key mapping (keyboard → touch) | Yes: tap or hold a spot per key, named key sets | No (HID keyboard/mouse/gamepad) | Yes (key-map scripts) | Yes |
+| Game key mapping (keyboard → touch) | Yes: tap, hold, swipe, WASD/arrow direction pad and turbo keys, placed on a phone screenshot; named key sets; one finger at a time | No (HID keyboard/mouse/gamepad) | Yes (key-map scripts) | Yes |
 | No-code automations | Yes (step builder + recorder) | No | No | Yes (visual workflow) |
 | Find-and-tap by **image** | Yes ("Tap picture" step; by text too) | No | No | Yes |
 | Run automations on a schedule | Yes | No | No | Not listed |
@@ -63,7 +63,7 @@ Sources: [scrcpy README](https://github.com/Genymobile/scrcpy/blob/master/README
 ## Where the others are better
 
 - **Mac and Linux.** MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy run on all three.
-- **Games.** MirrorPilot's game keys tap or hold one spot per key. QtScrcpy's key-map scripts and Escrcpy's key mapping offer more kinds of mapping (see their READMEs), and QtScrcpy has years of game use behind it.
+- **Games.** MirrorPilot's game keys tap, hold, swipe, steer a direction pad or turbo-tap, but with one finger at a time: moving and shooting at the very same moment needs several fingers. QtScrcpy's key-map scripts and Escrcpy's key mapping offer that and more (see their READMEs), and QtScrcpy has years of game use behind it.
 - **Automation editors.** Escrcpy has a visual workflow editor and an in-app AI copilot. MirrorPilot's automations are a step list (with a recorder, text and picture steps, If / Else conditions per phone, and a scheduler) plus outside AI apps over MCP.
 - **Everything in one window.** Escrcpy shows phones inside its window. MirrorPilot opens one scrcpy window per phone (it can tile them).
 - **Maturity.** scrcpy has years of releases and a very large community. MirrorPilot is new.

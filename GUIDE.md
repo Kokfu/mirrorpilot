@@ -47,14 +47,29 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 
 ### Game keys (keyboard → touch)
 
-Also on the **Group Control** page. A game key taps, or holds, one spot on the phone when you press a PC key while that phone's mirror window is in front.
+Also on the **Group Control** page. A game key touches the phone when you press a PC key while that phone's mirror window is in front. There are five kinds:
+
+| Kind | What the key does |
+|---|---|
+| **Tap** | Taps one spot. |
+| **Hold** | Keeps a finger on the spot while the key is held (moving, charging a shot). |
+| **Swipe** | Swipes from one spot to another (200 ms unless you change it). |
+| **Direction pad** | `W` `A` `S` `D` (or the arrow keys) work like a joystick: holding one puts a finger down at the pad's centre and pushes it up, left, down or right, two keys together go diagonally, changing keys moves the finger without lifting it, and letting go of all of them lifts it. **Reach** sets how far the finger moves (a share of the screen's width). |
+| **Turbo** | Taps one spot again and again while the key is held (every 100 ms unless you change it; 50 ms at the fastest). |
 
 1. Mirror the phone and open **Group Control › Game keys**.
-2. Click **`Add key`**, click the spot in the phone's mirror window, then press the key to use (`Esc` cancels). The list shows where it taps, as a percentage of the screen, so it works at any window size. Black bars around the picture (when the window's shape differs from the phone's) don't count: clicks there are ignored.
-3. Tick **Hold** for keys that should keep the finger down while the key is held (moving, charging a shot).
-4. Turn on **Use game keys**. It starts **off** each time MirrorPilot opens, so your typing is never taken over by surprise.
+2. Click **`Take screenshot`** (beside the key list) to see the phone's screen. Pick the phone first if several are connected. The screenshot stays until MirrorPilot closes; it isn't saved.
+3. Click **Tap**, **Hold**, **Swipe**, **Direction pad** or **Turbo**, then click on the screenshot where it should touch (a swipe takes two clicks: where it starts, then where it ends). Then press the key to use (`Esc` leaves it without a key for now). A pad uses WASD, or the arrow keys when another pad already has WASD.
+4. **Drag** a key on the screenshot to move it (a swipe's small dot is where it ends). **Click** a key to change its kind, its key, its timing or the pad's reach, or to remove it.
+5. Turn on **Use game keys**. It starts **off** each time MirrorPilot opens, so your typing is never taken over by surprise.
 
-Keys you haven't set keep working as usual, and `Ctrl`/`Alt` shortcuts are left alone. Keep several layouts as **Key sets** (**`New set`**, **`Rename`**, **`Delete set`**). With **controlling together** on, every phone in the group follows. Key sets are saved in `keymaps.json` in the data folder.
+Without a screenshot the keys are drawn on a phone outline. You can still add a tap key the first way: **`Add key`**, click the spot in the phone's mirror window, then press the key. Spots are a share of the phone's picture, so they work at any window size. Black bars around the picture (when the window's shape differs from the phone's) don't count: clicks there are ignored.
+
+**One finger at a time.** MirrorPilot touches the phone with a single finger, so pressing another game key while a hold key or the direction pad is down lifts that finger first (a tap, swipe or turbo tap happens instead). The pad puts its finger back the next time you change direction; a hold key needs pressing again. Moving and shooting at the very same moment isn't possible yet.
+
+If two entries use the same key, the editor marks them in red and only one works: tap and hold keys first, then swipe and turbo keys, then pads.
+
+Keys you haven't set keep working as usual, and `Ctrl`/`Alt` shortcuts are left alone. Keep several layouts as **Key sets** (**`New set`**, **`Rename`**, **`Delete set`**). With **controlling together** on, every phone in the group follows. Key sets are saved in `keymaps.json` in the data folder; if that file can't be read, MirrorPilot keeps it as `keymaps.json.unreadable-<time>` and starts with an empty set instead of overwriting it. MirrorPilot 0.8 reads the file but leaves out swipe, pad and turbo keys, and drops them if you change game keys there.
 
 ---
 
