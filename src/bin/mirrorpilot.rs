@@ -212,6 +212,25 @@ enum Commands {
         /// Pass 'on' to pause agents, 'off' to resume, or omit to query state
         state: Option<String>,
     },
+
+    /// Save settings, automations, pictures, game keys and agent permissions to one file
+    Backup {
+        /// Where to save it (default: MirrorPilot-backup-<date>.mpbackup in this folder)
+        file: Option<PathBuf>,
+    },
+
+    /// Restore a backup made with 'backup' (files it replaces are copied aside first)
+    Restore {
+        /// The .mpbackup file
+        file: PathBuf,
+        /// Parts to restore, comma-separated: settings, automations, pictures, keys, agents
+        /// (default: everything except agents)
+        #[arg(long, value_name = "PARTS")]
+        only: Option<String>,
+        /// Add the backup's automations to yours instead of replacing them
+        #[arg(long)]
+        add: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1444,7 +1463,79 @@ fn run() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+
+        Commands::Backup { file } => run_backup(cli.json, file),
+
+        Commands::Restore { file, only, add } => run_restore(cli.json, &file, only.as_deref(), add),
     }
+}
+
+fn run_backup(json_mode: bool, file: Option<PathBuf>) -> ExitCode {
+    use adb_mirror::backup;
+    let out = match file {
+        Some(f) => f,
+        None => backup::default_backup_path(&std::env::current_dir().unwrap_or_default()),
+    };
+    match backup::create_backup(&out) {
+        Ok(rep) => {
+            if json_mode {
+                println!("{}", pretty(json!({ "ok": true, "backup": rep })).unwrap());
+            } else {
+                println!("Backup saved to {}", rep.path.display());
+                for line in rep.contents.lines() {
+                    println!("  {line}");
+                }
+                for s in &rep.skipped {
+                    println!("  Left out: {s}");
+                }
+                println!("{}", backup::PIN_NOTE);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => print_err(json_mode, &e),
+    }
+}
+
+fn run_restore(json_mode: bool, file: &std::path::Path, only: Option<&str>, add: bool) -> ExitCode {
+    use adb_mirror::backup::{self, AutomationsMode, RestoreChoice};
+    let parts = match only {
+        Some(list) => match backup::parse_parts(list) {
+            Ok(p) => p,
+            Err(e) => return print_err(json_mode, &e),
+        },
+        None => backup::Part::defaults(),
+    };
+    let choice = RestoreChoice {
+        parts,
+        mode: if add { AutomationsMode::Add } else { AutomationsMode::Replace },
+    };
+    let rep = match backup::read_backup(file).and_then(|b| backup::restore_backup(&b, &choice)) {
+        Ok(rep) => rep,
+        Err(e) => return print_err(json_mode, &e),
+    };
+    if json_mode {
+        println!("{}", pretty(json!({ "ok": true, "restore": rep })).unwrap());
+        return ExitCode::SUCCESS;
+    }
+    println!("Restored from {}:", file.display());
+    for line in &rep.restored {
+        println!("  {line}");
+    }
+    for r in &rep.renamed_pictures {
+        println!("  Picture '{}' kept as '{}' (one with that name was already saved)", r.from, r.to);
+    }
+    for p in &rep.not_in_backup {
+        println!("  Not in the backup: {}", p.label());
+    }
+    match &rep.before_restore {
+        Some(dir) => println!("The files it replaced were copied to {}", dir.display()),
+        None => println!("No files were replaced."),
+    }
+    for n in &rep.notes {
+        println!("{n}");
+    }
+    println!("If MirrorPilot is open, close and reopen it to see the restored data.");
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -1485,5 +1576,21 @@ mod tests {
         assert!(start(&["--display-size", "50x50"]).is_err());
         assert!(start(&["--h265", "--no-h265"]).is_err());
         assert!(start(&["--lock-on-close", "--no-lock-on-close"]).is_err());
+    }
+
+    #[test]
+    fn backup_and_restore_parse() {
+        let cli = Cli::try_parse_from(["mirrorpilot", "backup", "--json"]).unwrap();
+        assert!(cli.json && matches!(cli.command, Some(Commands::Backup { file: None })));
+        let cli = Cli::try_parse_from(["mirrorpilot", "restore", "b.mpbackup", "--only", "settings,agents", "--add"]).unwrap();
+        match cli.command {
+            Some(Commands::Restore { file, only, add }) => {
+                assert_eq!(file, PathBuf::from("b.mpbackup"));
+                assert_eq!(only.as_deref(), Some("settings,agents"));
+                assert!(add);
+            }
+            _ => unreachable!("parsed as restore"),
+        }
+        assert!(Cli::try_parse_from(["mirrorpilot", "restore"]).is_err());
     }
 }
