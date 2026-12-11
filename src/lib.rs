@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod backup;
 pub mod brand;
 pub mod fastwatch;
 pub mod imagematch;
