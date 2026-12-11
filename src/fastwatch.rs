@@ -22,6 +22,9 @@ const TAP_GAP: Duration = Duration::from_millis(120);
 const GONE_FOR: Duration = Duration::from_secs(3);
 /// Pause between two looks at a mirror window, so many phones don't use a whole CPU core.
 const WINDOW_PAUSE: Duration = Duration::from_millis(8);
+/// How often to look for a mirror window while there is none (it may open mid-step).
+#[cfg(windows)]
+const WINDOW_SEARCH_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default)]
 pub struct WatchReport {
@@ -30,6 +33,8 @@ pub struct WatchReport {
     pub looks: u32,
     /// Looks that came from the mirror window (the rest came over adb).
     pub window_looks: u32,
+    /// Why the last adb look didn't come from the mirror window.
+    pub adb_reason: Option<&'static str>,
     pub elapsed: Duration,
     pub best_score: f32,
     pub cancelled: bool,
@@ -92,6 +97,8 @@ pub fn watch_and_tap(
         report.looks += 1;
         if look.from_window {
             report.window_looks += 1;
+        } else {
+            report.adb_reason = Some(eyes.why_adb());
         }
         if let Some(f) = imagematch::find(&look.gray, picture, picture_short_side) {
             report.best_score = report.best_score.max(f.score);
@@ -128,19 +135,21 @@ struct Eyes {
     adb: PathBuf,
     #[cfg(windows)]
     window: Option<win::Grabber>,
+    /// When the last search for a mirror window ran.
+    #[cfg(windows)]
+    searched_at: Option<Instant>,
+    /// Windows that didn't show the phone's screen: not tried again.
+    #[cfg(windows)]
+    rejected: Vec<isize>,
     /// Phone screen size, short side first.
     phone: Option<(u32, u32)>,
     checked: bool,
+    /// Why the mirror window wasn't used for the last look.
+    why_adb: &'static str,
 }
 
 impl Eyes {
     fn new(serial: &str, adb: &Path) -> Self {
-        #[cfg(windows)]
-        let window = active_sessions()
-            .into_iter()
-            .find(|s| s.serial == serial)
-            .and_then(|s| win::mirror_window(s.pid))
-            .map(win::Grabber::new);
         #[cfg(not(windows))]
         let _ = active_sessions;
         let phone = query_screen_size(serial).map(|(w, h)| (w.min(h), w.max(h)));
@@ -148,9 +157,40 @@ impl Eyes {
             serial: serial.to_string(),
             adb: adb.to_path_buf(),
             #[cfg(windows)]
-            window,
+            window: None,
+            #[cfg(windows)]
+            searched_at: None,
+            #[cfg(windows)]
+            rejected: Vec::new(),
             phone,
             checked: false,
+            why_adb: "no mirror window open",
+        }
+    }
+
+    fn why_adb(&self) -> &'static str {
+        if cfg!(windows) {
+            self.why_adb
+        } else {
+            "mirror windows are read on Windows only"
+        }
+    }
+
+    /// Looks for the phone's mirror window when there is none, at most every few seconds.
+    #[cfg(windows)]
+    fn find_window(&mut self) {
+        if self.window.is_some() || self.searched_at.is_some_and(|t| t.elapsed() < WINDOW_SEARCH_EVERY) {
+            return;
+        }
+        self.searched_at = Some(Instant::now());
+        let found = active_sessions()
+            .into_iter()
+            .find(|s| s.serial == self.serial)
+            .and_then(|s| win::mirror_window(s.pid))
+            .filter(|h| !self.rejected.contains(h));
+        if let Some(hwnd) = found {
+            self.window = Some(win::Grabber::new(hwnd));
+            self.checked = false;
         }
     }
 
@@ -171,17 +211,35 @@ impl Eyes {
     /// show the phone's screen (then adb is used).
     #[cfg(windows)]
     fn window_look(&mut self) -> Option<Look> {
-        let phone = self.phone?;
-        let grabbed = match self.window.as_mut()?.grab() {
-            Ok(g) => g?,
+        let Some(phone) = self.phone else {
+            self.why_adb = "couldn't read the phone's screen size";
+            return None;
+        };
+        self.find_window();
+        let Some(window) = self.window.as_mut() else {
+            if self.rejected.is_empty() {
+                self.why_adb = "no mirror window open";
+            }
+            return None;
+        };
+        let grabbed = match window.grab() {
+            Ok(Some(g)) => g,
+            Ok(None) => {
+                self.why_adb = "the mirror window is minimised or can't be copied";
+                return None;
+            }
             Err(()) => {
                 self.window = None;
+                self.why_adb = "the mirror window closed";
                 return None;
             }
         };
         let landscape = grabbed.w > grabbed.h;
         let (pw, ph) = if landscape { (phone.1, phone.0) } else { phone };
-        let (x, y, w, h) = content_rect(grabbed.w, grabbed.h, pw, ph)?;
+        let Some((x, y, w, h)) = content_rect(grabbed.w, grabbed.h, pw, ph) else {
+            self.why_adb = "the mirror window is too small";
+            return None;
+        };
         let gray = grabbed.crop(x, y, w, h);
         if !self.checked {
             // The first time, compare with a real screenshot: a mirror showing the camera
@@ -189,7 +247,10 @@ impl Eyes {
             self.checked = true;
             if let Ok(real) = adb_screen(&self.adb, &self.serial) {
                 if !same_screen(&gray, &real) {
-                    self.window = None;
+                    if let Some(w) = self.window.take() {
+                        self.rejected.push(w.hwnd());
+                    }
+                    self.why_adb = "the mirror window didn't show the phone's screen";
                     return None;
                 }
             }
@@ -376,6 +437,10 @@ mod win {
     }
 
     impl Grabber {
+        pub fn hwnd(&self) -> isize {
+            self.hwnd
+        }
+
         pub fn new(hwnd: isize) -> Self {
             Self {
                 hwnd,

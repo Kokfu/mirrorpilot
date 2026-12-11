@@ -664,7 +664,10 @@ fn execute_watch_image(
     };
     // How quickly it looked: the worst phone, and where its screen came from.
     if let Some(r) = results.iter().filter_map(|r| r.as_ref().ok()).max_by_key(|r| r.ms_per_look()) {
-        let source = if r.window_looks * 2 >= r.looks { "mirror window" } else { "adb" };
+        let source = match r.adb_reason {
+            Some(why) if r.window_looks * 2 < r.looks => format!("adb: {why}"),
+            _ => "mirror window".to_string(),
+        };
         msg.push_str(&format!(" (looked every ~{} ms via {source})", r.ms_per_look()));
     }
     if missing > 0 {
@@ -1000,6 +1003,45 @@ mod tests {
         let parsed: AutomationStore = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.automations.len(), 3);
         assert_eq!(parsed.automations[0].name, "Browse Website & Scroll");
+    }
+
+    /// Needs a phone or emulator and a saved picture that is NOT on its screen:
+    /// `$env:MP_TEST_SERIAL="emulator-5554"; $env:MP_TEST_PICTURE_NAME="Lap"; cargo test stop_ends_a_watch -- --ignored --nocapture`.
+    /// Pressing Stop (the cancel flag) must end a long watch at once.
+    #[test]
+    #[ignore]
+    fn stop_ends_a_watch() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        let image = std::env::var("MP_TEST_PICTURE_NAME").expect("set MP_TEST_PICTURE_NAME");
+        let auto = Automation {
+            id: "stop-test".to_string(),
+            name: "Stop test".to_string(),
+            description: String::new(),
+            repeat: 1,
+            schedule_mins: 0,
+            excluded_serials: Vec::new(),
+            steps: vec![
+                AutomationStep::WatchImage { image, timeout_secs: 120, optional: false, keep_tapping: false },
+                AutomationStep::Wait { ms: 5000 },
+            ],
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(2500));
+            flag.store(true, Ordering::SeqCst);
+            std::time::Instant::now()
+        });
+        let report = run_automation(&auto, &[serial], None, &cancel, |_, _, _, _| {});
+        let returned = std::time::Instant::now();
+        let stopped_at = stopper.join().unwrap();
+        let late = returned.saturating_duration_since(stopped_at);
+        println!("cancelled: {}, steps run: {}, returned {} ms after Stop, log: {:?}",
+            report.cancelled, report.steps_executed, late.as_millis(),
+            report.logs.iter().map(|l| (&l.step_summary, l.ok, &l.detail)).collect::<Vec<_>>());
+        assert!(report.cancelled);
+        assert_eq!(report.steps_executed, 1, "the Wait after it must not run");
+        assert!(late < Duration::from_millis(1500), "took {late:?} to stop");
     }
 
     #[test]
