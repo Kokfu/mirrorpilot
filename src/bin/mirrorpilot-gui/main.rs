@@ -29,6 +29,7 @@ mod agents_page;
 mod automations;
 mod devices;
 mod icons;
+mod keys_editor;
 mod mark_raster;
 mod onboarding;
 mod pages;
