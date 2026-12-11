@@ -72,6 +72,18 @@ Open **Automations** to build routines that run on several phones at once:
    - **Tap text** / **Tap if shown** / **Wait for text**: find buttons by their visible label, so they work on any screen size. *Tap if shown* skips quietly when the text isn't there (handy for pop-ups).
    - **Tap picture**: for buttons with no text (game buttons, icons). Click **`Cut out…`**: MirrorPilot takes a screenshot of the first phone and you drag a box around the button. The step waits up to the time you set (10 s by default) for that picture to appear and taps its centre. It still finds the picture on phones with a different screen size. Tick **Skip if not seen** for optional pop-ups. Pictures are kept in the data folder's `pictures` folder. Cutting out a picture under a name that's already saved asks first, because every step that uses that name will look for the new picture.
    - **Watch picture (fast)**: for things on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it the moment it shows. Open the phone's mirror first: it then reads the mirror window, which is much quicker than screenshots over Wi-Fi. Tick **Keep tapping** for falling or moving things: it taps every time the picture shows until it's been gone for 3 seconds. A step can watch for up to an hour, and **`Stop`** ends it at once.
+   - **If picture shown** / **If text shown**, **Else**, **End if**: do something only where it's needed. Adding an **If** also adds its **End if**; move the steps that belong to it in between with **↑ ↓** (they're indented, with a line on the left). Each phone is checked on its own: the steps inside the If run only on the phones where the picture or text shows (it looks for up to 3 seconds by default; set **look**), and the steps after **Else** run on the other phones. After **End if** every phone carries on together. An If can sit inside another one. A step that no phone reaches shows as *skipped* in **Last run**, not as failed. For example, to claim a reward where there is one and close the screen everywhere else:
+
+     ```
+     If picture shown   'Claim'
+         Tap picture    'Claim'
+     Else
+         Key            BACK
+     End if
+     ```
+
+     An If without its End if, or an Else or End if without an If, is marked in red and **`Run`** won't start until it's fixed.
+   - **Wait until picture gone**: waits until a picture is no longer on screen, such as a loading circle or a pop-up that closes by itself. Tick **Fine if it stays** when it doesn't matter.
    - **Scroll**, **Type**, **Key**, **Wait**, **Screenshot**. Reorder with **↑ ↓**, copy a step with **`Duplicate`**, remove with **✕**.
 
    A step that isn't set up yet (no picture chosen, no text to look for, no web address) says so in red, and **`Run`** tells you the first one to fix. **Description** under the name is for a note on what the automation does.
@@ -80,6 +92,8 @@ Open **Automations** to build routines that run on several phones at once:
 8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. Each save keeps the previous version as `automations.backup.json`.
 
 > **Going back to ADB Mirror 0.7?** 0.7 doesn't know the **Tap picture** step and would replace a file that contains one with its starter automations. Export your automations first, or copy `automations.for-0.7.json` (kept up to date by 0.8 while you use Tap picture, with those steps left out) over `automations.json` before you start 0.7.
+>
+> **Going back to MirrorPilot 0.8?** 0.8 can't read automations that use **If** blocks or **Wait until picture gone**. It doesn't lose them: it moves `automations.json` aside in the data folder and starts with its starter automations. **Export** your automations before you go back; the ones without these steps can be imported into 0.8 again. `automations.for-0.7.json` (written while you use these steps, with picture steps and whole If blocks left out) also opens in 0.8.
 
 ### Settings › Mirroring: what the mirror window shows
 
