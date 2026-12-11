@@ -120,12 +120,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "start_mirror",
-            "description": "Start scrcpy screen mirroring for a specific device serial or all online devices concurrently (non-blocking).",
+            "description": "Start scrcpy screen mirroring for a specific device serial or all online devices concurrently (non-blocking). Shows the phone screen unless `show` asks for a second screen or a camera; H.265 and lock-on-close follow the user's Settings unless given. Nothing given here is saved.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "serial": { "type": "string", "description": "Specific serial, or omit to mirror all online devices" },
-                    "force": { "type": "boolean", "description": "Restart mirroring if already running" }
+                    "force": { "type": "boolean", "description": "Restart mirroring if already running" },
+                    "show": { "type": "string", "enum": ["screen", "second_screen", "camera"], "description": "What the window shows: the phone screen (default), a second empty screen just for the PC (scrcpy 3.0+), or a phone camera (scrcpy 2.0+, Android 12+, view only)" },
+                    "h265": { "type": "boolean", "description": "Ask for H.265 video (sharper; not every phone encodes it). Omit to follow Settings" },
+                    "lock_on_close": { "type": "boolean", "description": "Lock the phone when its mirror window closes. Omit to follow Settings" },
+                    "camera_facing": { "type": "string", "enum": ["front", "back"], "description": "Which camera to show (only with show = camera; scrcpy 2.2+)" },
+                    "display_size": { "type": "string", "pattern": "^[0-9]+x[0-9]+$", "description": "Second-screen size as WIDTHxHEIGHT, e.g. 1920x1080, each 200 to 4096 (only with show = second_screen). Omit for the phone's own size" }
                 }
             }
         },
@@ -472,7 +477,8 @@ fn call_tool_scoped(
             Ok(ToolOutcome::json(body))
         }
         "start_mirror" => {
-            let opts = load_config();
+            let mut opts = load_config();
+            crate::MirrorOverrides::from_mcp_args(args)?.apply(&mut opts);
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
                 check_scope(&[serial.to_string()])?;
