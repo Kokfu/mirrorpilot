@@ -126,6 +126,12 @@ pub struct MirrorOptions {
     /// Lock (turn off) the phone screen when its mirror window closes.
     #[serde(default)]
     pub lock_on_close: bool,
+    /// Which camera a camera view uses (scrcpy 2.2+). `None` lets scrcpy pick (the first one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_facing: Option<CameraFacing>,
+    /// Size of the second screen (scrcpy 3.0+). `None` makes it the size of the phone screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_size: Option<DisplaySize>,
     /// Set-aside data files whose warning the user has dismissed (file names only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_set_aside: Vec<String>,
@@ -178,10 +184,16 @@ pub fn optional_feature_args(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -
     match opts.video_source {
         VideoSource::Screen => {}
         VideoSource::NewDisplay if supports(SCRCPY_FOR_NEW_DISPLAY) => {
-            args.push("--new-display".to_string())
+            args.push(match opts.display_size {
+                Some(size) => format!("--new-display={size}"),
+                None => "--new-display".to_string(),
+            })
         }
         VideoSource::Camera if supports(SCRCPY_FOR_CAMERA) => {
-            args.push("--video-source=camera".to_string())
+            args.push("--video-source=camera".to_string());
+            if let Some(facing) = opts.camera_facing.filter(|_| supports(SCRCPY_FOR_CAMERA_FACING)) {
+                args.push(format!("--camera-facing={}", facing.as_str()));
+            }
         }
         _ => {}
     }
@@ -201,6 +213,153 @@ pub fn optional_feature_args(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -
 fn shows_camera(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -> bool {
     opts.video_source == VideoSource::Camera
         && scrcpy.is_none_or(|v| v >= SCRCPY_FOR_CAMERA)
+}
+
+/// Oldest scrcpy that can pick the front or back camera (`--camera-facing`).
+pub const SCRCPY_FOR_CAMERA_FACING: (u32, u32) = (2, 2);
+
+impl VideoSource {
+    /// Reads a "show" value from the CLI or MCP: `screen`, `second_screen` (or
+    /// `second-screen`) or `camera`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "screen" => Ok(VideoSource::Screen),
+            "second_screen" | "new_display" => Ok(VideoSource::NewDisplay),
+            "camera" => Ok(VideoSource::Camera),
+            _ => Err(format!(
+                "Unknown show value '{s}'. Use screen, second_screen or camera."
+            )),
+        }
+    }
+}
+
+/// Which phone camera a camera view uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraFacing {
+    Front,
+    Back,
+}
+
+impl CameraFacing {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "front" => Ok(CameraFacing::Front),
+            "back" => Ok(CameraFacing::Back),
+            _ => Err(format!("Unknown camera facing '{s}'. Use front or back.")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CameraFacing::Front => "front",
+            CameraFacing::Back => "back",
+        }
+    }
+}
+
+/// Size of a second screen in pixels, written `WIDTHxHEIGHT` (e.g. `1920x1080`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl DisplaySize {
+    /// Smallest and largest width or height accepted for a second screen.
+    pub const MIN: u32 = 200;
+    pub const MAX: u32 = 4096;
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let bad = || format!("Screen size '{s}' isn't WIDTHxHEIGHT, like 1920x1080.");
+        let lower = s.trim().to_ascii_lowercase();
+        let (w, h) = lower.split_once('x').ok_or_else(bad)?;
+        let width: u32 = w.trim().parse().map_err(|_| bad())?;
+        let height: u32 = h.trim().parse().map_err(|_| bad())?;
+        let range = Self::MIN..=Self::MAX;
+        if !range.contains(&width) || !range.contains(&height) {
+            return Err(format!(
+                "Screen size '{s}' is out of range: width and height must each be {} to {}.",
+                Self::MIN,
+                Self::MAX
+            ));
+        }
+        Ok(DisplaySize { width, height })
+    }
+}
+
+impl std::fmt::Display for DisplaySize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
+/// One-off changes to the saved mirror settings for a single start (CLI flags, MCP
+/// arguments). `None` keeps what Settings says. Nothing here is saved.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MirrorOverrides {
+    pub video_source: Option<VideoSource>,
+    pub h265: Option<bool>,
+    pub lock_on_close: Option<bool>,
+    pub camera_facing: Option<CameraFacing>,
+    pub display_size: Option<DisplaySize>,
+}
+
+impl MirrorOverrides {
+    pub fn apply(&self, opts: &mut MirrorOptions) {
+        if let Some(v) = self.video_source {
+            opts.video_source = v;
+        }
+        if let Some(v) = self.h265 {
+            opts.h265 = v;
+        }
+        if let Some(v) = self.lock_on_close {
+            opts.lock_on_close = v;
+        }
+        if let Some(v) = self.camera_facing {
+            opts.camera_facing = Some(v);
+        }
+        if let Some(v) = self.display_size {
+            opts.display_size = Some(v);
+        }
+    }
+
+    /// Reads the MCP `start_mirror` arguments. `show` defaults to the phone screen, so an
+    /// agent never gets a camera or second-screen window it didn't ask for; `h265` and
+    /// `lock_on_close` follow Settings unless given.
+    pub fn from_mcp_args(args: &serde_json::Value) -> Result<Self, String> {
+        let text = |key: &str| -> Result<Option<&str>, String> {
+            match args.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v.as_str().map(Some).ok_or_else(|| format!("'{key}' must be a string.")),
+            }
+        };
+        let flag = |key: &str| -> Result<Option<bool>, String> {
+            match args.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v.as_bool().map(Some).ok_or_else(|| format!("'{key}' must be true or false.")),
+            }
+        };
+        let video_source = match text("show")? {
+            Some(s) => VideoSource::parse(s)?,
+            None => VideoSource::Screen,
+        };
+        let camera_facing = text("camera_facing")?.map(CameraFacing::parse).transpose()?;
+        if camera_facing.is_some() && video_source != VideoSource::Camera {
+            return Err("'camera_facing' only applies with show = \"camera\".".to_string());
+        }
+        let display_size = text("display_size")?.map(DisplaySize::parse).transpose()?;
+        if display_size.is_some() && video_source != VideoSource::NewDisplay {
+            return Err("'display_size' only applies with show = \"second_screen\".".to_string());
+        }
+        Ok(MirrorOverrides {
+            video_source: Some(video_source),
+            h265: flag("h265")?,
+            lock_on_close: flag("lock_on_close")?,
+            camera_facing,
+            display_size,
+        })
+    }
 }
 
 /// Parses `scrcpy --version` output ("scrcpy 4.1 <https://...>") into (major, minor).
@@ -267,6 +426,8 @@ impl Default for MirrorOptions {
             video_source: VideoSource::Screen,
             h265: false,
             lock_on_close: false,
+            camera_facing: None,
+            display_size: None,
             dismissed_set_aside: Vec::new(),
             locked_notes: HashMap::new(),
         }
@@ -3781,6 +3942,90 @@ mod tests {
     }
 
     #[test]
+    fn camera_facing_and_second_screen_size_map_to_scrcpy_flags() {
+        let mut o = MirrorOptions {
+            camera_facing: Some(CameraFacing::Back),
+            display_size: Some(DisplaySize { width: 1920, height: 1080 }),
+            ..MirrorOptions::default()
+        };
+        // Neither applies to the phone screen.
+        assert!(optional_feature_args(&o, Some((5, 0))).is_empty());
+        o.video_source = VideoSource::Camera;
+        assert_eq!(
+            optional_feature_args(&o, Some((5, 0))),
+            ["--video-source=camera", "--camera-facing=back"]
+        );
+        // scrcpy 2.0/2.1 show the camera but can't pick which one.
+        assert_eq!(optional_feature_args(&o, Some((2, 1))), ["--video-source=camera"]);
+        o.video_source = VideoSource::NewDisplay;
+        assert_eq!(optional_feature_args(&o, Some((3, 0))), ["--new-display=1920x1080"]);
+        assert!(optional_feature_args(&o, Some((2, 7))).is_empty());
+        o.display_size = None;
+        assert_eq!(optional_feature_args(&o, None), ["--new-display"]);
+    }
+
+    #[test]
+    fn show_facing_and_size_values_are_checked() {
+        assert_eq!(VideoSource::parse("screen"), Ok(VideoSource::Screen));
+        assert_eq!(VideoSource::parse("second-screen"), Ok(VideoSource::NewDisplay));
+        assert_eq!(VideoSource::parse("Second_Screen"), Ok(VideoSource::NewDisplay));
+        assert_eq!(VideoSource::parse("camera"), Ok(VideoSource::Camera));
+        assert!(VideoSource::parse("webcam").unwrap_err().contains("webcam"));
+        assert_eq!(CameraFacing::parse("FRONT"), Ok(CameraFacing::Front));
+        assert!(CameraFacing::parse("side").is_err());
+        assert_eq!(
+            DisplaySize::parse("1080X2400"),
+            Ok(DisplaySize { width: 1080, height: 2400 })
+        );
+        assert_eq!(DisplaySize::parse("1920x1080").unwrap().to_string(), "1920x1080");
+        for bad in ["1920", "1920x", "x1080", "1920*1080", "-5x100", "100x100", "9000x1080", ""] {
+            assert!(DisplaySize::parse(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn mcp_start_args_default_to_the_phone_screen() {
+        let none = MirrorOverrides::from_mcp_args(&serde_json::json!({})).unwrap();
+        assert_eq!(none.video_source, Some(VideoSource::Screen));
+        assert_eq!((none.h265, none.lock_on_close), (None, None), "follow Settings");
+        let mut o = MirrorOptions {
+            video_source: VideoSource::Camera,
+            h265: true,
+            ..MirrorOptions::default()
+        };
+        none.apply(&mut o);
+        assert_eq!(o.video_source, VideoSource::Screen);
+        assert!(o.h265, "saved H.265 kept");
+
+        let cam = MirrorOverrides::from_mcp_args(
+            &serde_json::json!({ "show": "camera", "camera_facing": "front", "h265": false }),
+        )
+        .unwrap();
+        cam.apply(&mut o);
+        assert_eq!(o.video_source, VideoSource::Camera);
+        assert_eq!(o.camera_facing, Some(CameraFacing::Front));
+        assert!(!o.h265);
+
+        let second = MirrorOverrides::from_mcp_args(
+            &serde_json::json!({ "show": "second_screen", "display_size": "1280x720" }),
+        )
+        .unwrap();
+        assert_eq!(second.display_size, Some(DisplaySize { width: 1280, height: 720 }));
+
+        for bad in [
+            serde_json::json!({ "show": "tv" }),
+            serde_json::json!({ "show": 3 }),
+            serde_json::json!({ "h265": "yes" }),
+            serde_json::json!({ "camera_facing": "back" }),
+            serde_json::json!({ "show": "camera", "camera_facing": "up" }),
+            serde_json::json!({ "display_size": "1280x720" }),
+            serde_json::json!({ "show": "second_screen", "display_size": "big" }),
+        ] {
+            assert!(MirrorOverrides::from_mcp_args(&bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
     fn old_configs_load_with_switches_off() {
         let o: MirrorOptions = serde_json::from_str(
             r#"{"always_on_top":false,"stay_awake":true,"turn_screen_off":false,"no_audio":false,
@@ -3789,8 +4034,16 @@ mod tests {
         .unwrap();
         assert_eq!(o.video_source, VideoSource::Screen);
         assert!(!o.h265 && !o.lock_on_close);
+        assert_eq!((o.camera_facing, o.display_size), (None, None));
         let json = serde_json::to_string(&MirrorOptions { video_source: VideoSource::NewDisplay, ..o }).unwrap();
         assert!(json.contains(r#""video_source":"new_display""#));
+        assert!(!json.contains("camera_facing") && !json.contains("display_size"));
+        let o: MirrorOptions = serde_json::from_str(
+            r#"{"video_source":"camera","camera_facing":"back","display_size":{"width":1280,"height":720}}"#,
+        )
+        .unwrap();
+        assert_eq!(o.camera_facing, Some(CameraFacing::Back));
+        assert_eq!(o.display_size, Some(DisplaySize { width: 1280, height: 720 }));
     }
 
     #[test]
