@@ -649,6 +649,8 @@ impl MirrorApp {
 
         let options = load_config();
         let automations = load_automations();
+        // Before the warnings are collected, so a set-aside keymaps.json shows on this start.
+        let keymaps = load_keymaps();
         let unmovable_data_files: Vec<String> = adb_mirror::take_data_warnings()
             .into_iter()
             .filter(|w| w.kept_as.is_none())
@@ -718,7 +720,7 @@ impl MirrorApp {
             scrcpy_ready: find_scrcpy().is_some(),
             scrcpy_version: None,
             adb_version: None,
-            keymaps: load_keymaps(),
+            keymaps,
             picking_key: false,
             renaming_profile: None,
             pictures: adb_mirror::imagematch::list_pictures(),
