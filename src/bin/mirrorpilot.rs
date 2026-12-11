@@ -1171,19 +1171,31 @@ fn run() -> ExitCode {
                 }
             });
 
+            // `completed` only means "not cancelled": a run is ok when no step failed too.
+            let failed: Vec<_> = report.logs.iter().filter(|l| !l.ok).collect();
+            let ok = report.completed && failed.is_empty();
             if cli.json {
                 println!(
                     "{}",
-                    pretty(json!({ "ok": report.completed, "report": report }))
+                    pretty(json!({ "ok": ok, "failed_steps": failed.len(), "report": report }))
                         .unwrap()
                 );
-            } else {
+            } else if failed.is_empty() {
                 println!(
                     "Finished '{}' ({} steps executed).",
                     report.automation_name, report.steps_executed
                 );
+            } else {
+                println!(
+                    "Finished '{}' with {} failed step(s).",
+                    report.automation_name,
+                    failed.len()
+                );
+                for l in &failed {
+                    println!("  - {}: {}", l.step_summary, l.detail);
+                }
             }
-            if report.completed {
+            if ok {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

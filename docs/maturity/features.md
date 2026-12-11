@@ -63,7 +63,7 @@ Ordered by value for the launch.
 
 | # | Item | Value | Size | Files | Status |
 |---|---|---|---|---|---|
-| X1 | **Run exit code and `ok` when steps fail**: `mirrorpilot run` exits 0 and says `"ok": true` when steps failed (`completed` only means "not cancelled"). Fix: add `failed_steps`, set `ok` false and exit 1. Changes behaviour scripts may rely on. | H | S | `src/bin/mirrorpilot.rs`, `src/automation.rs` (`RunReport`), MCP reply | ask |
+| X1 | **Run exit code and `ok` when steps fail**: `mirrorpilot run` exits 0 and says `"ok": true` when steps failed (`completed` only means "not cancelled"). Fix: add `failed_steps`, set `ok` false and exit 1. Changes behaviour scripts may rely on. | H | S | `src/bin/mirrorpilot.rs`, `src/automation.rs` (`RunReport`), MCP reply | done |
 | X2 | **Crash reports and an app log**: panic hook writing `logs\crash-<time>.txt`, a notice on next start; a small rotating `logs\app.log` for GUI errors; Settings › **Diagnostics** with *Copy report* and *Open logs*. Today a worker-thread panic makes every button silently do nothing. | H | M | GUI `main.rs`, `pages.rs`, `src/lib.rs` | ask |
 | X3 | **Game keys, more kinds**: swipe/drag keys, a WASD direction pad, turbo (repeat while held). Closes the "Games" row in COMPARISON. Adds fields to `keymaps.json`. Multi-touch (move + fire together) needs scrcpy's own input or a different injector: L on its own. | H (games) | L | `src/keymap.rs`, `src/sync.rs`, `pages.rs` | ask |
 | X4 | **Game keys editor on a screenshot**: place and drag points on a real phone screenshot instead of a blank outline. | M | M | `pages.rs`, new GUI file | ask |
@@ -76,7 +76,7 @@ Ordered by value for the launch.
 | X11 | **Parity**: Wi-Fi connect/pair and stop-app/clear-app for MCP (security-sensitive), recording switch in the GUI, picture capture from the CLI. | M | M | `src/mcp.rs`, GUI, CLI | not picked: after launch |
 | X12 | **Clear mirror failures**: when H.265 or the camera can't start, say why (read the scrcpy log) and offer H.264 instead of reconnecting three times. Keep scrcpy logs from the last two starts. | M | M | `src/lib.rs` (`start_mirror` error path), GUI `main.rs` | not picked: after launch |
 | X13 | **Picture matching, more robust**: per-step match strictness (new field), a few scales, optional colour check, search region. | M | M | `src/imagematch.rs`, `src/automation.rs`, GUI | ask |
-| X14 | **Integration tests with the fake adb/scrcpy** for the CLI (`start`, `run`, `broadcast`, exit codes). | M | M | `tests/`, `Cargo.toml` (test-only), `scripts/demo/fake_adb.rs` | ask |
+| X14 | **Integration tests with the fake adb/scrcpy** for the CLI (`start`, `run`, `broadcast`, exit codes). | M | M | `tests/`, `Cargo.toml` (test-only), `scripts/demo/fake_adb.rs` | done |
 
 ## Handed to the other leads
 

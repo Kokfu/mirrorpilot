@@ -234,6 +234,8 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 
 Add `--serial <serial>` (repeatable) to target specific phones; without it, commands use every online phone.
 
+`mirrorpilot run` is ok (exit code 0) only when every step worked. A failed step doesn't stop the run, but the reply then has `"ok": false` and `failed_steps` (how many failed), and the exit code is 1; without `--json` it prints "Finished 'X' with N failed step(s)." and each failed step with the reason. The agents' `run_automation` tool answers with an error result in that case, with the same report in it.
+
 **Example output** (real output, run against the made-up demo phones in [`scripts/demo/`](scripts/demo/)):
 
 `broadcast` sends one action to every phone and scales positions to each screen (note 1170 on the 1080×2340 phone):
@@ -304,6 +306,7 @@ Add `--serial <serial>` (repeatable) to target specific phones; without it, comm
 
 > mirrorpilot run "Clean Return Home" --serial DEMO7F3A21 --json      # first 2 of 6 steps shown
 {
+  "failed_steps": 0,
   "ok": true,
   "report": {
     "automation_name": "Clean Return Home",
