@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **AI agents can ask for a camera or second screen**: the MCP `start_mirror` tool takes `show` (`screen`, `second_screen`, `camera`), `h265`, `lock_on_close`, `camera_facing` and `display_size`. Unknown values get a clear error instead of being ignored.
 - **Duplicate step** button on each automation step, and a **Description** field under the automation's name (it was already saved with shared automations, but you couldn't see or edit it).
 - **Import from a file**: **From file…** next to the paste box takes an exported automation, or a whole `automations.json` (every automation in it is added).
+- **Crash reports and an app log.** When something inside MirrorPilot fails, it saves a crash report in the data folder's `logs` folder (version, Windows version, where it failed). On the next start the app says **MirrorPilot closed unexpectedly last time**, once, with **Open report**, **Copy report** and **Dismiss**. A small `logs\app.log` keeps errors you were shown, mirrors that failed to start, finished automation runs and set-aside files (1 MB, then moved to `app.log.1`). It never keeps typed text, PINs, notes or settings.
+- **Settings › Diagnostics**: **Copy report** copies the MirrorPilot, adb, scrcpy and Windows versions, setup tips, phone counts and the last 50 log lines for a bug report, with phone serials, names and Wi-Fi addresses replaced. **Open logs folder** opens `logs`. From the command line: `mirrorpilot doctor --report`.
+- **Optional update check**, off by default: **Settings › Updates › Check for updates once a day**, and **Check now**. It asks GitHub for the latest MirrorPilot and scrcpy version numbers (nothing about you or your phones) and shows "MirrorPilot X.Y.Z is available" with **Open download page**, "You're up to date" or why it couldn't check. Nothing is downloaded or installed. From the command line: `mirrorpilot update-check [--json]`.
 
 ### Changed
 - **`mirrorpilot doctor` exits with code 1 when adb or scrcpy is missing**, so scripts can check it without reading the JSON (which already said `"ok": false`). The `adb-mirror` launcher behaves the same.
@@ -37,6 +40,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The **Skip if not seen** tip said the run stops when a picture doesn't show up; it never did. It now says what the switch really does: whether the step is marked failed. The run carries on either way.
 - **Game keys and Group Control taps land on target when the mirror window has black bars.** Clicks were measured across the whole window, so after resizing it to another shape than the phone's, taps drifted. They are now measured on the phone's picture, and clicks on the bars are ignored. A game key you placed while the window had bars may need placing again.
 - **Settings or automations that can't be saved now show an error** saying why (a full disk, a read-only or locked file), instead of being lost without a word.
+- **Buttons keep working after a failure in background work.** Before, one failure in the part that talks to the phones made every later button (Mirror, Stop, Refresh, installs) silently do nothing until a restart. Now it shows "Something went wrong: …", saves a report and carries on.
+- **An automation that fails inside MirrorPilot no longer stays "running"** with its editor locked; the run ends with an error message and a saved report.
 
 ## [0.8.0] - 2026-12-11
 

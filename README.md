@@ -220,6 +220,7 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 | Task | Command |
 | :-- | :-- |
 | Check the setup (exits 1 if adb or scrcpy is missing) | `mirrorpilot doctor --json` |
+| Report for a bug report / newer version out? | `mirrorpilot doctor --report`, `mirrorpilot update-check --json` |
 | List phones / full status | `mirrorpilot list --json`, `mirrorpilot status --json` |
 | Mirror all phones, record each to MP4 | `mirrorpilot start --all --record session.mp4 --json` |
 | Camera, second screen, H.265 for this start only | `mirrorpilot start <serial> --show screen\|second-screen\|camera`, `--camera-facing front\|back`, `--display-size 1920x1080`, `--h265`/`--no-h265`, `--lock-on-close`/`--no-lock-on-close` |
@@ -491,6 +492,8 @@ Everything stays on your PC. The data folder keeps its ADB Mirror name so upgrad
 | Tap picture images / game key sets | `…\adb-mirror\pictures\`, `…\adb-mirror\keymaps.json` |
 | Agent pause, permissions, activity log | `…\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Mirror sessions and per-phone scrcpy logs | `…\adb-mirror\sessions.json`, `…\adb-mirror\logs\<serial>.log` |
+| App log (errors, failed starts, finished automation runs; 1 MB, one older copy) | `…\adb-mirror\logs\app.log`, `app.log.1` |
+| Crash reports | `…\adb-mirror\logs\crash-<date>-<time>.txt` |
 | Window size and theme | `%APPDATA%\ADB Mirror\` |
 | Screenshots | `%USERPROFILE%\Pictures\ADB Mirror\` |
 
@@ -551,6 +554,11 @@ Cut out a tighter box around just the button (no changing text or background), f
 Nothing was deleted. Click **Open folder** on the banner: the old file is there as `config.json.unreadable-…` or `automations.json.unreadable-…`. Fix it (or attach it to a bug report) and rename it back while MirrorPilot is closed. For automations, `automations.backup.json` holds the version before your last save.
 </details>
 
+<details><summary><b>MirrorPilot closed unexpectedly, or a button stopped working.</b></summary>
+
+MirrorPilot saves a crash report in the data folder's `logs` folder and shows it once on the next start (**Open report**, **Copy report**). Settings › Diagnostics › **Copy report** copies versions, phone counts and the last 50 lines of `logs\app.log`, with serials, names and Wi-Fi addresses replaced; from the command line, `mirrorpilot doctor --report`. Attach both to a [bug report](https://github.com/Kokfu/mirrorpilot/issues/new/choose).
+</details>
+
 <details><summary><b>How many phones can it handle?</b></summary>
 
 We measured up to 3 phones. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, depending on scrcpy version and size (see [Performance](#performance)), and 4 Mbps of Wi-Fi each. For big benches use powered USB hubs or 5 GHz Wi-Fi, lower the size, or run automations without mirror windows (`mirrorpilot run`).
@@ -563,7 +571,7 @@ Not through MirrorPilot: while paused, every action is refused, and when allowed
 
 <details><summary><b>Is my data sent anywhere? Do I need to root the phone?</b></summary>
 
-No and no. There is no account and no telemetry; MirrorPilot only talks to your phones through `adb` on your PC. USB debugging is enough, and scrcpy leaves nothing installed on the phone.
+No and no. There is no account and no telemetry; MirrorPilot only talks to your phones through `adb` on your PC. The one exception is the optional update check (Settings › Updates, off by default): it only asks GitHub for the latest MirrorPilot and scrcpy version numbers and sends nothing about you or your phones. Logs and crash reports stay in the data folder unless you copy them yourself. USB debugging is enough, and scrcpy leaves nothing installed on the phone.
 </details>
 
 ---
