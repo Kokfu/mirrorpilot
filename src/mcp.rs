@@ -610,12 +610,7 @@ fn call_tool_scoped(
                 .ok_or("Missing 'name'")?;
             let repeat = args.get("repeat").and_then(|v| v.as_u64()).map(|n| n as u32);
             let list = load_automations();
-            let q = name.trim().to_ascii_lowercase();
-            let auto = list
-                .iter()
-                .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
-                .or_else(|| list.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)))
-                .ok_or_else(|| format!("Automation '{name}' not found"))?;
+            let auto = crate::automation::find_automation(&list, name)?;
             let mut serials = extract_serials(args)?;
             if !has_explicit_serials(args) && !auto.excluded_serials.is_empty() {
                 serials.retain(|s| !auto.excluded_serials.contains(s));

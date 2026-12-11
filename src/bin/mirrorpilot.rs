@@ -140,7 +140,7 @@ enum Commands {
 
     /// Run a saved no-code automation by name or ID across online/selected devices
     Run {
-        /// Automation name (case-insensitive) or ID
+        /// Automation ID or name (any case); part of a name works when only one automation fits
         name: String,
         /// Override how many times to repeat the automation
         #[arg(long)]
@@ -1130,19 +1130,14 @@ fn run() -> ExitCode {
             serials,
         } => {
             let list = load_automations();
-            let q = name.trim().to_ascii_lowercase();
-            let Some(auto) = list
-                .iter()
-                .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
-                .or_else(|| {
-                    list.iter()
-                        .find(|a| a.name.to_ascii_lowercase().contains(&q))
-                })
-            else {
-                return print_err(
-                    cli.json,
-                    &format!("Automation '{name}' not found. Run '{} automations' to list them.", brand::cli_name()),
-                );
+            let auto = match adb_mirror::automation::find_automation(&list, &name) {
+                Ok(a) => a,
+                Err(e) => {
+                    return print_err(
+                        cli.json,
+                        &format!("{e} Run '{} automations' to list them.", brand::cli_name()),
+                    )
+                }
             };
 
             let all_targets = match resolve_target_serials(&serials) {
