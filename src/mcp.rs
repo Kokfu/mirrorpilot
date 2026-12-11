@@ -126,7 +126,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "serial": { "type": "string", "description": "Specific serial, or omit to mirror all online devices" },
                     "force": { "type": "boolean", "description": "Restart mirroring if already running" },
-                    "show": { "type": "string", "enum": ["screen", "second_screen", "camera"], "description": "What the window shows: the phone screen (default), a second empty screen just for the PC (scrcpy 3.0+), or a phone camera (scrcpy 2.0+, Android 12+, view only)" },
+                    "show": { "type": "string", "enum": ["screen", "second_screen", "camera"], "description": "What the window shows: the phone screen (default), a second empty screen just for the PC (scrcpy 3.0+), or a phone camera (scrcpy 2.2+, Android 12+, view only)" },
                     "h265": { "type": "boolean", "description": "Ask for H.265 video (sharper; not every phone encodes it). Omit to follow Settings" },
                     "lock_on_close": { "type": "boolean", "description": "Lock the phone when its mirror window closes. Omit to follow Settings" },
                     "camera_facing": { "type": "string", "enum": ["front", "back"], "description": "Which camera to show (only with show = camera; scrcpy 2.2+)" },

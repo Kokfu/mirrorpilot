@@ -3955,8 +3955,8 @@ mod tests {
             optional_feature_args(&o, Some((5, 0))),
             ["--video-source=camera", "--camera-facing=back"]
         );
-        // scrcpy 2.0/2.1 show the camera but can't pick which one.
-        assert_eq!(optional_feature_args(&o, Some((2, 1))), ["--video-source=camera"]);
+        // scrcpy 2.1 has no camera at all, so neither flag is passed.
+        assert!(optional_feature_args(&o, Some((2, 1))).is_empty());
         o.video_source = VideoSource::NewDisplay;
         assert_eq!(optional_feature_args(&o, Some((3, 0))), ["--new-display=1920x1080"]);
         assert!(optional_feature_args(&o, Some((2, 7))).is_empty());
