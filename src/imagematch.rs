@@ -499,6 +499,134 @@ mod tests {
         assert_eq!(&px[..4], &[100, 10, 20, 255]);
     }
 
+    /// Deterministic pseudo-random numbers (xorshift64*).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32
+        }
+    }
+
+    /// A phone-like screen: a gradient, flat and noisy boxes, and a little noise everywhere.
+    fn ui_screen(w: u32, h: u32, seed: u64) -> Gray {
+        let mut r = Rng(seed);
+        let mut v: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| ((x * 97 / w.max(1) + y * 131 / h.max(1)) % 256) as u8))
+            .collect();
+        for _ in 0..40 {
+            let (bw, bh) = (8 + r.next() % (w / 3).max(1), 8 + r.next() % (h / 6).max(1));
+            let (bx, by) = (r.next() % w.saturating_sub(bw).max(1), r.next() % h.saturating_sub(bh).max(1));
+            let (base, noisy) = (r.next() % 256, r.next() % 2 == 0);
+            for y in by..(by + bh).min(h) {
+                for x in bx..(bx + bw).min(w) {
+                    let n = if noisy { r.next() % 64 } else { 0 };
+                    v[(y * w + x) as usize] = (base + n).min(255) as u8;
+                }
+            }
+        }
+        for p in v.iter_mut() {
+            *p = p.saturating_add((r.next() % 6) as u8);
+        }
+        Gray::new(w, h, v)
+    }
+
+    fn noise(w: u32, h: u32, seed: u64) -> Gray {
+        let mut r = Rng(seed);
+        Gray::new(w, h, (0..w * h).map(|_| r.next() as u8).collect())
+    }
+
+    /// Inputs for the identical-results test, with the picture's screen short side.
+    fn golden_cases() -> Vec<(&'static str, Gray, Gray, Option<u32>)> {
+        let a = ui_screen(1080, 2400, 1);
+        let grad = Gray::new(1080, 2400, (0..2400u32).flat_map(|y| (0..1080u32).map(move |x| ((x / 5 + y / 11) % 256) as u8)).collect());
+        let small = ui_screen(240, 400, 8);
+        let pat = pattern(90, 60);
+        let mut cases = vec![
+            ("1080x2400 pasted pattern", scene(1080, 2400, 700, 1500, &pat), pat.clone(), Some(1080)),
+            ("720x1600 pasted smaller pattern", scene(720, 1600, 100, 300, &pattern(120, 90).resize(80, 60)), pattern(120, 90), Some(1080)),
+            ("1080x2400 cut 100x100", a.clone(), a.crop(400, 1300, 100, 100), Some(1080)),
+            ("1080x2400 cut 30x20 no size", a.clone(), a.crop(77, 2011, 30, 20), None),
+            ("1080x2400 noise picture", a.clone(), noise(100, 100, 99), Some(1080)),
+            ("1080x2400 flat picture", a.clone(), Gray::new(40, 40, vec![77; 1600]), Some(1080)),
+            ("720x1600 from 1080 cut", a.resize(720, 1600), a.crop(600, 200, 120, 90), Some(1080)),
+            ("720x1600 cut 80x60", ui_screen(720, 1600, 2), ui_screen(720, 1600, 2).crop(50, 900, 80, 60), Some(720)),
+            ("2400x1080 cut 150x90", ui_screen(2400, 1080, 3), ui_screen(2400, 1080, 3).crop(1700, 300, 150, 90), Some(1080)),
+            ("1600x720 cut 64x64 short 0", ui_screen(1600, 720, 4), ui_screen(1600, 720, 4).crop(10, 10, 64, 64), Some(0)),
+            ("1080x2400 gradient", grad.clone(), grad.crop(500, 1000, 100, 100), Some(1080)),
+            ("240x400 cut 10x8", small.clone(), small.crop(120, 300, 10, 8), Some(240)),
+            ("flat screen", Gray::new(300, 500, vec![128; 150_000]), noise(50, 50, 5), Some(300)),
+            ("picture bigger than screen", noise(300, 300, 6), noise(400, 50, 7), Some(300)),
+        ];
+        // Random screens with pictures cut at random spots.
+        let sizes = [(1080, 2400), (720, 1600), (2400, 1080), (1440, 3200), (500, 900)];
+        for seed in 10..20u64 {
+            let mut r = Rng(seed);
+            let (w, h) = sizes[seed as usize % sizes.len()];
+            let s = ui_screen(w, h, seed);
+            let (tw, th) = (12 + r.next() % 150, 12 + r.next() % 150);
+            let t = s.crop(r.next() % (w - tw), r.next() % (h - th), tw, th);
+            let short = [Some(w.min(h)), None, Some(w.min(h) * 3 / 2)][seed as usize % 3];
+            cases.push(("random", s, t, short));
+        }
+        cases
+    }
+
+    /// `find` must give exactly what the original code gave (position and score bits).
+    #[test]
+    fn find_results_are_unchanged() {
+        // Recorded from the code before the speed-ups (commit 12b713c).
+        let expected: &[Option<(u32, u32, u32)>] = &[
+            Some((746, 1530, 1063962444)), Some((140, 330, 1065252012)), Some((673, 1479, 1065141557)),
+            Some((160, 1152, 1059352290)), Some((609, 2072, 1039201044)), Some((90, 20, 3212836864)),
+            Some((440, 163, 1065120441)), Some((90, 930, 1065353216)), Some((1774, 345, 1065306321)),
+            Some((933, 40, 1064663365)), Some((729, 1389, 1065326359)), Some((125, 304, 1065353215)),
+            Some((122, 25, 3212836864)), None, Some((694, 1668, 1054794964)),
+            Some((129, 1508, 1064742879)), Some((847, 799, 1058951846)), Some((1065, 325, 1065273678)),
+            Some((41, 589, 1065247563)), Some((994, 1609, 1065102997)), Some((500, 1381, 1065347167)),
+            Some((696, 704, 1065080149)), Some((190, 1886, 1065168903)), Some((470, 411, 1065039705)),
+        ];
+        let cases = golden_cases();
+        assert_eq!(cases.len(), expected.len());
+        for ((name, s, t, short), want) in cases.iter().zip(expected) {
+            let got = find(s, t, *short).map(|f| (f.x, f.y, f.score.to_bits()));
+            assert_eq!(got, *want, "{name}");
+        }
+    }
+
+    /// `cargo test --release bench_find -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_find() {
+        let median_ms = |f: &mut dyn FnMut()| {
+            let mut t: Vec<f64> = (0..30)
+                .map(|_| {
+                    let s = std::time::Instant::now();
+                    f();
+                    s.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            t.sort_by(f64::total_cmp);
+            t[15]
+        };
+        let big = ui_screen(1080, 2400, 1);
+        let mid = ui_screen(720, 1600, 2);
+        let cases = [
+            ("1080x2400, 100x100", &big, big.crop(400, 1300, 100, 100), 1080),
+            ("720x1600, 80x80", &mid, mid.crop(300, 700, 80, 80), 720),
+            ("1080x2400, 30x20 (work 0.6)", &big, big.crop(77, 2011, 30, 20), 1080),
+        ];
+        for (name, s, t, short) in &cases {
+            let ms = median_ms(&mut || {
+                std::hint::black_box(find(s, t, Some(*short)));
+            });
+            println!("find {name}: median {ms:.2} ms");
+        }
+    }
+
     #[test]
     fn picture_names_are_safe_file_names() {
         assert_eq!(clean_picture_name("  Claim / reward?.png "), "Claim _ reward__png");
