@@ -174,6 +174,11 @@ fn record_activity_in(dir: &Path, entry: &ActivityEntry) {
     }
 }
 
+/// The activity log file (for callers that only re-read it when it changed).
+pub fn activity_file() -> PathBuf {
+    app_data_dir().join(ACTIVITY_FILE)
+}
+
 /// Newest first. Lines that don't parse are skipped.
 pub fn recent_activity(limit: usize) -> Vec<ActivityEntry> {
     recent_activity_in(&app_data_dir(), limit)

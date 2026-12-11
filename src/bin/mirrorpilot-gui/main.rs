@@ -256,8 +256,9 @@ impl MirrorApp {
 
         thread::spawn(move || {
             let evt_tx = evt_tx_worker;
-            // What the last refresh reported, to repaint only when that changes.
-            let mut last_shown: Option<String> = None;
+            // A hash of what the last refresh reported, to repaint only when that changes
+            // (a hash, so no extra copy of the device notes is kept).
+            let mut last_shown: Option<u64> = None;
             // Sends the refresh; true when it differs from the last one.
             let mut emit_refresh = |tx: &Sender<WorkerEvent>| {
                 let devices = list_devices();
@@ -266,7 +267,8 @@ impl MirrorApp {
                 let scrcpy_ready = find_scrcpy().is_some();
                 let scrcpy_version = adb_mirror::scrcpy_version();
                 // DeviceInfo has no PartialEq, so compare the Debug text (maps sorted).
-                let shown = format!(
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&format!(
                     "{:?}",
                     (
                         &devices,
@@ -277,8 +279,9 @@ impl MirrorApp {
                         scrcpy_ready,
                         scrcpy_version,
                     )
-                );
-                let changed = last_shown.as_ref() != Some(&shown);
+                ), &mut hasher);
+                let shown = std::hash::Hasher::finish(&hasher);
+                let changed = last_shown != Some(shown);
                 last_shown = Some(shown);
                 let _ = tx.send(WorkerEvent::Devices {
                     devices,

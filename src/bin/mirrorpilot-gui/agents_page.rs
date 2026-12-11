@@ -84,8 +84,8 @@ impl AgentsUi {
         self.clients = agents::connected_clients();
         // The activity log (up to 64 KB) is read again only when its size or time
         // changed. A read that found nothing (missing file, failed read) is always
-        // repeated. The file name is the one `agents.rs` writes.
-        let stamp = file_stamp(&app_data_dir().join("agent_activity.jsonl"));
+        // repeated.
+        let stamp = file_stamp(&agents::activity_file());
         if stamp.is_none() || stamp != self.activity_stamp {
             self.activity = agents::recent_activity(40);
             self.activity_stamp = if self.activity.is_empty() { None } else { stamp };
