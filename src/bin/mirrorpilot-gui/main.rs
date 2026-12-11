@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod agents_page;
 mod automations;
+mod backup_ui;
 mod devices;
 mod icons;
 mod mark_raster;
@@ -221,6 +222,8 @@ struct MirrorApp {
     /// Saved pictures for "Tap picture" steps, and the cut-out window when open.
     pictures: Vec<String>,
     picture_cap: Option<pictures::PictureCapture>,
+    /// Settings › Backup: file dialogs in progress and the restore window.
+    backup_ui: backup_ui::BackupUi,
     /// Live previews on device cards (Settings > Appearance), refreshed one phone at a time.
     previews: HashMap<String, egui::TextureHandle>,
     preview_last: HashMap<String, Instant>,
@@ -708,6 +711,7 @@ impl MirrorApp {
             renaming_profile: None,
             pictures: adb_mirror::imagematch::list_pictures(),
             picture_cap: None,
+            backup_ui: backup_ui::BackupUi::default(),
             previews: HashMap::new(),
             preview_last: HashMap::new(),
             preview_busy: false,
@@ -1088,6 +1092,7 @@ impl eframe::App for MirrorApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_events();
         self.picture_capture_window(ctx);
+        self.backup_window(ctx);
 
         // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time
         if self.sync_ctrl.is_recording() {
