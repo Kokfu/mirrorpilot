@@ -15,15 +15,15 @@ Line numbers refer to `b0272f5`.
 | :-- | :-- | :-- | :-- |
 | S1 | High | Pausing agents or changing permissions doesn't stop an agent's automation that is already running; `repeat` is unbounded | Fixed (`fe96a11`) |
 | S2 | Medium | `install_apk` accepts any path, including UNC/WebDAV (leaks the NTLM hash, probes for files) | Fixed (`fe96a11`) |
-| S3 | Medium | The fast-input forward and `monkey --port` are left running after MirrorPilot closes, open to anyone | Planned (batch C) |
-| S4 | Low | Predictable fast-input port, which a web page can reach; port picking can silently steal another phone's forward | Planned (batch C) |
+| S3 | Medium | The fast-input forward and `monkey --port` are left running after MirrorPilot closes, open to anyone | Fixed (`112a8d2`) |
+| S4 | Low | Predictable fast-input port, which a web page can reach; port picking can silently steal another phone's forward | Fixed (`112a8d2`) |
 | S5 | Low | `run_automation` ignores the "Control phones" switch; an empty or partial name runs some automation | Fixed (`fe96a11`, `17a7433`) |
 | S6 | Low | The activity log can be hidden (test client name) or bloated (unbounded fields) | Fixed (`fe96a11`) |
 | S7 | Low | Unticking the last allowed phone silently means "all phones" | Fixed (`17a7433`) |
 | S8 | Low | `list_automations` shows serials of phones outside the allow-list and the text of TypeText steps; `doctor` counts all phones | Deferred |
 | S9 | Low | A PIN or note is saved in plain text when DPAPI fails, or when the typed text starts with `dpapi:` | Fixed (`977866f`) |
-| S10 | Low | "Copy PIN" puts the PIN on the clipboard, into clipboard history and the cloud clipboard | Planned (batch C) |
-| S11 | Low | The CLI takes PINs as arguments, so they end up in PowerShell history | Planned (batch C) |
+| S10 | Low | "Copy PIN" puts the PIN on the clipboard, into clipboard history and the cloud clipboard | Fixed (`a2f394d`) |
+| S11 | Low | The CLI takes PINs as arguments, so they end up in PowerShell history | Fixed (`3dddb7c`) |
 | S12 | Low | UI dumps (full screen text) are left on the phone at one fixed path, and concurrent callers race on it | Fixed (`977866f`) |
 | S13 | Low | The PATH search accepts empty or relative entries, so scrcpy can run an `adb.exe` from the current folder | Fixed (`977866f`) |
 | S14 | Low | The data folder falls back to a shared temp path, or a relative path | Fixed (`977866f`) |
@@ -31,7 +31,7 @@ Line numbers refer to `b0272f5`.
 | S16 | Low | A crafted saved picture causes a huge allocation or `u32` overflow in the matcher | Fixed (`bb2f0e8`) |
 | S17 | Low | Wireless setup trusts the IP the phone reports and copies the saved PIN to it | Partly fixed (`977866f`) |
 | S18 | Low | Hardening: package names can start with `-`; tabs and control characters in typed text; `u32` overflow in centre maths | Fixed (`977866f`) |
-| S19 | Info | `uninstall.ps1`'s recursive data delete has no guard rails | Planned (batch C) |
+| S19 | Info | `uninstall.ps1`'s recursive data delete has no guard rails | Fixed (`9205c97`) |
 | S20 | Info | `extra_args` from `config.json` reach scrcpy unchanged (`--record=<any file>`) | Accepted |
 | S21 | Info | A missing `agent_permissions.json` means everything is allowed | Accepted (documented) |
 | S22 | Info | Recording keystrokes saves typed passwords in plain text in `automations.json` | Deferred |
@@ -89,6 +89,8 @@ Line numbers refer to `b0272f5`.
   - In `Drop`, also stop monkey on the phone.
   - At start, clear leftover forwards in MirrorPilot's port range.
 
+- **Status: fixed in `112a8d2`.** `sync::shutdown()` drops every worker, so each connection's `Drop` sends `quit`, kills the adb child, removes the forward and stops monkey on the phone. It waits at most about 2 s. The GUI calls it from `on_exit` and again after `run_native` returns. Before the first fast input of a run, leftover forwards to `tcp:1080` in MirrorPilot's port range are removed. Checked on the `emulator-5554` test emulator with the ignored test `shutdown_closes_fast_input`: no forward and no monkey were left, 3 runs out of 3. **Not covered:** a hard kill of the GUI (Task Manager) still leaves the channel open until the next start, which cleans it up. A job object would close that gap.
+
 ### S4: Predictable fast-input port and silent rebind (Low)
 
 - **Where:** `src/sync.rs:872-884`. The port is `28600 + hash(serial) % 300`. If no port in the range is free, it returns one anyway, and `adb forward` without `--no-rebind` silently moves an existing forward to the other phone.
@@ -96,6 +98,8 @@ Line numbers refer to `b0272f5`.
   - Monkey's line protocol ignores HTTP headers as unknown commands, so a web page can `fetch()` `press …`/`tap …` lines to all 300 ports whenever monkey has no client (after S3, or during the connect window).
   - When the range is full, Group Control input meant for phone A goes to phone B.
 - **Fix:** pick a random free port, pass `--no-rebind`, and give up (fall back to `adb shell input`) instead of reusing a busy port.
+
+- **Status: fixed in `112a8d2`.** The port range is 28600–29599, the search starts at a random point, there's no reuse when the range is full (fast input falls back to `adb shell input`), and the forward uses `--no-rebind`.
 
 ### S5: `run_automation` ignores "Control phones" (Low)
 
@@ -152,6 +156,8 @@ Line numbers refer to `b0272f5`.
   - Set the clipboard through Win32 with the `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0` and `CanUploadToCloudClipboard=0` formats.
   - Clear it after 30 s if it still holds the PIN.
 
+- **Status: fixed in `a2f394d`.** The PIN is set through Win32 with the three privacy formats and cleared after 30 s if it's still on the clipboard. Checked once on the real clipboard with the ignored test `sets_private_text_and_clears_it`. **Limit:** if the app closes less than 30 s after a copy, the PIN isn't cleared.
+
 ### S11: CLI PINs end up in shell history (Low)
 
 - **Where:** `src/bin/mirrorpilot.rs:71-79` (`note <serial> <text>`) and `:317-320` (`unlock --pin <PIN>`).
@@ -159,6 +165,8 @@ Line numbers refer to `b0272f5`.
 - **Fix:**
   - Add `--pin-stdin` and `note --stdin`, which read one line from stdin.
   - Keep the old forms working, but say in `--help` that they're saved in shell history.
+
+- **Status: fixed in `3dddb7c`.** `mirrorpilot broadcast unlock --pin-stdin` and `mirrorpilot note <serial> --stdin` read the PIN or note from standard input. The old forms still work, and `--help` warns that they end up in shell history.
 
 ### S12: UI dumps left on the phone (Low)
 
@@ -219,6 +227,8 @@ Line numbers refer to `b0272f5`.
 - **Where:** `uninstall.ps1:99-101` runs `Remove-Item $d -Recurse -Force` on `-DataDir` and `-WindowStateDir` without checking the path.
 - **Exploit:** a mistyped `-DataDir C:\Users\me` deletes the whole profile after the "YES" prompt.
 - **Fix:** delete only when the folder's leaf name is one of MirrorPilot's own data folder names and it is under `%LOCALAPPDATA%` or `%APPDATA%`. Otherwise refuse with a message.
+
+- **Status: fixed in `9205c97`.** Data is deleted only from folders named `adb-mirror`, `MirrorPilot` or `ADB Mirror` that are inside `%LOCALAPPDATA%` or `%APPDATA%` and aren't links. Anything else is refused before anything changes. Tested against temp folders only.
 
 ### S20: `extra_args` from config reach scrcpy unchanged (Info, accepted)
 

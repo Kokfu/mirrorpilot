@@ -22,6 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Shared pictures can't exhaust memory.** A picture from someone else's automation could claim a tiny screen size and make **Tap picture** build a picture gigabytes large. The recorded size is now kept in a sensible range, and a picture bigger than the screen is skipped before any work is done.
 - **Wi-Fi setup checks the phone's address.** **Switch to Wi-Fi** only accepts a real IPv4 address from the phone.
 - **Tighter input checks.** App names can't start with `-`, typed text turns tabs into spaces and drops other control characters, and positions from unusual screen layouts can't overflow.
+- **Group Control's fast input closes when MirrorPilot closes.** Its adb connection, local port and the input service on the phone used to stay open after you quit, and any app on the phone or program on the PC could then tap and type on it without a password. Closing the app now ends all three, and anything a crash left behind is cleaned up the next time Group Control starts.
+- **Fast input uses an unpredictable port and never takes over a busy one.** If no port is free, that phone uses the slower input instead of borrowing another phone's connection.
+- **Copied PINs stay on this PC.** **Copy PIN / note** keeps the PIN out of Windows clipboard history (Win+V) and cloud clipboard sync, and clears it after 30 seconds if you haven't copied anything else.
+- **Keep PINs out of your shell history.** `mirrorpilot broadcast unlock --pin-stdin` and `mirrorpilot note <serial> --stdin` read the PIN or note from the keyboard or a pipe. The old forms still work, but `--help` warns that PowerShell saves them in its history file.
+- **The uninstaller only deletes MirrorPilot's own data.** `uninstall.ps1 -RemoveData` refuses a `-DataDir` or `-WindowStateDir` that isn't a MirrorPilot data folder inside `%LOCALAPPDATA%` or `%APPDATA%`, before changing anything.
 
 ## [0.8.0] - 2026-12-11
 
