@@ -305,11 +305,9 @@ impl KeyProfile {
                 KeyRef::Gesture(self.gestures.len() - 1)
             }
             KeyKind::Pad => {
-                // Arrows when WASD is already used by another pad.
-                let wasd_used = self
-                    .gestures
-                    .iter()
-                    .any(|g| matches!(g.kind, GestureKind::Pad { keys: PadKeys::Wasd, .. }));
+                // Arrows when another key already uses W, A, S or D.
+                let wasd = PadKeys::Wasd.vks();
+                let wasd_used = self.all_refs().into_iter().any(|r| self.vks_of(r).iter().any(|v| wasd.contains(v)));
                 self.gestures.push(gesture(GestureKind::Pad {
                     keys: if wasd_used { PadKeys::Arrows } else { PadKeys::Wasd },
                     radius: DEFAULT_PAD_RADIUS,
@@ -950,13 +948,26 @@ mod tests {
     #[test]
     fn clashes_are_found() {
         let mut p = KeyProfile::new("t");
+        let pad = p.add(KeyKind::Pad, 0.2, 0.7, None, false);
         let a = p.add(KeyKind::Tap, 0.1, 0.1, None, false);
         p.set_key(a, 0x57, "W".into());
-        let pad = p.add(KeyKind::Pad, 0.2, 0.7, None, false);
         let b = p.add(KeyKind::Tap, 0.5, 0.5, None, false);
         assert_eq!(p.clashes(pad), vec![a]);
         assert_eq!(p.clashes(a), vec![pad]);
         assert!(p.clashes(b).is_empty(), "no key yet clashes with nothing");
+    }
+
+    #[test]
+    fn new_pad_avoids_keys_in_use() {
+        let mut p = KeyProfile::new("t");
+        let pad = p.add(KeyKind::Pad, 0.2, 0.7, None, false);
+        assert_eq!(p.vks_of(pad), PadKeys::Wasd.vks().to_vec(), "WASD when free");
+        let mut q = KeyProfile::new("t");
+        let a = q.add(KeyKind::Hold, 0.1, 0.8, None, false);
+        q.set_key(a, 0x41, "A".into());
+        let pad = q.add(KeyKind::Pad, 0.2, 0.7, None, false);
+        assert_eq!(q.vks_of(pad), PadKeys::Arrows.vks().to_vec(), "arrows when A is taken");
+        assert!(q.clashes(pad).is_empty());
     }
 
     #[test]
