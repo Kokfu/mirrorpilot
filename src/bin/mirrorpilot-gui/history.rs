@@ -153,6 +153,30 @@ impl HistoryUi {
     }
 }
 
+/// The Steps / History switch for the Automations top bar (laid out right to left).
+/// It gets a box just its own size: in a right-to-left row the switch would otherwise
+/// stretch its frame across the whole bar.
+pub(super) fn view_switch(ui: &mut egui::Ui, p: &theme::Palette, show_history: &mut bool) {
+    let items = [(false, "Steps"), (true, "History")];
+    let text_w: f32 = items
+        .iter()
+        .map(|(_, label)| {
+            ui.fonts(|f| {
+                f.layout_no_wrap(label.to_string(), theme::strong(12.5), p.text)
+                    .size()
+                    .x
+            })
+        })
+        .sum();
+    // Per item 24 px padding, 2 px between items, 3 px margin and 1 px border each side.
+    let width = text_w + 24.0 * items.len() as f32 + 2.0 + 8.0 + 2.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 36.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| devices::segmented(ui, p, show_history, &items),
+    );
+}
+
 fn outcome_tone(o: Outcome) -> Tone {
     match o {
         Outcome::Passed => Tone::Live,
@@ -604,7 +628,7 @@ fn run_row(ui: &mut egui::Ui, p: &theme::Palette, r: &RunRecord, selected: bool)
     let sub = format!(
         "{} · {} · {} · {} · {}",
         r.outcome.label(),
-        history::time_label(r.started_ms),
+        history::short_time_label(r.started_ms),
         r.started_by_label(),
         history::duration_label(r.duration_ms()),
         phones

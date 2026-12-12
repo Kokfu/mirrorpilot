@@ -83,7 +83,13 @@ Unchanged within noise: nothing of the history runs until a run ends or the view
 ## In the app
 
 - The release GUI ran with 3 fake phones (`scripts/demo/Start-DemoGui.ps1`, throwaway profile in the session scratch folder) while CLI runs wrote the history next to it. CLI runs against the fake phones recorded per-phone failures (a `wait_text` timeout naming one phone, a picture step failing all three) and picked up only the screenshot files whose time fell inside the run (a file stamped one second before the start was left out).
-- **Not checked by eye: the History view itself** (list, details, thumbnails, Run again, Clear). Computer use was held by another session for the whole session, and capturing the window with `PrintWindow` plus posted mouse messages didn't give a live picture of the egui window. It compiles, clippy is clean, and the data it shows is covered by the tests above. Still to do: open **Automations › History** with the demo profile (and a ~1 MB history from `Fill-History.py`-style padding), check the layout at 150% scaling, a thumbnail, **Run again**, **Copy report** and **Clear history**, and measure private memory with the view open and after leaving it.
+- **The History view, checked by eye** with the release GUI, 3 fake phones and the demo profile, at 150% display scaling:
+  - With 609 recorded runs (a 790 KB file): the run list scrolls, the filters and **Failed or stopped only** work, and picking a run shows each phone's result, its failed step and a screenshot thumbnail.
+  - **Copy report** put the Markdown report on the clipboard, with phone nicknames.
+  - **Run again** started the run on the same three phones and switched to Steps to show its progress. The new run was recorded as started by "You".
+  - **Clear history** asked first ("Forget all 604 recorded run(s)? ..."), then emptied the list and showed the empty-list hint.
+  - Two layout faults found and fixed: the Steps / History switch stretched its frame across the whole top bar, and the date in each run row pushed the phone count off the end. The switch now gets a box its own size, and rows use a short date (`12 Dec 16:42`; the year only for older runs).
+- **Memory with the view open** (same 790 KB history, private bytes): 42.2 MiB just after start, 53.4 MiB with History open and three thumbnails, 51.3 MiB a few seconds after going back to Steps. About 2 MiB is spent while the view is open and given back when you leave it.
 
 
 ## Left over

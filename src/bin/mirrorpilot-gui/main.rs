@@ -1367,8 +1367,7 @@ impl eframe::App for MirrorApp {
                 Page::Automations => {
                     let mut show_history = self.history_ui.open;
                     shell::top_bar(ui, &p, "Automations", |ui| {
-                        let views = [(false, "Steps"), (true, "History")];
-                        devices::segmented(ui, &p, &mut show_history, &views);
+                        history::view_switch(ui, &p, &mut show_history);
                     });
                     if show_history != self.history_ui.open {
                         if show_history {

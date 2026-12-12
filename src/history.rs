@@ -601,17 +601,34 @@ pub fn duration_label(ms: u64) -> String {
     }
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Local (year, month, day, hour, minute, second) of a Unix time in ms.
+fn local_parts(unix_ms: u64) -> (i64, u32, u32, u64, u64, u64) {
+    let secs = (unix_ms / 1000) as i64 + local_offset_secs(unix_ms / 1000);
+    crate::applog::utc_parts(secs.max(0) as u64)
+}
+
 /// Local date and time, like `12 Dec 2026 14:03:09`.
 pub fn time_label(unix_ms: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let secs = (unix_ms / 1000) as i64 + local_offset_secs(unix_ms / 1000);
-    let (y, m, d, h, mi, s) = crate::applog::utc_parts(secs.max(0) as u64);
+    let (y, m, d, h, mi, s) = local_parts(unix_ms);
     format!(
         "{d} {} {y} {h:02}:{mi:02}:{s:02}",
         MONTHS[(m as usize).clamp(1, 12) - 1]
     )
+}
+
+/// Short local time for lists: `12 Dec 14:03` this year, `12 Dec 2025` before.
+pub fn short_time_label(unix_ms: u64) -> String {
+    let (y, m, d, h, mi, _) = local_parts(unix_ms);
+    let month = MONTHS[(m as usize).clamp(1, 12) - 1];
+    if y == local_parts(now_ms()).0 {
+        format!("{d} {month} {h:02}:{mi:02}")
+    } else {
+        format!("{d} {month} {y}")
+    }
 }
 
 /// Seconds to add to UTC for local time at `unix` (summer time included).
