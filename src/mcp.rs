@@ -1305,7 +1305,7 @@ mod tests {
         }))
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
 
         // Notifications must not emit a response
         assert!(handle_jsonrpc_request(&json!({
