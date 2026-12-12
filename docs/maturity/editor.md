@@ -106,16 +106,62 @@ users.
 - New GUI tests (`edit_history.rs`): one undo step per change, typing in one field is one
   step, focus then typing still makes a step, redo cleared by a new change, the 50-step bound,
   separate histories per automation.
-- In the running app (demo profile with the fake adb/scrcpy from `scripts/demo`, `LOCALAPPDATA`
-  pointed at a scratch folder): see "In the app" below.
+- `mirrorpilot run` (debug build, fake adb, scratch `LOCALAPPDATA`) on an automation with a
+  step turned off: the log line reads `Wait 400ms -> Turned off: skipped`, and the fake adb's
+  call log has no command for it.
+
+### In the app
+
+Release build, `scripts/demo` fake phones (2), `LOCALAPPDATA` in a scratch folder, 150 %
+display scaling, driven with mouse and keyboard:
+
+- Unticking a step greys it out with an **Off** label; **Ctrl+Z** turned it back on, and
+  **Redo** became available.
+- Typing three letters into a step's box, then **Esc** and **Ctrl+Z**, took all three back
+  in one step; the new typing had cleared Redo.
+- Dragging step 1 by its handle showed the drop line (indented inside the If) and a
+  "1. Press Button" label at the pointer, faded the card, and dropped it inside the If
+  block (renumbered, indented). **Ctrl+Z** put it back.
+- **▶ › Run this step on 2 phones** on a Type step: Last run showed only that step,
+  "OK on 2/2 device(s)", and the toast "Completed … (1 step(s))".
+- **▶ › Run from here** on a 1.5 s Wait: the editor showed "Running: round 1 of 1 · step 9";
+  **Stop** ended it ("Stopped … after 0 step(s)"). Undo and Redo were greyed during the run.
+- A full run logged the step that is off as *Turned off: skipped*. Unticking the If greyed
+  its whole block (steps inside show **Off** with their own tick still set); the next run
+  logged *Turned off: skipped, with the steps up to its End if* and "Completed (4 step(s))".
+- The saved `automations.json` had `"enabled": false` on those two steps only, and
+  `automations.for-0.7.json` left the If block out.
+- The unchanged build opened the same file and showed the steps that are off as normal steps
+  (it ignores the field), as 0.8 will.
 
 ## Performance
 
-See the numbers below. Nothing runs while the editor is idle: no thread, timer or repaint
+Release builds (`cargo build --release`, fat LTO), same PC, measured back to back. The PC
+was busy (six other sessions building and running apps), so CPU numbers are noisy.
+
+| | Before (`9459517`) | After | Change |
+| :-- | --: | --: | --: |
+| `mirrorpilot-gui.exe` | 4,103,168 B | 4,090,880 B | −12,288 B |
+| `mirrorpilot.exe` | 2,129,408 B | 2,088,960 B | −40,448 B |
+| `adb-mirror.exe` + `adb-mirror-gui.exe` | 760,320 B | 760,320 B | 0 |
+| **Programs, total** | **6,992,896 B (6.67 MiB)** | **6,926,848 B (6.61 MiB)** | **−66,048 B (−0.9 %)** |
+| GUI idle private memory, 1 fake phone (`Measure-Idle.ps1`, 2 runs) | 44.98 / 44.77 MiB | 44.85 / 46.01 MiB | within noise |
+| GUI idle CPU, 1 fake phone, visible (2 runs) | 1.09 / 1.33 % | 1.41 / 1.02 % | within noise |
+| GUI idle threads | 11 / 12 | 13 / 11 | within noise |
+| adb calls while idle | 0.45 /s | 0.45–0.50 /s | unchanged |
+
+The programs got slightly smaller although code was added; I didn't dig into why (fat LTO
+inlines and lays out code differently when the runner changed shape). The size didn't go
+up, which is what matters here.
+
+Nothing runs while the editor is idle: no thread, timer or repaint
 was added. The only per-frame work, while the Automations page is drawn, is two comparisons
 of the selected automation with its last copy (a few small structs), and a copy of it after
 each change. The runner adds one `steps_off` pass (a `Vec<bool>`) per run. Mirroring and
-Group Control input are not touched.
+Group Control input are not touched (`sync.rs`, `lib.rs` unchanged), and start-up adds
+nothing but reading `"enabled"` while parsing `automations.json`. The undo history holds at
+most 50 copies of one automation each (a few KB per copy for a typical automation), only
+for automations edited since the app started.
 
 ## Left over
 
@@ -124,3 +170,9 @@ Group Control input are not touched.
 - "Run from here" runs one round, ignoring **Repeat**.
 - MCP `run_automation` with a step turned off was checked through the shared runner's tests,
   not by calling the MCP server.
+- Ctrl+Z / Ctrl+Y aren't blocked while the **Settings › Backup** window is open over the
+  Automations page (they are while the picture cut-out window is open).
+- Letting go of a dragged step anywhere (even above the list) moves it to the nearest gap;
+  **Esc** cancels.
+- The If-text check in the demo fails with the fake adb (it has no screen text to read);
+  that is the fake's limit, not this change.
