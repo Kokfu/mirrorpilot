@@ -4,6 +4,7 @@ use super::*;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{Btn, Kind};
+use adb_mirror::ocr::OcrMode;
 /// Each automation's last run, step by step, so the "Last run" panel shows the selected
 /// automation's own run (or nothing), not whichever ran last.
 #[derive(Default)]
@@ -1241,6 +1242,30 @@ fn now_ms_id() -> u128 {
         .unwrap_or(0)
 }
 
+/// "Screenshot text: Auto / Always / Never" for a text step; true when it changed.
+fn ocr_picker(ui: &mut egui::Ui, id: impl std::hash::Hash, ocr: &mut OcrMode) -> bool {
+    const TIP: &str = "Read text from a screenshot when Android's screen text doesn't have it, \
+        using Windows' own offline text recognition. For games and apps whose text Android can't \
+        see (Flutter, Canvas).";
+    let mut changed = false;
+    ui.label(egui::RichText::new("screenshot").color(theme::cur().faint))
+        .on_hover_text(TIP);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(ocr.label())
+        .width(64.0)
+        .show_ui(ui, |ui| {
+            for mode in OcrMode::ALL {
+                changed |= ui
+                    .selectable_value(ocr, mode, mode.label())
+                    .on_hover_text(mode.hint())
+                    .changed();
+            }
+        })
+        .response
+        .on_hover_text(format!("{TIP}\n\n{}: {}", ocr.label(), ocr.hint()));
+    changed
+}
+
 fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
     match step {
         AutomationStep::Unlock { .. } => egui::Color32::from_rgb(245, 158, 11),
@@ -1322,19 +1347,19 @@ fn add_step_groups(picture: &str) -> [AddStepGroup; 4] {
             tip: "Tap, wait for or check text on the screen",
             entries: vec![
                 (
-                    AutomationStep::TapText { query: "Continue".to_string(), exact: false },
+                    AutomationStep::TapText { query: "Continue".to_string(), exact: false, ocr: OcrMode::Auto },
                     "Taps the button or label showing this text",
                 ),
                 (
-                    AutomationStep::IfTextTap { query: "Skip".to_string(), exact: false },
+                    AutomationStep::IfTextTap { query: "Skip".to_string(), exact: false, ocr: OcrMode::Auto },
                     "Taps the text if it's on screen and carries on if it isn't: good for popups",
                 ),
                 (
-                    AutomationStep::WaitText { query: "Loaded".to_string(), timeout_secs: 12 },
+                    AutomationStep::WaitText { query: "Loaded".to_string(), timeout_secs: 12, ocr: OcrMode::Auto },
                     "Waits until this text shows on screen",
                 ),
                 (
-                    AutomationStep::IfText { query: "Claim".to_string(), exact: false, wait_secs: 3 },
+                    AutomationStep::IfText { query: "Claim".to_string(), exact: false, wait_secs: 3, ocr: OcrMode::Auto },
                     "Adds an If and its End if: the steps between them run only on the phones where the text shows within a few seconds",
                 ),
             ],
@@ -1631,7 +1656,7 @@ fn render_step_editor(
                     });
             }
         }
-        AutomationStep::TapText { query, exact } | AutomationStep::IfTextTap { query, exact } => {
+        AutomationStep::TapText { query, exact, ocr } | AutomationStep::IfTextTap { query, exact, ocr } => {
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(query)
@@ -1640,10 +1665,12 @@ fn render_step_editor(
                 )
                 .changed();
             changed |= ui.checkbox(exact, "Exact").changed();
+            changed |= ocr_picker(ui, ("ocr_cb", idx), ocr);
         }
         AutomationStep::WaitText {
             query,
             timeout_secs,
+            ocr,
         } => {
             changed |= ui
                 .add(
@@ -1659,6 +1686,7 @@ fn render_step_editor(
                         .suffix("s"),
                 )
                 .changed();
+            changed |= ocr_picker(ui, ("ocr_cb", idx), ocr);
         }
         AutomationStep::Scroll { direction } => {
             let lbl = match direction.as_str() {
@@ -1877,6 +1905,7 @@ fn render_step_editor(
             query,
             exact,
             wait_secs,
+            ocr,
         } => {
             changed |= ui
                 .add(
@@ -1891,6 +1920,7 @@ fn render_step_editor(
                 .add(egui::DragValue::new(wait_secs).range(0..=120).suffix(" s"))
                 .on_hover_text(IF_LOOK_TIP)
                 .changed();
+            changed |= ocr_picker(ui, ("ocr_cb", idx), ocr);
         }
         AutomationStep::Else => {
             ui.label(

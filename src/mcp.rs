@@ -207,13 +207,18 @@ fn all_tool_definitions() -> Value {
         },
         {
             "name": "tap_text",
-            "description": "Size-independent tap: locate a visible button/label in the UI tree on target device(s) and tap its center.",
+            "description": "Size-independent tap: locate a visible button/label in the UI tree on target device(s) and tap its center. When the UI tree has no text (games, Flutter, Canvas), it reads the text from a screenshot with Windows' offline text recognition; such taps say \"(read from a screenshot)\".",
             "inputSchema": {
                 "type": "object",
                 "required": ["query"],
                 "properties": {
                     "query": { "type": "string", "description": "Visible text or content-desc to tap" },
                     "exact": { "type": "boolean" },
+                    "read_screenshot": {
+                        "type": "string",
+                        "enum": ["auto", "always", "never"],
+                        "description": "When to also read the text from a screenshot if the UI tree doesn't have it: auto (default) only when the tree has almost no text; always; never."
+                    },
                     "serials": { "type": "array", "items": { "type": "string" } }
                 }
             }
@@ -890,8 +895,13 @@ fn call_tool_scoped(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'query'")?;
             let exact = args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ocr = match args.get("read_screenshot").and_then(|v| v.as_str()) {
+                None => crate::ocr::OcrMode::Auto,
+                Some(s) => crate::ocr::OcrMode::parse(s)
+                    .ok_or("'read_screenshot' must be \"auto\", \"always\" or \"never\"")?,
+            };
             Ok(ToolOutcome::json(
-                json!({ "results": broadcast_click_text(&serials, query, exact)? }),
+                json!({ "results": broadcast_click_text(&serials, query, exact, ocr)? }),
             ))
         }
         "tap_position" => {

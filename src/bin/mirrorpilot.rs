@@ -357,6 +357,10 @@ enum BroadcastAction {
         /// Require an exact case-insensitive match instead of substring match
         #[arg(long)]
         exact: bool,
+        /// Also read the text from a screenshot when the UI tree doesn't have it: auto (only
+        /// when the tree has almost no text, e.g. games), always or never
+        #[arg(long = "read-screenshot", default_value = "auto", value_parser = parse_ocr_mode)]
+        ocr: adb_mirror::ocr::OcrMode,
         /// Specific serials (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
@@ -401,6 +405,10 @@ enum BroadcastAction {
         /// Max wait timeout in seconds
         #[arg(long, default_value_t = 10)]
         timeout: u64,
+        /// Also read the text from a screenshot when the UI tree doesn't have it: auto (only
+        /// when the tree has almost no text, e.g. games), always or never
+        #[arg(long = "read-screenshot", default_value = "auto", value_parser = parse_ocr_mode)]
+        ocr: adb_mirror::ocr::OcrMode,
         /// Specific serials (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
@@ -771,6 +779,10 @@ fn parse_cli() -> Cli {
     }
     let matches = cmd.get_matches();
     Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
+fn parse_ocr_mode(s: &str) -> Result<adb_mirror::ocr::OcrMode, String> {
+    adb_mirror::ocr::OcrMode::parse(s).ok_or_else(|| "use auto, always or never".to_string())
 }
 
 fn main() -> ExitCode {
@@ -1248,9 +1260,10 @@ fn run() -> ExitCode {
                 BroadcastAction::ClickText {
                     query,
                     exact,
+                    ocr,
                     serials,
                 } => resolve_target_serials(&serials)
-                    .and_then(|s| broadcast_click_text(&s, &query, exact)),
+                    .and_then(|s| broadcast_click_text(&s, &query, exact, ocr)),
                 BroadcastAction::Scroll {
                     direction,
                     landscape,
@@ -1271,9 +1284,10 @@ fn run() -> ExitCode {
                     query,
                     exact,
                     timeout,
+                    ocr,
                     serials,
                 } => resolve_target_serials(&serials)
-                    .and_then(|s| broadcast_wait_text(&s, &query, exact, timeout)),
+                    .and_then(|s| broadcast_wait_text(&s, &query, exact, timeout, ocr)),
                 BroadcastAction::Unlock {
                     pin,
                     pin_stdin,

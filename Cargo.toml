@@ -64,6 +64,16 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Windows' own offline text recognition (Windows.Media.Ocr), for text steps on screens whose
+# UI tree has no text (games, Flutter, Canvas). Only the WinRT parts named here are built.
+windows = { version = "0.101", default-features = false, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
 
 [profile.release]
 opt-level = "s"
