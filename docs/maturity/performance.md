@@ -106,7 +106,7 @@ Status: **done (X)** (made by build agent X or the lead, reviewed, merged into t
 | `dce42a2`…`b81c56b` (4) | P13–P14 (`src/imagematch.rs`, `src/fastwatch.rs`) | build agent D | a test pins position and score bits of 24 cases recorded from the original code; the SSE2 cross term's bounds asserts and 32-bit lane bound checked by hand; integer integral images give the same f64 values as before; window-copy path run on the emulator's mirror window (30/30 looks from the window, same spot found) |
 | `8aa2f00`…`2c72eb8` (4) | P1–P6 (`src/bin/mirrorpilot-gui/`) | build agent A | heartbeat kept, so the 2 s poll still runs; every save path clears the "unsaved" mark; edits flushed before runs, on switching automation, in `save()` and `on_exit()` |
 | `6990615` | review fixes: the refresh comparison keeps a hash, not a text copy that included the decrypted device notes; activity file path comes from `agents::activity_file()` instead of a copied file name | lead | — |
-| (this commit) | P16 `lto = "fat"` in `Cargo.toml` | lead | no CI override of the profile; start-up and idle memory measured equal or better |
+| `848bec8` | P16 `lto = "fat"` in `Cargo.toml` | lead | no CI override of the profile; start-up and idle memory measured equal or better |
 
 `cargo build --release`, `cargo test` (60 + 4 tests, 6 ignored phone/benchmark tests) and
 `cargo clippy --all-targets` pass with no warnings on the final branch.
