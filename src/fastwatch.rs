@@ -10,7 +10,7 @@
 
 use crate::imagematch::{self, Gray, Picture, PictureMatch, Prepared, Rgb, Search, Verdict};
 use crate::sync::FastInput;
-use crate::{active_sessions, find_adb, new_hidden_command, query_screen_size};
+use crate::{active_sessions, find_adb, query_screen_size};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -391,21 +391,15 @@ pub(crate) fn same_screen(window: &Gray, real: &Gray) -> bool {
     cov / (ca * cb) >= 0.6
 }
 
-/// An uncompressed screenshot (`screencap` without `-p`) in grayscale, and in colour when
-/// `colour` is set.
+/// A screenshot over adb (raw pixels over USB, a PNG over Wi-Fi: see [`ShotFormat`]) in
+/// grayscale, and in colour when `colour` is set.
 fn adb_screen(adb: &Path, serial: &str, colour: bool) -> Result<(Gray, Option<Rgb>), String> {
-    let out = new_hidden_command(adb)
-        .args(["-s", serial, "exec-out", "screencap"])
-        .output()
-        .map_err(|e| format!("Failed to capture screen: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
+    let shot = crate::screenshot_with(adb, serial)?;
     if colour {
-        let rgb = parse_raw_screencap_rgb(&out.stdout)?;
+        let rgb = shot.rgb()?;
         Ok((rgb.to_gray(), Some(rgb)))
     } else {
-        Ok((parse_raw_screencap(&out.stdout)?, None))
+        Ok((shot.gray()?, None))
     }
 }
 
@@ -417,6 +411,34 @@ pub(crate) fn parse_raw_screencap(b: &[u8]) -> Result<Gray, String> {
 
 /// [`parse_raw_screencap`] in colour.
 pub(crate) fn parse_raw_screencap_rgb(b: &[u8]) -> Result<Rgb, String> {
+    let RawHeader { w, h, format, bytes_per_px, header } = raw_screencap_header(b)?;
+    let px = &b[header..];
+    let rgb: Vec<u8> = match (format, bytes_per_px) {
+        (_, 2) => px
+            .as_chunks::<2>().0.iter()
+            .flat_map(|c| {
+                let v = u16::from_le_bytes([c[0], c[1]]) as u32;
+                [((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3].map(|c| c as u8)
+            })
+            .collect(),
+        (5, _) => px.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0]]).collect(),
+        _ => px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect(),
+    };
+    Ok(Rgb::new(w, h, rgb))
+}
+
+/// What `screencap`'s raw header says, once checked against the number of bytes.
+pub(crate) struct RawHeader {
+    w: u32,
+    h: u32,
+    format: u32,
+    bytes_per_px: usize,
+    header: usize,
+}
+
+/// Checks a raw `screencap` (width, height, pixel format, maybe a colour space word, then
+/// the pixels) without converting the pixels.
+pub(crate) fn raw_screencap_header(b: &[u8]) -> Result<RawHeader, String> {
     let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     if b.len() < 12 {
         return Err("The phone sent no screen".to_string());
@@ -434,19 +456,7 @@ pub(crate) fn parse_raw_screencap_rgb(b: &[u8]) -> Result<Rgb, String> {
         Some(12) => 12,
         _ => return Err(format!("Unexpected screen size {w}x{h} for {} bytes", b.len())),
     };
-    let px = &b[header..];
-    let rgb: Vec<u8> = match (format, bytes_per_px) {
-        (_, 2) => px
-            .as_chunks::<2>().0.iter()
-            .flat_map(|c| {
-                let v = u16::from_le_bytes([c[0], c[1]]) as u32;
-                [((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3].map(|c| c as u8)
-            })
-            .collect(),
-        (5, _) => px.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0]]).collect(),
-        _ => px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect(),
-    };
-    Ok(Rgb::new(w, h, rgb))
+    Ok(RawHeader { w, h, format, bytes_per_px, header })
 }
 
 #[cfg(windows)]
@@ -880,7 +890,7 @@ mod tests {
 
     fn adb_shell(serial: &str, cmd: &str) -> String {
         let adb = find_adb().expect("adb");
-        let out = new_hidden_command(&adb)
+        let out = crate::new_hidden_command(&adb)
             .args(["-s", serial, "shell", cmd])
             .output()
             .expect("adb shell");

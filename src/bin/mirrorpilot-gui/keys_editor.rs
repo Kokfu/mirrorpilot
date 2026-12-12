@@ -273,8 +273,7 @@ impl MirrorApp {
                 let (tx, rx) = mpsc::channel();
                 let ctx = ui.ctx().clone();
                 thread::spawn(move || {
-                    let img = adb_mirror::screenshot_png(&serial)
-                        .and_then(|png| adb_mirror::imagematch::decode_png_rgba(&png))
+                    let img = adb_mirror::screenshot_rgba(&serial)
                         .map(|(w, h, rgba)| {
                             let (w, h, small) = adb_mirror::imagematch::shrink_rgba(w, h, &rgba, 720, 720);
                             egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &small)

@@ -9,10 +9,10 @@ use crate::{
     read_data_file, DataFile, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
-    find_ui_node_center, is_valid_png, new_hidden_command, screenshot_png, BroadcastResult,
+    find_ui_node_center, new_hidden_command, BroadcastResult,
 };
 use crate::fastwatch::{watch_and_tap_with, WatchReport};
-use crate::imagematch::{self, Gray, Picture, PictureMatch, Rgb, Search};
+use crate::imagematch::{self, Gray, Picture, PictureMatch, Search};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -787,7 +787,7 @@ fn tap_image_on(
         if cancel.load(Ordering::Relaxed) {
             return Ok(seen);
         }
-        let png = screenshot_png(serial)?;
+        let shot = crate::screenshot_with(&adb, serial)?;
         let search = Search {
             min_score: matching.threshold(),
             region: matching.region(),
@@ -796,13 +796,12 @@ fn tap_image_on(
         };
         let verdict = match colour {
             Some(want) => {
-                let (w, h, rgba) = imagematch::decode_png_rgba(&png)?;
-                let screen = Rgb::from_rgba(w, h, &rgba);
+                let screen = shot.rgb()?;
                 let search = Search { colour: Some((&screen, want)), ..search };
                 imagematch::look_for(&screen.to_gray(), &picture.gray, picture.short_side, &search)
             }
             None => {
-                let (screen, _) = imagematch::decode_png_gray(&png)?;
+                let screen = shot.gray()?;
                 imagematch::look_for(&screen, &picture.gray, picture.short_side, &search)
             }
         };
@@ -1048,18 +1047,18 @@ fn wait_for_picture_on(
     let mut looked = false;
     let mut last_err = String::new();
     loop {
+        // Raw pixels over USB, a PNG over Wi-Fi; a phone whose raw screenshot can't be read
+        // gets PNGs from the next look on.
+        let format = crate::ShotFormat::for_serial(serial);
         let mut cmd = new_hidden_command(&adb);
-        cmd.args(["-s", serial, "exec-out", "screencap", "-p"]);
+        cmd.args(["-s", serial, "exec-out"]).args(format.screencap_args());
         let screen = match output_unless_stopped(cmd, cancel) {
             Ok(None) => return Ok(false),
-            Ok(Some(out)) if out.status.success() && is_valid_png(&out.stdout) => {
-                imagematch::decode_png_gray(&out.stdout)
-            }
-            Ok(Some(_)) => Err(format!("Screenshot failed on {serial}")),
+            Ok(Some(out)) => crate::Screenshot::from_output(format, out, serial).and_then(|s| s.gray()),
             Err(e) => Err(e),
         };
         match screen {
-            Ok((screen, _)) => {
+            Ok(screen) => {
                 looked = true;
                 let shown = imagematch::find(&screen, picture, from_short_side)
                     .is_some_and(|f| f.score >= imagematch::MATCH_THRESHOLD);
@@ -2426,7 +2425,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
 
         // Pictures: a piece of the current screen shows; random noise doesn't.
-        let (screen, _) = imagematch::decode_png_gray(&screenshot_png(&serial).unwrap()).unwrap();
+        let (screen, _) = imagematch::decode_png_gray(&crate::screenshot_png(&serial).unwrap()).unwrap();
         let short = screen.w.min(screen.h);
         let piece = screen.crop(screen.w / 4, screen.h / 3, screen.w / 3, screen.h / 8);
         let t = std::time::Instant::now();

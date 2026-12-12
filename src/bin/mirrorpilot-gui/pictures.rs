@@ -7,11 +7,14 @@ use crate::widgets::{self, Btn, Kind};
 /// Longest side of the screenshot texture shown while cutting (keeps GPU memory small).
 const SHOW_MAX_SIDE: u32 = 1200;
 
+/// A screenshot as (width, height, RGBA pixels), or why it failed.
+type ShotResult = Result<(u32, u32, Vec<u8>), String>;
+
 pub(super) struct PictureCapture {
     auto_idx: usize,
     step_idx: usize,
     serial: String,
-    rx: Option<Receiver<Result<Vec<u8>, String>>>,
+    rx: Option<Receiver<ShotResult>>,
     shot: Option<Shot>,
     error: Option<String>,
     save_error: Option<String>,
@@ -53,7 +56,7 @@ impl PictureCapture {
         let (tx, rx) = mpsc::channel();
         let serial = self.serial.clone();
         thread::spawn(move || {
-            let _ = tx.send(adb_mirror::screenshot_png(&serial));
+            let _ = tx.send(adb_mirror::screenshot_rgba(&serial));
         });
         self.rx = Some(rx);
         self.shot = None;
@@ -70,8 +73,7 @@ impl PictureCapture {
             return;
         };
         self.rx = None;
-        let shown = res.and_then(|png| {
-            let (w, h, rgba) = imagematch::decode_png_rgba(&png)?;
+        let shown = res.map(|(w, h, rgba)| {
             let colour = Rgb::from_rgba(w, h, &rgba);
             let gray = colour.to_gray();
             let step = w.max(h).div_ceil(SHOW_MAX_SIDE).max(1);
@@ -85,7 +87,7 @@ impl PictureCapture {
             }
             let img = egui::ColorImage::from_rgba_unmultiplied([sw as usize, sh as usize], &small);
             let tex = ctx.load_texture("picture-capture", img, egui::TextureOptions::LINEAR);
-            Ok(Shot { gray, colour, tex })
+            Shot { gray, colour, tex }
         });
         match shown {
             Ok(s) => self.shot = Some(s),

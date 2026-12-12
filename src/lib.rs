@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -2503,6 +2503,135 @@ pub fn screenshot_png(serial: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// How a screenshot comes off the phone. Both give the same pixels. Over USB the raw pixels
+/// arrive sooner than the phone can make a PNG of them (measured 0.62 s raw against 0.89 s
+/// PNG on a 720×1612 phone); over Wi-Fi the raw pixels (10 MB at 1080×2400) take seconds, so
+/// a PNG (1.4 s against 6.4 s); on the emulator the two are about even, so a PNG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShotFormat {
+    Png,
+    Raw,
+}
+
+/// Phones whose raw screenshots couldn't be read: they get PNGs from then on.
+static RAW_UNREADABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+impl ShotFormat {
+    /// Raw over USB, a PNG otherwise (and for a phone whose raw screenshot couldn't be read).
+    pub fn for_serial(serial: &str) -> Self {
+        let raw_failed = RAW_UNREADABLE.lock().is_ok_and(|l| l.iter().any(|s| s == serial));
+        Self::for_transport(infer_transport(serial), raw_failed)
+    }
+
+    fn for_transport(transport: Transport, raw_failed: bool) -> Self {
+        if transport == Transport::Usb && !raw_failed {
+            Self::Raw
+        } else {
+            Self::Png
+        }
+    }
+
+    /// `screencap` and its arguments, for after `adb -s <serial> exec-out`.
+    pub fn screencap_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Png => &["screencap", "-p"],
+            Self::Raw => &["screencap"],
+        }
+    }
+}
+
+/// A screenshot as it came off the phone; turn it into pixels with [`Screenshot::gray`],
+/// [`Screenshot::rgb`] or [`Screenshot::rgba`].
+pub struct Screenshot {
+    pub format: ShotFormat,
+    pub bytes: Vec<u8>,
+}
+
+impl Screenshot {
+    /// Checks what `adb exec-out screencap` in `format` printed. A raw screenshot that came
+    /// through but can't be read marks the phone for PNGs from then on.
+    pub fn from_output(format: ShotFormat, out: Output, serial: &str) -> Result<Self, String> {
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() { format!("Screenshot failed for {serial}") } else { stderr });
+        }
+        match format {
+            ShotFormat::Png if !is_valid_png(&out.stdout) => {
+                return Err(format!("Screenshot failed or returned invalid PNG for {serial}"));
+            }
+            ShotFormat::Raw => {
+                if let Err(e) = fastwatch::raw_screencap_header(&out.stdout) {
+                    if let Ok(mut l) = RAW_UNREADABLE.lock() {
+                        if !l.iter().any(|s| s == serial) {
+                            l.push(serial.to_string());
+                        }
+                    }
+                    return Err(format!("Couldn't read the raw screenshot from {serial} ({e}); trying a PNG next"));
+                }
+            }
+            ShotFormat::Png => {}
+        }
+        Ok(Self { format, bytes: out.stdout })
+    }
+
+    pub fn gray(&self) -> Result<imagematch::Gray, String> {
+        match self.format {
+            ShotFormat::Raw => fastwatch::parse_raw_screencap(&self.bytes),
+            ShotFormat::Png => imagematch::decode_png_gray(&self.bytes).map(|(g, _)| g),
+        }
+    }
+
+    pub fn rgb(&self) -> Result<imagematch::Rgb, String> {
+        match self.format {
+            ShotFormat::Raw => fastwatch::parse_raw_screencap_rgb(&self.bytes),
+            ShotFormat::Png => {
+                let (w, h, rgba) = imagematch::decode_png_rgba(&self.bytes)?;
+                Ok(imagematch::Rgb::from_rgba(w, h, &rgba))
+            }
+        }
+    }
+
+    /// (width, height, 4 bytes per pixel), for showing it.
+    pub fn rgba(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        match self.format {
+            ShotFormat::Raw => {
+                let rgb = self.rgb()?;
+                Ok((rgb.w, rgb.h, rgb.to_rgba()))
+            }
+            ShotFormat::Png => imagematch::decode_png_rgba(&self.bytes),
+        }
+    }
+}
+
+/// A screenshot taken the fastest way for the phone's connection (see [`ShotFormat`]).
+pub fn screenshot(serial: &str) -> Result<Screenshot, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    screenshot_with(&adb, serial)
+}
+
+/// [`screenshot`] with adb already found. When a raw screenshot can't be read, asks once
+/// more for a PNG.
+pub fn screenshot_with(adb: &Path, serial: &str) -> Result<Screenshot, String> {
+    let take = |format: ShotFormat| {
+        let out = new_hidden_command(adb)
+            .args(["-s", serial, "exec-out"])
+            .args(format.screencap_args())
+            .output()
+            .map_err(|e| format!("Failed to capture screenshot: {e}"))?;
+        Screenshot::from_output(format, out, serial)
+    };
+    let format = ShotFormat::for_serial(serial);
+    match take(format) {
+        Err(_) if format == ShotFormat::Raw && ShotFormat::for_serial(serial) == ShotFormat::Png => take(ShotFormat::Png),
+        other => other,
+    }
+}
+
+/// The phone's screen as (width, height, RGBA pixels), for showing it.
+pub fn screenshot_rgba(serial: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    screenshot(serial)?.rgba()
+}
+
 pub fn is_valid_png(bytes: &[u8]) -> bool {
     const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     bytes.len() > 8 && bytes.starts_with(PNG_MAGIC)
@@ -4293,6 +4422,93 @@ mod tests {
         assert_eq!(infer_transport("K7ENW19708002130"), Transport::Usb);
         assert_eq!(infer_transport("192.168.68.128:5555"), Transport::Wifi);
         assert_eq!(infer_transport("emulator-5554"), Transport::Emulator);
+    }
+
+    /// What `adb exec-out screencap` printing `bytes` successfully looks like.
+    #[cfg(windows)]
+    fn ok_output(bytes: Vec<u8>) -> Output {
+        use std::os::windows::process::ExitStatusExt;
+        Output { status: std::process::ExitStatus::from_raw(0), stdout: bytes, stderr: Vec::new() }
+    }
+
+    #[test]
+    fn screenshots_are_raw_over_usb_only() {
+        assert_eq!(ShotFormat::for_transport(Transport::Usb, false), ShotFormat::Raw);
+        assert_eq!(ShotFormat::for_transport(Transport::Wifi, false), ShotFormat::Png);
+        assert_eq!(ShotFormat::for_transport(Transport::Emulator, false), ShotFormat::Png);
+        assert_eq!(ShotFormat::for_transport(Transport::Usb, true), ShotFormat::Png, "raw couldn't be read");
+        assert_eq!(ShotFormat::for_serial("192.168.68.128:5555"), ShotFormat::Png);
+        assert_eq!(ShotFormat::for_serial("emulator-5554"), ShotFormat::Png);
+        assert_eq!(ShotFormat::for_serial("USBTEST0001"), ShotFormat::Raw);
+        assert_eq!(ShotFormat::Raw.screencap_args(), ["screencap"]);
+        assert_eq!(ShotFormat::Png.screencap_args(), ["screencap", "-p"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_raw_screenshot_switches_that_phone_to_png() {
+        let serial = "USBTEST-UNREADABLE";
+        assert_eq!(ShotFormat::for_serial(serial), ShotFormat::Raw);
+        // Format 99 doesn't exist.
+        let mut bad = Vec::new();
+        for v in [1u32, 1, 99] {
+            bad.extend_from_slice(&v.to_le_bytes());
+        }
+        bad.extend_from_slice(&[0; 4]);
+        assert!(Screenshot::from_output(ShotFormat::Raw, ok_output(bad), serial).is_err());
+        assert_eq!(ShotFormat::for_serial(serial), ShotFormat::Png);
+        assert_eq!(ShotFormat::for_serial("USBTEST-OTHER"), ShotFormat::Raw, "only that phone");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn raw_and_png_screenshots_give_the_same_pixels() {
+        let rgb = [255u8, 0, 0, 10, 20, 30, 200, 200, 200];
+        // Raw: width, height, format 1 (RGBA_8888), colour space, then the pixels.
+        let mut raw = Vec::new();
+        for v in [3u32, 1, 1, 0] {
+            raw.extend_from_slice(&v.to_le_bytes());
+        }
+        for c in rgb.chunks(3) {
+            raw.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 3, 1);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+        }
+        let raw = Screenshot::from_output(ShotFormat::Raw, ok_output(raw), "USBTEST-SAME").unwrap();
+        let png = Screenshot::from_output(ShotFormat::Png, ok_output(png), "USBTEST-SAME").unwrap();
+        assert_eq!(raw.gray().unwrap(), png.gray().unwrap());
+        assert_eq!(raw.rgb().unwrap(), png.rgb().unwrap());
+        assert_eq!(raw.rgba().unwrap(), png.rgba().unwrap());
+        assert_eq!(raw.rgb().unwrap().px, rgb);
+    }
+
+    /// Needs the test emulator (never a real phone; nothing here taps):
+    /// `$env:MP_TEST_SERIAL="emulator-5554"; cargo test raw_and_png_match_on_the_emulator -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn raw_and_png_match_on_the_emulator() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        assert!(serial.starts_with("emulator-"), "only on the emulator");
+        let adb = find_adb().expect("adb");
+        let take = |format: ShotFormat| {
+            let t = std::time::Instant::now();
+            let out = new_hidden_command(&adb).args(["-s", &serial, "exec-out"]).args(format.screencap_args()).output().unwrap();
+            let shot = Screenshot::from_output(format, out, &serial).unwrap();
+            let gray = shot.gray().unwrap();
+            println!("{format:?}: {} bytes, {}x{} in {} ms", shot.bytes.len(), gray.w, gray.h, t.elapsed().as_millis());
+            gray
+        };
+        let (raw, png) = (take(ShotFormat::Raw), take(ShotFormat::Png));
+        assert_eq!((raw.w, raw.h), (png.w, png.h));
+        // Taken a moment apart: the clock may tick, nothing else should differ.
+        let same = raw.px.iter().zip(&png.px).filter(|(a, b)| a == b).count();
+        println!("{:.2}% of pixels identical", same as f64 * 100.0 / raw.px.len() as f64);
+        assert!(same * 100 >= raw.px.len() * 99);
     }
 
     #[test]

@@ -93,6 +93,11 @@ impl Rgb {
         Self::new(w, h, rgba.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect())
     }
 
+    /// 4 bytes per pixel, fully opaque (for showing it).
+    pub fn to_rgba(&self) -> Vec<u8> {
+        self.px.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect()
+    }
+
     /// The grayscale picture matching uses (same weights as [`decode_png_gray`]).
     pub fn to_gray(&self) -> Gray {
         Gray::new(self.w, self.h, self.px.as_chunks::<3>().0.iter().map(|c| luma(c[0], c[1], c[2])).collect())

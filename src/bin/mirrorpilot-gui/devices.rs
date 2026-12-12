@@ -79,8 +79,7 @@ impl MirrorApp {
                 let tx = self.preview_tx.clone();
                 let ctx = ctx.clone();
                 thread::spawn(move || {
-                    let img = adb_mirror::screenshot_png(&serial)
-                        .and_then(|png| adb_mirror::imagematch::decode_png_rgba(&png))
+                    let img = adb_mirror::screenshot_rgba(&serial)
                         .ok()
                         .map(|(w, h, rgba)| {
                             let (w, h, small) = adb_mirror::imagematch::shrink_rgba(w, h, &rgba, 80, 144);
