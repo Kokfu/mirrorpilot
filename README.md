@@ -471,6 +471,7 @@ Any other MCP app: the command is `mirrorpilot` with the single argument `mcp`. 
   - `APPROVAL_UNAVAILABLE`: MirrorPilot isn't open, so nobody can be asked. The message tells the agent to ask you to open it. It comes back at once.
 
   Only you can answer, in the MirrorPilot window: no agent tool can approve a request. With the setting off, tools and replies are exactly as before.
+- **Failures are errors.** When a tool that acts on phones worked on none of them (the app isn't installed, the text isn't on screen), the agent gets an error starting with `FAILED_ON_ALL_PHONES`, followed by each phone's reason. When it worked on some phones, the reply is a normal one and its `results` say which phones failed.
 - **Activity log.** The connected app and every call it made, with phone and result, and how you answered when you were asked. Typed text is logged only as its length.
 
 ### Example agent session

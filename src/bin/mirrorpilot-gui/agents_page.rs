@@ -896,6 +896,7 @@ fn refusal_words(note: &str) -> &'static str {
         "DENIED_BY_HUMAN" => "you said no",
         "APPROVAL_TIMEOUT" => "no answer in time",
         "APPROVAL_UNAVAILABLE" => "not asked, MirrorPilot was closed",
+        "FAILED_ON_ALL_PHONES" => "failed on every phone",
         _ => "failed",
     }
 }
