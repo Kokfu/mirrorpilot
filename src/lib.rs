@@ -4,6 +4,7 @@ pub mod backup;
 pub mod brand;
 pub mod diagnostics;
 pub mod fastwatch;
+pub mod history;
 pub mod imagematch;
 pub mod keymap;
 pub mod automation;
@@ -1933,7 +1934,7 @@ pub fn get_status() -> Result<StatusReport, String> {
     })
 }
 
-fn sanitize_filename(s: &str) -> String {
+pub(crate) fn sanitize_filename(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {

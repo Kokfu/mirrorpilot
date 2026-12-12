@@ -109,6 +109,10 @@ Open **Automations** to build routines that run on several phones at once:
    A step that isn't set up yet (no picture chosen, no text to look for, no web address) says so in red, and **`Run`** tells you the first one to fix. **Description** under the name is for a note on what the automation does.
 6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON. **Import** takes pasted JSON or a `.json` file (**`From file…`**). **`Delete`** asks before removing an automation.
 7. **When a run ends**, the message says whether every step worked, or how many failed; **Last run** below the steps shows each one. A failed step doesn't stop the run: the next step still runs. (**Skip if not seen** only decides whether a missing picture counts as failed.)
+   - **`History`** (top right) keeps every run, whoever started it: you, the schedule (**Run every**), the command line or an AI agent. Pick a run to see, for each phone, whether it passed, how long it took, the first step that failed and its message, and the screenshots the run saved. Click a small picture to open it.
+   - Filter by automation, by phone, or **Failed or stopped only**. **`Run again`** runs the automation on the same phones (those online now). **`Open folder`** shows the screenshots. **`Copy report`** copies a short report to paste into a chat or a ticket. **`Clear history`** asks first, then forgets every run; the screenshots stay where they are.
+   - Steps report on all their phones at once. When a step names the phones that went wrong (most steps do), only those phones are marked failed. When it doesn't (picture steps, Screenshot), every phone in the run is marked failed at that step.
+   - The history is `run-history.jsonl` in the data folder. It keeps the newest runs up to 1 MB (about 1,500 runs) and drops the oldest. A damaged line is skipped, never a reason to lose the rest.
 8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. `run` exits with code 0 only when every step worked: when any step failed, it exits with 1 and its `--json` reply has `"ok": false` and `failed_steps` (how many failed); without `--json` it lists the failed steps and why. Each save keeps the previous version as `automations.backup.json`.
 
 > **Going back to ADB Mirror 0.7?** 0.7 doesn't know the **Tap picture** step and would replace a file that contains one with its starter automations. Export your automations first, or copy `automations.for-0.7.json` (kept up to date by 0.8 while you use Tap picture, with those steps left out) over `automations.json` before you start 0.7.
@@ -249,6 +253,9 @@ mirrorpilot broadcast tap 0.5 0.5 --serial SERIAL1 --serial SERIAL2 --json
 # Saved no-code automations, Human Takeover lock, MCP server & GUI
 mirrorpilot automations --json
 mirrorpilot run "Browse Website & Scroll" --json
+mirrorpilot history --failed --limit 5 --json      # past runs, newest first; also --automation X, --serial S
+mirrorpilot history --report latest > run.md       # one run as a short Markdown report (or give its id)
+mirrorpilot history --clear                        # forget every recorded run (screenshots stay)
 mirrorpilot agent-pause on --json
 mirrorpilot agent-pause off --json
 mirrorpilot mcp
@@ -282,6 +289,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | Pictures for Tap picture steps | `%LOCALAPPDATA%\adb-mirror\pictures\` |
 | Game key sets | `%LOCALAPPDATA%\adb-mirror\keymaps.json` |
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
+| Automation run history (newest runs up to 1 MB) | `%LOCALAPPDATA%\adb-mirror\run-history.jsonl` |
 | Live mirror sessions | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
 | Per-phone `scrcpy` logs | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` |
 | App log (1 MB, then moved to `app.log.1`) | `%LOCALAPPDATA%\adb-mirror\logs\app.log` |

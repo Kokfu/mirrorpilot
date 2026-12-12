@@ -1,4 +1,5 @@
 use adb_mirror::automation::{detect_foreground_app, load_automations, run_automation};
+use adb_mirror::history;
 use adb_mirror::mcp::run_stdio_server;
 use adb_mirror::{
     adb_connect, adb_disconnect, adb_pair, broadcast_clear_app, broadcast_click_text,
@@ -154,6 +155,28 @@ enum Commands {
         /// Specific device serial(s) (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
+    },
+
+    /// Show past automation runs, newest first (from the app, its schedule, the CLI or AI agents)
+    History {
+        /// Only runs of this automation (its ID, or a name or part of one, any case)
+        #[arg(long)]
+        automation: Option<String>,
+        /// Only runs on this phone
+        #[arg(long = "serial")]
+        serial: Option<String>,
+        /// Only runs that failed or were stopped
+        #[arg(long)]
+        failed: bool,
+        /// How many runs to show
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print one run (its ID, or "latest") as a Markdown report
+        #[arg(long, value_name = "RUN_ID")]
+        report: Option<String>,
+        /// Forget every recorded run (screenshots stay)
+        #[arg(long, conflicts_with_all = ["automation", "serial", "failed", "report"])]
+        clear: bool,
     },
 
     /// Start the built-in Model Context Protocol (MCP) stdio server for AI clients
@@ -564,6 +587,125 @@ fn reply(mut v: serde_json::Value) -> serde_json::Value {
 
 fn pretty(v: serde_json::Value) -> serde_json::Result<String> {
     serde_json::to_string_pretty(&reply(v))
+}
+
+/// `mirrorpilot history`.
+fn run_history(
+    json_mode: bool,
+    automation: Option<String>,
+    phone: Option<String>,
+    failed_only: bool,
+    limit: usize,
+    report: Option<&str>,
+    clear: bool,
+) -> ExitCode {
+    if clear {
+        return match history::clear() {
+            Ok(()) => {
+                if json_mode {
+                    println!("{}", reply(json!({ "ok": true })));
+                } else {
+                    println!("Run history cleared.");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => print_err(json_mode, &format!("Couldn't clear the run history: {e}")),
+        };
+    }
+    let (runs, skipped) = history::load();
+    if let Some(id) = report {
+        let found = if id.eq_ignore_ascii_case("latest") {
+            runs.first()
+        } else {
+            runs.iter().find(|r| r.id == id)
+        };
+        let Some(run) = found else {
+            return print_err(
+                json_mode,
+                &format!(
+                    "No recorded run '{id}'. Run '{} history' to list them.",
+                    brand::cli_name()
+                ),
+            );
+        };
+        let text = history::markdown_report(run, str::to_string);
+        if json_mode {
+            println!(
+                "{}",
+                pretty(json!({ "ok": true, "run": run, "markdown": text })).unwrap()
+            );
+        } else {
+            print!("{text}");
+        }
+        return ExitCode::SUCCESS;
+    }
+    let filter = history::Filter {
+        automation,
+        phone,
+        failed_only,
+    };
+    let shown: Vec<&history::RunRecord> = runs
+        .iter()
+        .filter(|r| filter.matches(r))
+        .take(limit.max(1))
+        .collect();
+    if json_mode {
+        let mut body = json!({ "ok": true, "runs": shown, "recorded_runs": runs.len() });
+        if skipped > 0 {
+            body["damaged_lines_skipped"] = json!(skipped);
+        }
+        println!("{}", pretty(body).unwrap());
+        return ExitCode::SUCCESS;
+    }
+    if skipped > 0 {
+        eprintln!("Note: {skipped} damaged line(s) in the history file were skipped.");
+    }
+    if shown.is_empty() {
+        println!(
+            "{}",
+            if runs.is_empty() {
+                "No runs recorded yet."
+            } else {
+                "No runs match."
+            }
+        );
+        return ExitCode::SUCCESS;
+    }
+    for r in shown {
+        let failed_phones = r
+            .phones
+            .iter()
+            .filter(|p| p.outcome == history::Outcome::Failed)
+            .count();
+        println!(
+            "{}  {:<7}  {}  ({} by {}, {} step(s), {} phone(s){})  [{}]",
+            history::time_label(r.started_ms),
+            r.outcome.label(),
+            r.automation_name,
+            history::duration_label(r.duration_ms()),
+            r.started_by_label(),
+            r.steps_run,
+            r.phones.len(),
+            if failed_phones > 0 {
+                format!(", {failed_phones} failed")
+            } else {
+                String::new()
+            },
+            r.id
+        );
+        for p in &r.phones {
+            if let Some(f) = &p.failed {
+                println!(
+                    "    {}: step {} ({}): {}",
+                    p.serial, f.step, f.summary, f.message
+                );
+            }
+        }
+        if !r.stopped_reason.is_empty() {
+            println!("    stopped: {}", r.stopped_reason);
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn print_err(json_mode: bool, msg: &str) -> ExitCode {
@@ -1229,7 +1371,12 @@ fn run() -> ExitCode {
 
             let cancel = Arc::new(AtomicBool::new(false));
             let json_mode = cli.json;
+            let mut recorder =
+                history::Recorder::start(auto, &targets, repeat, history::StartedBy::Cli, "");
             let report = run_automation(auto, &targets, repeat, &cancel, |loop_i, step_i, summary, done| {
+                if done.is_some() {
+                    recorder.step_done();
+                }
                 if !json_mode {
                     if let Some(r) = done {
                         let mark = if r.ok { "OK" } else { "WARN" };
@@ -1237,6 +1384,8 @@ fn run() -> ExitCode {
                     }
                 }
             });
+
+            recorder.finish(&report, None);
 
             // `completed` only means "not cancelled": a run is ok when no step failed too.
             let failed: Vec<_> = report.logs.iter().filter(|l| !l.ok).collect();
@@ -1268,6 +1417,15 @@ fn run() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+
+        Commands::History {
+            automation,
+            serial,
+            failed,
+            limit,
+            report,
+            clear,
+        } => run_history(cli.json, automation, serial, failed, limit, report.as_deref(), clear),
 
         Commands::Mcp => match run_stdio_server() {
             Ok(()) => ExitCode::SUCCESS,

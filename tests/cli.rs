@@ -417,3 +417,85 @@ fn start_and_stop_a_mirror_with_the_fake_scrcpy() {
     let (_, status) = p.run_json(&["status"]);
     assert_eq!(status["status"]["sessions"].as_array().map(Vec::len), Some(0), "{status:#}");
 }
+
+#[test]
+fn runs_from_the_cli_and_agents_land_in_the_history() {
+    let Some(p) = Profile::new("history") else { return };
+    p.write_automations(sample_automations());
+    fs::write(p.data_dir().join("agent_pause.json"), r#"{ "paused": false }"#).unwrap();
+
+    let (code, reply) = p.run_json(&["history"]);
+    assert_eq!(code, 0, "{reply:#}");
+    assert_eq!(reply["runs"].as_array().unwrap().len(), 0);
+
+    assert_eq!(p.run(&["run", "Good steps"]).status.code(), Some(0));
+    assert_eq!(p.run(&["run", "Bad steps"]).status.code(), Some(1));
+
+    // An agent runs one and reads the history back.
+    let requests = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "clientInfo": { "name": "cli-integration-test" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "run_automation", "arguments": { "name": "Good steps" } } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "list_runs", "arguments": { "limit": 2 } } }),
+    ];
+    let mut child = p.command(&["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for r in &requests {
+            writeln!(stdin, "{r}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("JSON-RPC reply"))
+        .collect();
+    let listed: Value =
+        serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let agent_runs = listed["runs"].as_array().unwrap();
+    assert_eq!(agent_runs.len(), 2, "{listed:#}");
+    assert_eq!(agent_runs[0]["started_by"], "agent");
+    assert_eq!(agent_runs[0]["agent"], "cli-integration-test");
+    assert_eq!(agent_runs[1]["started_by"], "cli");
+
+    // A damaged line is skipped, not fatal.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(p.data_dir().join("run-history.jsonl"))
+        .unwrap()
+        .write_all(b"{\"not finished\n")
+        .unwrap();
+
+    let (code, reply) = p.run_json(&["history"]);
+    assert_eq!(code, 0, "{reply:#}");
+    let runs = reply["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3, "{reply:#}");
+    assert_eq!(reply["damaged_lines_skipped"], 1);
+    let bad = &runs[1];
+    assert_eq!(bad["automation_name"], "Bad steps");
+    assert_eq!(bad["outcome"], "failed");
+    assert_eq!(bad["failed_count"], 1);
+    let phones = bad["phones"].as_array().unwrap();
+    assert_eq!(phones.len(), DEMO_SERIALS.len());
+    assert!(phones.iter().all(|ph| ph["outcome"] == "failed" && ph["failed"]["step"] == 2), "{bad:#}");
+    assert!(bad["ended_ms"].as_u64().unwrap() >= bad["started_ms"].as_u64().unwrap());
+
+    let (_, failed) = p.run_json(&["history", "--failed"]);
+    assert_eq!(failed["runs"].as_array().unwrap().len(), 1);
+    let (_, good) = p.run_json(&["history", "--automation", "test-good", "--limit", "1"]);
+    assert_eq!(good["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(good["runs"][0]["outcome"], "passed");
+
+    let out = p.run(&["history", "--report", bad["id"].as_str().unwrap()]);
+    let md = String::from_utf8_lossy(&out.stdout);
+    assert!(md.starts_with("# Bad steps — Failed"), "{md}");
+
+    let text = String::from_utf8_lossy(&p.run(&["history"]).stdout).to_string();
+    assert!(text.contains("Failed   Bad steps"), "{text}");
+
+    assert_eq!(p.run(&["history", "--clear"]).status.code(), Some(0));
+    let (_, empty) = p.run_json(&["history"]);
+    assert_eq!(empty["runs"].as_array().unwrap().len(), 0);
+}
