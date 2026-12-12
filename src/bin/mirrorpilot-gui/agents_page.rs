@@ -131,23 +131,32 @@ fn prompt_area() -> egui::Area {
         .sense(Sense::CLICK)
 }
 
-/// The app the rail card names and the time of its last action: the newest action by
-/// an app that is still connected, else the app that connected last, with no time.
-/// `activity` is newest first, `clients` oldest first.
+/// The app the rail card and the AI Agents banner name, and its last action: the newest
+/// action by an app that is still connected, else the app that connected last, with no
+/// action. `activity` is newest first, `clients` oldest first.
 fn status_subject<'a>(
     clients: &'a [ClientSession],
     activity: &'a [ActivityEntry],
-) -> Option<(&'a str, Option<u64>)> {
+) -> Option<(&'a str, Option<&'a ActivityEntry>)> {
     let last = clients.last()?;
     Some(
         match activity
             .iter()
             .find(|a| clients.iter().any(|c| c.client == a.client))
         {
-            Some(a) => (a.client.as_str(), Some(a.t_ms)),
+            Some(a) => (a.client.as_str(), Some(a)),
             None => (last.client.as_str(), None),
         },
     )
+}
+
+/// The banner's title: the app `status_subject` names, and how many others are connected.
+fn banner_title(name: &str, connected: usize) -> String {
+    if connected > 1 {
+        format!("{name} and {} more can use your phones", connected - 1)
+    } else {
+        format!("{name} can use your phones")
+    }
 }
 
 impl AgentsUi {
@@ -295,7 +304,7 @@ impl AgentsUi {
         let (client, last) = status_subject(&self.clients, &self.activity)?;
         let name = agents::client_display_name(client);
         Some(match last {
-            Some(t_ms) => format!("{name} · last action {}", ago(t_ms)),
+            Some(a) => format!("{name} · last action {}", ago(a.t_ms)),
             None => format!("{name} is connected"),
         })
     }
@@ -481,7 +490,8 @@ impl MirrorApp {
 
     fn agents_banner(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let paused = self.agent_paused;
-        let clients = self.agents_ui.clients.clone();
+        let subject = status_subject(&self.agents_ui.clients, &self.agents_ui.activity)
+            .map(|(client, last)| (client.to_string(), last.cloned()));
         let (tint, edge, title, body) = if paused {
             let body = if self.agent_pause_unreadable {
                 "The pause setting couldn't be read, so agents are held paused to be safe. AI apps can still look at your phones but every tap, key, install or automation is refused.".to_string()
@@ -489,14 +499,10 @@ impl MirrorApp {
                 "You're in control. AI apps can still look at your phones and read their status, but every tap, key, install or automation is refused until you let them continue.".to_string()
             };
             (p.amber_tint, p.amber, "Agents are paused".to_string(), body)
-        } else if let Some(c) = clients.last() {
-            let name = agents::client_display_name(&c.client);
-            let title = if clients.len() > 1 {
-                format!("{name} and {} more can use your phones", clients.len() - 1)
-            } else {
-                format!("{name} can use your phones")
-            };
-            let body = match self.agents_ui.activity.first() {
+        } else if let Some((client, last)) = subject {
+            let name = agents::client_display_name(&client);
+            let title = banner_title(&name, self.agents_ui.clients.len());
+            let body = match last {
                 Some(a) => format!(
                     "Last: {} {} · {}. You can take over at any time; the agent is told it was paused.",
                     a.tool,
@@ -1334,19 +1340,39 @@ mod tests {
         }
     }
 
+    fn subject_time<'a>(
+        clients: &'a [ClientSession],
+        activity: &'a [ActivityEntry],
+    ) -> Option<(&'a str, Option<u64>)> {
+        status_subject(clients, activity).map(|(c, a)| (c, a.map(|a| a.t_ms)))
+    }
+
+    #[test]
+    fn banner_names_the_app_whose_action_it_shows() {
+        // X acted, Y connected later without acting: title and "Last:" are both X's.
+        let clients = [client("agent-x", 1), client("agent-y", 5)];
+        let mut x_action = action("agent-x", 3);
+        x_action.tool = "tap_text".into();
+        let activity = [x_action, action("agent-gone", 9)];
+        let (name, last) = status_subject(&clients, &activity).unwrap();
+        assert_eq!(banner_title(name, clients.len()), "agent-x and 1 more can use your phones");
+        assert_eq!(last.map(|a| a.tool.as_str()), Some("tap_text"));
+        assert_eq!(banner_title("agent-x", 1), "agent-x can use your phones");
+    }
+
     #[test]
     fn status_names_the_app_that_acted() {
         // X connected and acted, then Y connected and did nothing: the card is about X.
         let clients = [client("agent-x", 1), client("agent-y", 5)];
         let activity = [action("agent-x", 3), action("agent-x", 2)];
         assert_eq!(
-            status_subject(&clients, &activity),
+            subject_time(&clients, &activity),
             Some(("agent-x", Some(3)))
         );
         // Y's action is newer: now it's Y, with Y's time.
         let activity = [action("agent-y", 6), action("agent-x", 3)];
         assert_eq!(
-            status_subject(&clients, &activity),
+            subject_time(&clients, &activity),
             Some(("agent-y", Some(6)))
         );
     }
@@ -1354,16 +1380,16 @@ mod tests {
     #[test]
     fn status_without_actions_names_who_is_connected() {
         let clients = [client("agent-x", 1), client("agent-y", 5)];
-        assert_eq!(status_subject(&clients, &[]), Some(("agent-y", None)));
+        assert_eq!(subject_time(&clients, &[]), Some(("agent-y", None)));
         // Actions by an app that has since gone away don't count.
         let activity = [action("agent-gone", 9)];
-        assert_eq!(status_subject(&clients, &activity), Some(("agent-y", None)));
+        assert_eq!(subject_time(&clients, &activity), Some(("agent-y", None)));
         let activity = [action("agent-gone", 9), action("agent-x", 3)];
         assert_eq!(
-            status_subject(&clients, &activity),
+            subject_time(&clients, &activity),
             Some(("agent-x", Some(3)))
         );
-        assert_eq!(status_subject(&[], &activity), None, "nobody connected");
+        assert_eq!(subject_time(&[], &activity), None, "nobody connected");
     }
 
     /// A page with two buttons and, above it, a card with three, drawn like the prompt

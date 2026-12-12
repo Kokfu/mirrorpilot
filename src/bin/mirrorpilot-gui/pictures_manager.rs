@@ -93,10 +93,18 @@ enum Action {
     OpenFolder,
 }
 
+/// The names the steps' picture menus list, in the manager's order (both sort by name).
+fn picture_names(list: &[PictureInfo]) -> Vec<String> {
+    list.iter().map(|p| p.name.clone()).collect()
+}
+
 impl MirrorApp {
     pub(super) fn open_pictures_manager(&mut self) {
         self.flush_automations();
-        self.pictures_mgr = Some(PicturesManager::new(&self.automations));
+        let m = PicturesManager::new(&self.automations);
+        // Pictures added to the folder outside the app show in the steps' menus too.
+        self.pictures = picture_names(&m.list);
+        self.pictures_mgr = Some(m);
     }
 
     fn refresh_pictures(&mut self) {
@@ -120,6 +128,7 @@ impl MirrorApp {
         // A picture cut out (or a backup restored) while the window is open shows up.
         if m.list.len() != self.pictures.len() {
             m.list = pictures::list_pictures(&self.automations);
+            self.pictures = picture_names(&m.list);
         }
         // Steps may change while the window is open: who uses what is worked out each frame.
         let usage = pictures::usage_map(&self.automations);

@@ -151,6 +151,75 @@ pub fn status_text(p: &GridPhone) -> String {
     s
 }
 
+/// A rectangle on the desktop, in pixels: left and top inside, right and bottom outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Area {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Area {
+    fn width(&self) -> i32 {
+        self.right - self.left
+    }
+    fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
+/// Where a phone popped out of the all-phones window `host` goes: beside it on the same
+/// monitor (`work`, its work area), the right side first, at the host's height, and wholly on
+/// that monitor. `client` is the phone picture's size and `frame` what the window's border adds;
+/// the picture shrinks (same shape) when the window is bigger than the monitor. When neither side
+/// has room it goes against the monitor's edge on the roomier side, below the host's top
+/// `keep_clear` pixels (its title bar and "Put back" chips) where it fits.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pop_out_place(
+    host: Area,
+    work: Area,
+    client: (i32, i32),
+    frame: (i32, i32),
+    gap: i32,
+    keep_clear: i32,
+) -> Area {
+    let (mut cw, mut ch) = (client.0.max(1), client.1.max(1));
+    let room = (
+        (work.width() - frame.0).max(1),
+        (work.height() - frame.1).max(1),
+    );
+    if cw > room.0 || ch > room.1 {
+        let k = (room.0 as f64 / cw as f64).min(room.1 as f64 / ch as f64);
+        cw = ((cw as f64 * k).floor() as i32).max(1);
+        ch = ((ch as f64 * k).floor() as i32).max(1);
+    }
+    let (w, h) = (cw + frame.0, ch + frame.1);
+    let fit_y = |y: i32| y.min(work.bottom - h).max(work.top);
+    let right_room = work.right - host.right - gap;
+    let left_room = host.left - gap - work.left;
+    let (x, y) = if w <= right_room {
+        (host.right + gap, fit_y(host.top))
+    } else if w <= left_room {
+        (host.left - gap - w, fit_y(host.top))
+    } else {
+        let x = if right_room >= left_room {
+            work.right - w
+        } else {
+            work.left
+        };
+        (x, fit_y(host.top.max(work.top) + keep_clear))
+    };
+    Area {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
 #[cfg(windows)]
 pub use imp::{close, docked_window, focus_phone, is_open, open, update};
 
@@ -177,7 +246,7 @@ pub use stub::{close, docked_window, focus_phone, is_open, open, update};
 
 #[cfg(windows)]
 mod imp {
-    use super::{layout, status_text, GridPhone, HOST_CLASS};
+    use super::{layout, pop_out_place, status_text, Area, GridPhone, HOST_CLASS};
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -187,10 +256,12 @@ mod imp {
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-        InvalidateRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
-        DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-        DT_VCENTER, DT_WORDBREAK, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, PAINTSTRUCT, TRANSPARENT,
+        BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW,
+        EndPaint, FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, SelectObject,
+        SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DT_CALCRECT, DT_CENTER,
+        DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+        FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+        TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -591,7 +662,7 @@ mod imp {
                 if IsWindow(d.hwnd) == 0 || !wanted(d, &self.phones, &self.popped) {
                     let d = self.docked.remove(i);
                     if IsWindow(d.hwnd) != 0 {
-                        release(&d, false);
+                        release(&d, where_it_was(&d), false);
                     }
                 } else {
                     i += 1;
@@ -814,11 +885,9 @@ mod imp {
         })
     }
 
-    /// Gives a phone its own window back, where it was (turned the way the phone is now).
-    unsafe fn release(d: &Docked, to_front: bool) {
-        SetParent(d.hwnd, std::ptr::null_mut());
-        SetWindowLongPtrW(d.hwnd, GWL_STYLE, d.style);
-        SetWindowLongPtrW(d.hwnd, GWL_EXSTYLE, d.exstyle);
+    /// The phone picture's size now (turned the way the phone is) and what its window's
+    /// border adds, from when it was docked.
+    fn own_window_size(d: &Docked) -> ((i32, i32), (i32, i32)) {
         let (mut cw, mut ch) = d.client;
         let was_wide = cw > ch;
         if (d.aspect > 1.0) != was_wide && cw > 0 && ch > 0 {
@@ -826,21 +895,41 @@ mod imp {
         }
         let frame_w = (d.rect.right - d.rect.left) - d.client.0;
         let frame_h = (d.rect.bottom - d.rect.top) - d.client.1;
-        let mut flags = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
-        if !to_front {
+        ((cw, ch), (frame_w, frame_h))
+    }
+
+    /// Gives a phone its own window back at `at` (outer size), in front of the other windows,
+    /// and with the keyboard when `activate`; otherwise the window in front keeps it.
+    unsafe fn release(d: &Docked, at: RECT, activate: bool) {
+        SetParent(d.hwnd, std::ptr::null_mut());
+        SetWindowLongPtrW(d.hwnd, GWL_STYLE, d.style);
+        SetWindowLongPtrW(d.hwnd, GWL_EXSTYLE, d.exstyle);
+        let mut flags = SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+        if !activate {
             flags |= SWP_NOACTIVATE;
         }
         SetWindowPos(
             d.hwnd,
-            std::ptr::null_mut(),
-            d.rect.left,
-            d.rect.top,
-            cw + frame_w,
-            ch + frame_h,
+            HWND_TOP,
+            at.left,
+            at.top,
+            at.right - at.left,
+            at.bottom - at.top,
             flags,
         );
-        if to_front {
+        if activate {
             SetForegroundWindow(d.hwnd);
+        }
+    }
+
+    /// Where the phone's window was before it was docked (turned the way the phone is now).
+    fn where_it_was(d: &Docked) -> RECT {
+        let ((cw, ch), (fw, fh)) = own_window_size(d);
+        RECT {
+            left: d.rect.left,
+            top: d.rect.top,
+            right: d.rect.left + cw + fw,
+            bottom: d.rect.top + ch + fh,
         }
     }
 
@@ -920,8 +1009,47 @@ mod imp {
             if let Some(i) = self.docked.iter().position(|d| d.serial == serial) {
                 let d = self.docked.remove(i);
                 self.popped.push(d.serial.clone());
-                release(&d, true);
+                let at = self.beside(&d);
+                release(&d, at, true);
                 self.sync();
+            }
+        }
+
+        /// A popped-out phone's place: beside this window, on its monitor, clear of the
+        /// "Put back" chips (see `pop_out_place`).
+        unsafe fn beside(&self, d: &Docked) -> RECT {
+            let mut host: RECT = std::mem::zeroed();
+            GetWindowRect(self.hwnd, &mut host);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return where_it_was(d);
+            }
+            // The chips are in the client area's top bar, under the title bar.
+            let mut client_top = POINT { x: 0, y: 0 };
+            ClientToScreen(self.hwnd, &mut client_top);
+            let keep_clear = (client_top.y - host.top).max(0) + scale(self.dpi, 34);
+            let (client, frame) = own_window_size(d);
+            let a = |r: RECT| Area {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            };
+            let p = pop_out_place(
+                a(host),
+                a(info.rcWork),
+                client,
+                frame,
+                scale(self.dpi, 8),
+                keep_clear,
+            );
+            RECT {
+                left: p.left,
+                top: p.top,
+                right: p.right,
+                bottom: p.bottom,
             }
         }
 
@@ -941,8 +1069,10 @@ mod imp {
 
         unsafe fn release_all(&mut self) {
             for d in self.docked.drain(..) {
+                // In front: "Separate windows" is pressed in the app's own window, which
+                // would otherwise hide them.
                 if IsWindow(d.hwnd) != 0 {
-                    release(&d, false);
+                    release(&d, where_it_was(&d), false);
                 }
             }
             for (_, hooks) in self.hooks.drain() {
@@ -1318,6 +1448,64 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(left: i32, top: i32, right: i32, bottom: i32) -> Area {
+        Area {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    const WORK: Area = Area {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+
+    #[test]
+    fn popped_out_phone_goes_right_of_the_window() {
+        let host = area(100, 100, 1000, 800);
+        let p = pop_out_place(host, WORK, (400, 860), (16, 39), 8, 70);
+        assert_eq!(p, area(1008, 100, 1424, 999), "beside it, at its height");
+        let host = area(100, 300, 1000, 800);
+        let p = pop_out_place(host, WORK, (400, 860), (16, 39), 8, 70);
+        assert_eq!(p, area(1008, 141, 1424, 1040), "moved up to stay on screen");
+    }
+
+    #[test]
+    fn popped_out_phone_goes_left_when_the_right_is_full() {
+        let host = area(900, 50, 1900, 700);
+        let p = pop_out_place(host, WORK, (300, 600), (16, 39), 8, 70);
+        assert_eq!(p, area(900 - 8 - 316, 50, 892, 689));
+    }
+
+    #[test]
+    fn popped_out_phone_with_no_room_beside_stays_on_screen_below_the_chips() {
+        let host = area(0, 0, 1920, 1040);
+        let p = pop_out_place(host, WORK, (400, 800), (16, 39), 8, 70);
+        assert_eq!(p, area(1920 - 416, 70, 1920, 909));
+        // On a second monitor to the left (negative coordinates) too.
+        let work = area(-1280, 0, 0, 1000);
+        let p = pop_out_place(area(-1280, 0, 0, 1000), work, (400, 800), (16, 39), 8, 70);
+        assert!(p.left >= work.left && p.right <= work.right);
+        assert!(p.top >= 70 && p.bottom <= work.bottom);
+    }
+
+    #[test]
+    fn popped_out_phone_bigger_than_the_monitor_shrinks_to_fit() {
+        let host = area(0, 0, 800, 600);
+        let p = pop_out_place(host, WORK, (1080, 2400), (16, 39), 8, 70);
+        assert!(p.top == 0 && (1038..=1040).contains(&p.bottom), "{p:?}");
+        assert!(p.right <= WORK.right && p.left >= 808);
+        let (cw, ch) = (p.width() - 16, p.height() - 39);
+        assert!(
+            (cw as f32 / ch as f32 - 0.45).abs() < 0.01,
+            "same shape: {cw}x{ch}"
+        );
+    }
 
     fn total_area(s: &[Slot]) -> f32 {
         s.iter().map(|s| s.w * s.h).sum()

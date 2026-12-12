@@ -4,6 +4,41 @@ use super::*;
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{Btn, Kind};
+/// Each automation's last run, step by step, so the "Last run" panel shows the selected
+/// automation's own run (or nothing), not whichever ran last.
+#[derive(Default)]
+pub(super) struct RunLogs {
+    /// The automation the steps arriving now belong to.
+    running: String,
+    by_automation: HashMap<String, Vec<StepExecutionReport>>,
+}
+
+impl RunLogs {
+    /// A run of automation `id` starts: its previous run is forgotten.
+    pub(super) fn start(&mut self, id: &str) {
+        self.running = id.to_string();
+        self.by_automation.insert(id.to_string(), Vec::new());
+    }
+
+    /// A step of the run started last finished.
+    pub(super) fn push(&mut self, report: StepExecutionReport) {
+        self.by_automation
+            .entry(self.running.clone())
+            .or_default()
+            .push(report);
+    }
+
+    /// Whether the run started last (finished or not) is of automation `id`.
+    pub(super) fn is_running(&self, id: &str) -> bool {
+        self.running == id
+    }
+
+    /// Automation `id`'s last run; empty when it hasn't run since the app started.
+    pub(super) fn of(&self, id: &str) -> &[StepExecutionReport] {
+        self.by_automation.get(id).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl MirrorApp {
     pub(super) fn render_automations_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let is_recording = self.sync_ctrl.is_recording();
@@ -421,7 +456,11 @@ impl MirrorApp {
                         .size(11.0)
                         .color(theme::cur().red),
                     );
-                } else if let Some((loop_i, step_i, ref summary)) = self.auto_active_step {
+                } else if let Some((loop_i, step_i, ref summary)) = self
+                    .auto_active_step
+                    .clone()
+                    .filter(|_| self.auto_run_logs.is_running(&auto.id))
+                {
                     ui.add_space(5.0);
                     ui.label(
                         egui::RichText::new(format!(
@@ -632,13 +671,20 @@ impl MirrorApp {
         ui.add_space(8.0);
 
         // Row 4: Visual Step Cards List
-        let active_step_idx = self.auto_active_step.as_ref().map(|(_, idx, _)| *idx);
+        let selected_id = self.automations[self.selected_auto_idx].id.clone();
+        // The step being run is lit only in the automation that's running.
+        let active_step_idx = self
+            .auto_active_step
+            .as_ref()
+            .filter(|_| self.auto_run_logs.is_running(&selected_id))
+            .map(|(_, idx, _)| *idx);
         let mut move_up: Option<usize> = None;
         let mut move_down: Option<usize> = None;
         let mut remove_idx: Option<usize> = None;
         let mut duplicate_idx: Option<usize> = None;
         let mut detect_app_for_step: Option<usize> = None;
         let mut capture_for_step: Option<usize> = None;
+        let mut relist_pictures = false;
         let mut run_part: Option<std::ops::Range<usize>> = None;
         let mut run_this: Option<usize> = None;
         let mut drop_move: Option<(usize, usize)> = None;
@@ -756,19 +802,38 @@ impl MirrorApp {
                                             .on_hover_text(why);
                                     }
 
-                                    ui.add_enabled_ui(!self.auto_running, |ui| {
-                                        let (chg, want_detect, want_capture) =
-                                            render_step_editor(ui, idx, &mut step.action, &pkgs, &pictures);
-                                        modified |= chg;
-                                        if want_detect {
-                                            detect_app_for_step = Some(idx);
-                                        }
-                                        if want_capture {
-                                            capture_for_step = Some(idx);
-                                        }
-                                    });
+                                    // The step's options wrap onto more lines in the room left of
+                                    // the row's buttons, measured last frame (see `STEP_BUTTONS_GUESS`).
+                                    let buttons_id = egui::Id::new(("step-buttons", idx));
+                                    let buttons_w = ui
+                                        .data(|d| d.get_temp::<f32>(buttons_id))
+                                        .unwrap_or(STEP_BUTTONS_GUESS);
+                                    let editor_w = (ui.available_width()
+                                        - buttons_w
+                                        - ui.spacing().item_spacing.x)
+                                        .max(MIN_STEP_EDITOR_W);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(editor_w, ui.spacing().interact_size.y),
+                                        egui::Layout::left_to_right(egui::Align::Center)
+                                            .with_main_wrap(true),
+                                        |ui| {
+                                            ui.add_enabled_ui(!self.auto_running, |ui| {
+                                                let out = render_step_editor(
+                                                    ui, idx, &mut step.action, &pkgs, &pictures,
+                                                );
+                                                modified |= out.changed;
+                                                if out.want_detect_open_app {
+                                                    detect_app_for_step = Some(idx);
+                                                }
+                                                if out.want_capture {
+                                                    capture_for_step = Some(idx);
+                                                }
+                                                relist_pictures |= out.want_pictures;
+                                            });
+                                        },
+                                    );
 
-                                    ui.with_layout(
+                                    let buttons = ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if Btn::new(Kind::Ghost, "✕").small().enabled(!self.auto_running).show(ui).on_hover_text("Remove step")
@@ -834,8 +899,14 @@ impl MirrorApp {
                                                     },
                                                 );
                                             }
+                                            ui.min_rect().width()
                                         },
                                     );
+                                    let measured = buttons.inner;
+                                    if (measured - buttons_w).abs() > 0.5 {
+                                        ui.data_mut(|d| d.insert_temp(buttons_id, measured));
+                                        ui.ctx().request_repaint();
+                                    }
                                 });
                                 if let Some(problem) = adb_mirror::automation::step_problem(step) {
                                     ui.label(
@@ -873,7 +944,8 @@ impl MirrorApp {
                 }
 
                 // Recent Run Log
-                if !self.auto_run_logs.is_empty() {
+                let last_run = self.auto_run_logs.of(&selected_id);
+                if !last_run.is_empty() {
                     ui.add_space(8.0);
                     egui::Frame::NONE
                         .fill(theme::cur().card)
@@ -891,7 +963,7 @@ impl MirrorApp {
                                     .strong()
                                     .color(theme::cur().text),
                             );
-                            for entry in self.auto_run_logs.iter().rev().take(8).rev() {
+                            for entry in last_run.iter().rev().take(8).rev() {
                                 let color = if entry.ok {
                                     theme::cur().accent
                                 } else {
@@ -914,6 +986,11 @@ impl MirrorApp {
                 }
             });
 
+        if relist_pictures {
+            // Shown in the open menu from the next frame.
+            self.pictures = adb_mirror::imagematch::list_pictures();
+            ctx.request_repaint();
+        }
         if let Some(step_idx) = capture_for_step {
             match targets.first() {
                 Some(serial) => self.start_picture_capture(step_idx, serial.clone()),
@@ -1402,6 +1479,11 @@ fn follow_cut_region(image: &str, m: &mut adb_mirror::imagematch::PictureMatch) 
     }
 }
 
+/// Width of a step row's ▶ ↑ ↓ Duplicate ✕ buttons before they've been measured once.
+const STEP_BUTTONS_GUESS: f32 = 170.0;
+/// A step's options get at least this width, even when that leaves them under the buttons.
+const MIN_STEP_EDITOR_W: f32 = 140.0;
+
 /// How far each If block level is indented in the step list, in points.
 const BLOCK_INDENT: f32 = 18.0;
 /// Deeper blocks than this are drawn at this depth (the indent has to fit an `i8` margin).
@@ -1410,17 +1492,17 @@ const MAX_SHOWN_DEPTH: usize = 6;
 /// How long an If looks before deciding; shared by the picture and text versions.
 const IF_LOOK_TIP: &str = "How long to keep looking before deciding it isn't there. 0 looks once.";
 
-/// The picture choice and Cut out… button of a picture step. Returns (changed, wants Cut out).
-fn picture_picker(
+/// A picture step's picture menu. Returns (picked another, the menu was opened or closed):
+/// on opening, the caller lists the pictures folder again, so files added outside the app show.
+fn picture_menu(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash,
     image: &mut String,
     pictures: &[String],
-    cut_tip: &str,
 ) -> (bool, bool) {
     let mut changed = false;
     let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
-    egui::ComboBox::from_id_salt(id)
+    let menu = egui::ComboBox::from_id_salt(id)
         .selected_text(shown.to_string())
         .width(130.0)
         .show_ui(ui, |ui| {
@@ -1431,8 +1513,31 @@ fn picture_picker(
                 changed |= ui.selectable_value(image, name.clone(), name).changed();
             }
         });
+    (changed, menu.response.clicked())
+}
+
+/// The picture menu and Cut out… button of a picture step. Returns (changed, wants Cut out,
+/// menu toggled).
+fn picture_picker(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    image: &mut String,
+    pictures: &[String],
+    cut_tip: &str,
+) -> (bool, bool, bool) {
+    let (changed, toggled) = picture_menu(ui, id, image, pictures);
     let cut = ui.button("Cut out…").on_hover_text(cut_tip).clicked();
-    (changed, cut)
+    (changed, cut, toggled)
+}
+
+/// What a step's editor asks for besides saving the change.
+#[derive(Default)]
+struct StepEditorOut {
+    changed: bool,
+    want_detect_open_app: bool,
+    want_capture: bool,
+    /// A picture menu was opened: list the pictures folder again.
+    want_pictures: bool,
 }
 
 /// The run never stops at a failed step, so "Skip if not seen" only decides how the step is marked.
@@ -1444,10 +1549,11 @@ fn render_step_editor(
     step: &mut AutomationStep,
     installed_packages: &[String],
     pictures: &[String],
-) -> (bool, bool, bool) {
+) -> StepEditorOut {
     let mut changed = false;
     let mut want_detect_open_app = false;
     let mut want_capture = false;
+    let mut want_pictures = false;
     match step {
         AutomationStep::Unlock { pin } => {
             changed |= ui
@@ -1693,19 +1799,8 @@ fn render_step_editor(
             optional,
             matching,
         } => {
-            let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
-            let mut picked = false;
-            egui::ComboBox::from_id_salt(("picture_cb", idx))
-                .selected_text(shown)
-                .width(130.0)
-                .show_ui(ui, |ui| {
-                    if pictures.is_empty() {
-                        ui.label("No pictures yet");
-                    }
-                    for name in pictures {
-                        picked |= ui.selectable_value(image, name.clone(), name).changed();
-                    }
-                });
+            let (picked, toggled) = picture_menu(ui, ("picture_cb", idx), image, pictures);
+            want_pictures |= toggled;
             if picked {
                 follow_cut_region(image, matching);
                 changed = true;
@@ -1734,19 +1829,8 @@ fn render_step_editor(
             keep_tapping,
             matching,
         } => {
-            let shown = if image.is_empty() { "Choose…" } else { image.as_str() };
-            let mut picked = false;
-            egui::ComboBox::from_id_salt(("watch_picture_cb", idx))
-                .selected_text(shown)
-                .width(130.0)
-                .show_ui(ui, |ui| {
-                    if pictures.is_empty() {
-                        ui.label("No pictures yet");
-                    }
-                    for name in pictures {
-                        picked |= ui.selectable_value(image, name.clone(), name).changed();
-                    }
-                });
+            let (picked, toggled) = picture_menu(ui, ("watch_picture_cb", idx), image, pictures);
+            want_pictures |= toggled;
             if picked {
                 follow_cut_region(image, matching);
                 changed = true;
@@ -1773,7 +1857,7 @@ fn render_step_editor(
                 .changed();
         }
         AutomationStep::IfImage { image, wait_secs } => {
-            let (chg, cut) = picture_picker(
+            let (chg, cut, toggled) = picture_picker(
                 ui,
                 ("if_picture_cb", idx),
                 image,
@@ -1782,6 +1866,7 @@ fn render_step_editor(
             );
             changed |= chg;
             want_capture |= cut;
+            want_pictures |= toggled;
             ui.label(egui::RichText::new("look").color(theme::cur().faint));
             changed |= ui
                 .add(egui::DragValue::new(wait_secs).range(0..=120).suffix(" s"))
@@ -1826,7 +1911,7 @@ fn render_step_editor(
             timeout_secs,
             optional,
         } => {
-            let (chg, cut) = picture_picker(
+            let (chg, cut, toggled) = picture_picker(
                 ui,
                 ("gone_picture_cb", idx),
                 image,
@@ -1835,6 +1920,7 @@ fn render_step_editor(
             );
             changed |= chg;
             want_capture |= cut;
+            want_pictures |= toggled;
             ui.label(egui::RichText::new("wait").color(theme::cur().faint));
             changed |= ui
                 .add(egui::DragValue::new(timeout_secs).range(1..=600).suffix(" s"))
@@ -1845,12 +1931,45 @@ fn render_step_editor(
                 .changed();
         }
     }
-    (changed, want_detect_open_app, want_capture)
+    StepEditorOut {
+        changed,
+        want_detect_open_app,
+        want_capture,
+        want_pictures,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::add_step_groups;
+    use super::{add_step_groups, RunLogs, StepExecutionReport};
+
+    fn report(step_index: usize) -> StepExecutionReport {
+        StepExecutionReport {
+            loop_index: 1,
+            step_index,
+            step_summary: String::new(),
+            ok: true,
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn last_run_is_kept_per_automation() {
+        let mut logs = RunLogs::default();
+        assert!(logs.of("a").is_empty());
+        logs.start("a");
+        logs.push(report(0));
+        logs.push(report(1));
+        logs.start("b");
+        logs.push(report(0));
+        assert_eq!(logs.of("a").len(), 2, "a's run stays a's");
+        assert_eq!(logs.of("b").len(), 1);
+        assert!(logs.of("c").is_empty(), "never ran: nothing shown");
+        assert!(logs.is_running("b") && !logs.is_running("a"));
+        logs.start("a");
+        assert!(logs.of("a").is_empty(), "a new run starts empty");
+        assert_eq!(logs.of("b").len(), 1);
+    }
 
     #[test]
     fn add_step_menus_hold_every_step_once() {
