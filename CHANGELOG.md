@@ -9,6 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Watch picture (fast)** automation step, for things that are on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it at once. With the phone's mirror open it reads the mirror window and taps through Group Control's fast input: on an Android 11 emulator it looked every 40–60 ms and caught a screen shown for only 0.4 s in 5 of 5 tries, where a "Tap picture" screenshot from a phone over Wi-Fi takes 1.2–4 s. Works with any display scaling. Without a mirror it uses uncompressed adb screenshots, which skip the phone's PNG step (quicker over USB and on emulators, about the same over Wi-Fi), so open the mirror for anything quick. **Keep tapping** taps every time the picture shows (falling or moving things) until it's been gone for 3 seconds. Steps can watch for up to an hour, and **Stop** ends them at once. The run log says how often each phone was looked at.
 
+### Security
+- **Group Control's fast input can't be taken over by another app on the phone.** `monkey --port` listens on the phone's 127.0.0.1 without a password and serves whichever client connects first. MirrorPilot now notices when another client got there first, ends that session, switches the phone to the slower `adb shell input` until the next restart, and shows a warning.
+- **AI agents can save screenshots only inside the screenshots folder.** `capture_screenshot`'s `out_path` used to accept any path, even while agents were paused, so an agent could overwrite any of your files with an image. Other paths now get `OUT_PATH_NOT_ALLOWED`.
+- **Custom PINs in an automation's Unlock step are encrypted** with Windows DPAPI, like phone PINs. Files from older versions are encrypted when the app opens, and so is `automations.backup.json`. Agents (`list_automations`), `mirrorpilot automations` and **Export** show `(hidden)` instead of the PIN. ADB Mirror 0.7 can't read the encrypted PIN; type it again there if you go back.
+
+### Fixed
+- **Phones too old for a mirror setting still open.** Camera (Android 12+), Second screen (Android 10+) and phone sound on the PC (Android 11+) are left out on older phones, with a note, instead of the mirror failing. For example, with Camera on, an Android 10 phone shows its screen.
+- Stopping a leftover fast-input listener on the phone didn't work: the process is named `com.android.commands.monkey`, which `pkill -f 'monkey --port 1080'` never matched.
+
 ## [0.8.0] - 2026-12-11
 
 **ADB Mirror is now MirrorPilot.** Same data folder, same phones, and the `adb-mirror` commands keep working.

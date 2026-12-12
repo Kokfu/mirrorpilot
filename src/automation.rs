@@ -5,7 +5,8 @@
 //! target devices concurrently with live progress reporting and instant cancellation.
 
 use crate::{
-    app_data_dir, atomic_write, check_before_overwrite, read_data_file, DataFile, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
+    app_data_dir, atomic_write, check_before_overwrite, decrypt_note_dpapi, encrypt_note_dpapi,
+    read_data_file, DataFile, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
     new_hidden_command, screenshot_png, BroadcastResult,
@@ -371,7 +372,11 @@ pub fn load_automations() -> Vec<Automation> {
 /// be read is moved aside (never overwritten) and the starters are used, with a warning.
 pub(crate) fn load_automations_from(path: &Path) -> Vec<Automation> {
     match read_data_file::<AutomationStore>(path, "Automations", "the starter automations are in use") {
-        DataFile::Loaded(store) => store.automations,
+        // A PIN that can't be decrypted (file from another Windows account) stays as
+        // stored; the Unlock step then asks for it again instead of typing it.
+        DataFile::Loaded(store) => map_pins(&store.automations, |p| {
+            decrypt_note_dpapi(p).unwrap_or_else(|| p.to_string())
+        }),
         DataFile::Missing | DataFile::SetAside { .. } => {
             let starters = default_starter_automations();
             let _ = save_automations_to(path, &starters);
@@ -387,19 +392,32 @@ pub fn save_automations(list: &[Automation]) -> Result<(), String> {
 /// Saves automations. Before replacing the file it copies the current version to
 /// [`BACKUP_FILE`], and it keeps [`FOR_07_FILE`] in step for going back to 0.7.
 pub(crate) fn save_automations_to(path: &Path, list: &[Automation]) -> Result<(), String> {
+    let encrypted = map_pins(list, encrypt_note_dpapi);
     let store = AutomationStore {
-        automations: list.to_vec(),
+        automations: encrypted.clone(),
     };
     let json = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
     let previous = check_before_overwrite::<AutomationStore>(path, "Automations")?;
     if let Some(prev) = previous {
+        // An older version may have written PINs in plain text: encrypt them in the
+        // backup copy too.
+        let prev = match serde_json::from_slice::<AutomationStore>(&prev) {
+            Ok(old) if has_plaintext_pins(&old.automations) => serde_json::to_string_pretty(
+                &AutomationStore {
+                    automations: map_pins(&old.automations, encrypt_note_dpapi),
+                },
+            )
+            .map(String::into_bytes)
+            .unwrap_or(prev),
+            _ => prev,
+        };
         if prev != json.as_bytes() {
             atomic_write(&path.with_file_name(BACKUP_FILE), &prev)?;
         }
     }
     atomic_write(path, json.as_bytes())?;
     let for_07 = path.with_file_name(FOR_07_FILE);
-    match readable_by_07(list) {
+    match readable_by_07(&encrypted) {
         Some(old) => {
             let json = serde_json::to_string_pretty(&AutomationStore { automations: old })
                 .map_err(|e| e.to_string())?;
@@ -410,6 +428,37 @@ pub(crate) fn save_automations_to(path: &Path, list: &[Automation]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Text shown instead of a custom Unlock PIN to AI agents and in `mirrorpilot automations`.
+pub const HIDDEN_PIN: &str = "(hidden)";
+
+/// The list with every custom Unlock PIN passed through `f` (empty PINs are left alone).
+fn map_pins(list: &[Automation], f: impl Fn(&str) -> String) -> Vec<Automation> {
+    let mut out = list.to_vec();
+    for a in &mut out {
+        for step in &mut a.steps {
+            if let AutomationStep::Unlock { pin } = step {
+                if !pin.is_empty() {
+                    *pin = f(pin);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// True when a custom Unlock PIN in `list` is stored as plain text.
+pub fn has_plaintext_pins(list: &[Automation]) -> bool {
+    list.iter().flat_map(|a| &a.steps).any(|s| {
+        matches!(s, AutomationStep::Unlock { pin } if !pin.is_empty() && !pin.starts_with("dpapi:"))
+    })
+}
+
+/// The list with custom Unlock PINs replaced by `replacement`: for showing automations
+/// to AI agents and scripts, or copying one to share.
+pub fn without_pins(list: &[Automation], replacement: &str) -> Vec<Automation> {
+    map_pins(list, |_| replacement.to_string())
 }
 
 /// True for steps that version 0.7 can't read (one such step makes 0.7 discard the file).
@@ -703,6 +752,14 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
             timeout_secs,
             optional,
         } => execute_tap_image(serials, image, *timeout_secs, *optional),
+        AutomationStep::Unlock { pin } if pin.starts_with("dpapi:") => (
+            false,
+            "This step's custom PIN was saved under another Windows account and can't be read here. Type it again in the Unlock step.".to_string(),
+        ),
+        AutomationStep::Unlock { pin } if pin == HIDDEN_PIN => (
+            false,
+            "This step's custom PIN was left out when the automation was shared. Type it again in the Unlock step.".to_string(),
+        ),
         AutomationStep::Unlock { pin } => {
             let opt_pin = if pin.trim().is_empty() {
                 None
@@ -905,13 +962,28 @@ mod tests {
         assert_eq!((list[3].repeat, list[3].schedule_mins), (2, 30));
         assert_eq!(list[3].excluded_serials, vec!["FAKE0002".to_string()]);
         assert!(set_aside_in(&dir).is_empty());
-        // Loading didn't rewrite it, and saving it again gives the same JSON.
+        // Loading didn't rewrite it, and saving it again gives the same JSON, except that
+        // the custom Unlock PIN is now encrypted.
         assert_eq!(fs::read_to_string(&path).unwrap(), V070_AUTOMATIONS);
+        assert!(has_plaintext_pins(&list));
         save_automations_to(&path, &list).unwrap();
-        let original: serde_json::Value = serde_json::from_str(V070_AUTOMATIONS).unwrap();
-        let saved: serde_json::Value =
+        let mut original: serde_json::Value = serde_json::from_str(V070_AUTOMATIONS).unwrap();
+        let mut saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let pin_of = |v: &mut serde_json::Value| -> String {
+            let steps = v["automations"][3]["steps"].as_array_mut().unwrap();
+            let unlock = steps.iter_mut().find(|s| s["kind"] == "unlock" && s["pin"] != "").unwrap();
+            let pin = unlock["pin"].as_str().unwrap().to_string();
+            unlock["pin"] = serde_json::Value::String(String::new());
+            pin
+        };
+        assert_eq!(pin_of(&mut original), "0000");
+        let stored = pin_of(&mut saved);
+        if cfg!(windows) {
+            assert!(stored.starts_with("dpapi:"), "PIN saved in plain text");
+        }
         assert_eq!(saved, original);
+        assert_eq!(load_automations_from(&path), list, "the PIN reads back");
         assert!(!dir.join(FOR_07_FILE).exists(), "nothing 0.7 can't read");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -990,6 +1062,21 @@ mod tests {
         save_automations_to(&path, &list).unwrap();
         assert!(!for_07.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pins_are_hidden_from_agents_and_shared_copies() {
+        let mut list = default_starter_automations();
+        list[0].steps.insert(0, AutomationStep::Unlock { pin: "4821".to_string() });
+        let shown = without_pins(&list, HIDDEN_PIN);
+        let json = serde_json::to_string(&shown).unwrap();
+        assert!(!json.contains("4821"));
+        assert_eq!(shown[0].steps[0], AutomationStep::Unlock { pin: HIDDEN_PIN.to_string() });
+        // Steps without a custom PIN are unchanged.
+        assert_eq!(shown[1], list[1]);
+        // A hidden PIN is never typed into the phone.
+        let (ok, msg) = execute_step(&[], &shown[0].steps[0]);
+        assert!(!ok && msg.contains("Type it again"), "{msg}");
     }
 
     #[test]

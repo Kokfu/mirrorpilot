@@ -627,6 +627,10 @@ impl MirrorApp {
 
         let options = load_config();
         let automations = load_automations();
+        // Encrypt custom Unlock PINs that an older version saved in plain text.
+        if adb_mirror::automation::has_plaintext_pins(&automations) {
+            let _ = adb_mirror::automation::save_automations(&automations);
+        }
         let unmovable_data_files: Vec<String> = adb_mirror::take_data_warnings()
             .into_iter()
             .filter(|w| w.kept_as.is_none())
@@ -802,6 +806,9 @@ impl MirrorApp {
     }
 
     fn poll_events(&mut self) {
+        for warning in self.sync_ctrl.take_warnings() {
+            self.set_toast(false, warning);
+        }
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
                 WorkerEvent::Devices {

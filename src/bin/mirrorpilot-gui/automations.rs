@@ -90,9 +90,12 @@ impl MirrorApp {
                 .on_hover_text("Copy this automation as shareable JSON to clipboard")
                 .clicked()
             {
-                if let Ok(json) =
-                    serde_json::to_string_pretty(&self.automations[self.selected_auto_idx])
-                {
+                // A shared copy never carries a custom Unlock PIN.
+                let shared = adb_mirror::automation::without_pins(
+                    std::slice::from_ref(&self.automations[self.selected_auto_idx]),
+                    adb_mirror::automation::HIDDEN_PIN,
+                );
+                if let Ok(json) = serde_json::to_string_pretty(&shared[0]) {
                     ctx.copy_text(json);
                     self.set_toast(true, "Copied automation JSON to clipboard");
                 }

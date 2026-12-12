@@ -39,6 +39,10 @@ mod imp {
     };
 
     const SENTINEL: &str = "__ADB_MIRROR_SYNC_DONE__";
+    /// Ends `monkey` on the phone. Its process is named only `com.android.commands.monkey`
+    /// (no arguments), and the anchored pattern keeps `pkill` from matching the shell
+    /// running it.
+    const STOP_MONKEY: &str = "pkill -f '^com[.]android[.]commands[.]monkey' 2>/dev/null; true";
 
     #[derive(Debug, Clone)]
     pub struct SyncTarget {
@@ -204,6 +208,34 @@ mod imp {
             swallow_lbutton_up: AtomicBool::new(false),
             workers: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Phones whose fast input (`monkey --port`) was already taken by another client.
+    /// They use the slower `input` commands until MirrorPilot restarts.
+    static FAST_INPUT_TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Messages for the user, shown by the app as notices.
+    static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn fast_input_taken(serial: &str) -> bool {
+        FAST_INPUT_TAKEN
+            .lock()
+            .map(|l| l.iter().any(|s| s == serial))
+            .unwrap_or(false)
+    }
+
+    fn mark_fast_input_taken(serial: &str) {
+        let Ok(mut list) = FAST_INPUT_TAKEN.lock() else {
+            return;
+        };
+        if list.iter().any(|s| s == serial) {
+            return;
+        }
+        list.push(serial.to_string());
+        if let Ok(mut w) = WARNINGS.lock() {
+            w.push(format!(
+                "Another app on {serial} tried to use MirrorPilot's fast input. It was shut out, and this phone now uses the slower, safer input until you restart MirrorPilot. Check the phone for apps you don't recognise."
+            ));
+        }
     }
 
     fn hooks_should_run() -> bool {
@@ -893,7 +925,7 @@ mod imp {
                     "-s",
                     serial,
                     "shell",
-                    "pkill -f 'monkey --port 1080' 2>/dev/null || true",
+                    STOP_MONKEY,
                 ])
                 .output();
 
@@ -922,36 +954,60 @@ mod imp {
             }
 
             let addr: SocketAddr = format!("127.0.0.1:{local_port}").parse().ok()?;
-            // Allow up to ~2.4s for ART/app_process to boot `monkey --port 1080` over Wi-Fi
-            for _ in 0..24 {
-                thread::sleep(Duration::from_millis(100));
+            // `monkey --port` listens on the phone's 127.0.0.1 and serves exactly one client
+            // until it disconnects, without any password. Any app on the phone can connect
+            // to it, so we must be its first client. Poll often so we connect as soon as it
+            // listens (allow ~2.4s for app_process to boot over Wi-Fi).
+            let mut taken = false;
+            for _ in 0..48 {
+                thread::sleep(Duration::from_millis(50));
                 if let Ok(Some(_)) = child.try_wait() {
                     break;
                 }
-                if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
-                    if let Ok(read_clone) = stream.try_clone() {
-                        let mut reader = BufReader::new(read_clone);
-                        let mut line = String::new();
-                        if writeln!(stream, "getvar build.model").is_ok()
-                            && stream.flush().is_ok()
-                            && reader.read_line(&mut line).unwrap_or(0) > 0
-                            && line.starts_with("OK")
-                        {
-                            return Some(Self {
-                                serial: serial.to_string(),
-                                local_port,
-                                child,
-                                writer: stream,
-                                reader,
-                            });
-                        }
+                let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+                let Ok(read_clone) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(read_clone);
+                let mut line = String::new();
+                if writeln!(stream, "getvar build.model").is_err() || stream.flush().is_err() {
+                    continue;
+                }
+                match reader.read_line(&mut line) {
+                    Ok(n) if n > 0 && line.starts_with("OK") => {
+                        return Some(Self {
+                            serial: serial.to_string(),
+                            local_port,
+                            child,
+                            writer: stream,
+                            reader,
+                        });
+                    }
+                    // adb closes the forwarded connection at once while nothing listens on
+                    // the phone yet: try again.
+                    Ok(_) => continue,
+                    // Connected, but nobody answers: monkey is already serving another
+                    // client (another app on the phone got there first).
+                    Err(_) => {
+                        taken = true;
+                        break;
                     }
                 }
             }
+            if taken {
+                mark_fast_input_taken(serial);
+            }
             let _ = child.kill();
             let _ = child.wait();
+            // End the monkey process on the phone too, so whoever else is connected to it
+            // loses the session.
+            let _ = new_hidden_command(&adb)
+                .args(["-s", serial, "shell", STOP_MONKEY])
+                .output();
             let _ = new_hidden_command(&adb)
                 .args([
                     "-s",
@@ -1088,8 +1144,10 @@ mod imp {
 
     impl FastOrShell {
         fn connect(serial: &str) -> Option<Self> {
-            if let Some(m) = MonkeyConn::try_connect(serial) {
-                return Some(Self::Monkey(m));
+            if !fast_input_taken(serial) {
+                if let Some(m) = MonkeyConn::try_connect(serial) {
+                    return Some(Self::Monkey(m));
+                }
             }
             SyncShellConn::spawn(serial).map(Self::Shell)
         }
@@ -1362,6 +1420,12 @@ mod imp {
             global_state().synced_actions.load(Ordering::Relaxed)
         }
 
+        /// Messages for the user collected since the last call (for example, another
+        /// app on a phone tried to take over the fast input).
+        pub fn take_warnings(&self) -> Vec<String> {
+            WARNINGS.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default()
+        }
+
         pub fn update_targets(&self, targets: Vec<SyncTarget>) {
             if let Ok(mut guard) = global_state().targets.lock() {
                 *guard = targets;
@@ -1522,6 +1586,87 @@ mod imp {
             self.cancel_key_pick();
         }
     }
+
+    /// Needs a phone: `$env:MP_TEST_SERIAL="192.168.1.50:5555"; cargo test fast_input -- --ignored`.
+    /// Sends only `getvar` queries, never taps.
+    #[cfg(test)]
+    mod phone_tests {
+        use super::*;
+
+        fn serial() -> String {
+            std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL to a phone's serial")
+        }
+
+        #[test]
+        #[ignore]
+        fn fast_input_connects_when_free() {
+            let s = serial();
+            let mut conn = MonkeyConn::try_connect(&s).expect("fast input should start");
+            assert!(conn.send_cmd("getvar build.model"));
+            assert!(!fast_input_taken(&s));
+        }
+
+        /// Another client (standing in for an app on the phone) gets to `monkey --port`
+        /// first: MirrorPilot must notice, end that session and not use fast input.
+        #[test]
+        #[ignore]
+        fn fast_input_refuses_a_listener_someone_else_took() {
+            let s = serial();
+            let adb = find_adb().unwrap();
+            let port = 28990u16;
+            let fwd = new_hidden_command(&adb)
+                .args(["-s", &s, "forward", &format!("tcp:{port}"), "tcp:1080"])
+                .output()
+                .unwrap();
+            assert!(fwd.status.success());
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let got_in = std::sync::Arc::new(AtomicBool::new(false));
+            let lost = std::sync::Arc::new(AtomicBool::new(false));
+            let (stop2, got2, lost2) = (stop.clone(), got_in.clone(), lost.clone());
+            let intruder = thread::spawn(move || {
+                let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+                while !stop2.load(Ordering::SeqCst) {
+                    let Ok(mut st) = TcpStream::connect(addr) else { continue };
+                    let _ = st.set_read_timeout(Some(Duration::from_millis(300)));
+                    let mut rd = BufReader::new(st.try_clone().unwrap());
+                    let mut line = String::new();
+                    if writeln!(st, "getvar build.model").is_ok()
+                        && matches!(rd.read_line(&mut line), Ok(n) if n > 0 && line.starts_with("OK"))
+                    {
+                        got2.store(true, Ordering::SeqCst);
+                        // Hold the session; notice when it is taken away.
+                        let _ = st.set_read_timeout(Some(Duration::from_millis(500)));
+                        while !stop2.load(Ordering::SeqCst) {
+                            line.clear();
+                            let alive = writeln!(st, "getvar build.model").is_ok()
+                                && matches!(rd.read_line(&mut line), Ok(n) if n > 0);
+                            if !alive {
+                                lost2.store(true, Ordering::SeqCst);
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            });
+
+            let conn = MonkeyConn::try_connect(&s);
+            thread::sleep(Duration::from_millis(1500));
+            stop.store(true, Ordering::SeqCst);
+            let _ = intruder.join();
+            let _ = new_hidden_command(&adb)
+                .args(["-s", &s, "forward", "--remove", &format!("tcp:{port}")])
+                .output();
+
+            assert!(got_in.load(Ordering::SeqCst), "the intruder never got in; run again");
+            assert!(conn.is_none(), "must not use a listener someone else holds");
+            assert!(fast_input_taken(&s), "the phone should be switched to slower input");
+            assert!(lost.load(Ordering::SeqCst), "the intruder's session should be ended");
+            assert!(!WARNINGS.lock().unwrap().is_empty(), "the user should be told");
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -1549,6 +1694,9 @@ mod imp {
         }
         pub fn synced_action_count(&self) -> u64 {
             0
+        }
+        pub fn take_warnings(&self) -> Vec<String> {
+            Vec::new()
         }
         pub fn update_targets(&self, _targets: Vec<SyncTarget>) {}
         pub fn update_windows(&self, _windows: Vec<SyncTarget>) {}

@@ -14,12 +14,12 @@ use crate::{
     broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_tap_normalized, broadcast_text,
     broadcast_unlock, capture_screenshot, get_status, inspect_ui_tree, is_agent_paused,
-    list_devices, load_config, read_logcat, run_doctor, start_all, start_mirror, stop_all,
+    list_devices, load_config, read_logcat, run_doctor, screenshots_dir, start_all, start_mirror, stop_all,
     stop_mirror,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -87,7 +87,7 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "serial": { "type": "string", "description": "Device serial (optional if only 1 online device)" },
-                    "out_path": { "type": "string", "description": "Optional output PNG path" },
+                    "out_path": { "type": "string", "description": "Optional PNG file name (or path) inside the MirrorPilot screenshots folder; other folders are refused" },
                     "inline_image": { "type": "boolean", "description": "If true, also return the PNG as a native base64 MCP image block" }
                 }
             }
@@ -338,6 +338,41 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+/// Where an agent's `out_path` may save a screenshot: only inside `base` (the screenshots
+/// folder), as a `.png`. Without this an agent, even a paused or look-only one, could
+/// overwrite any file the user can write.
+fn screenshot_out_path(base: &Path, raw: &str) -> Result<PathBuf, String> {
+    let refuse = || {
+        format!(
+            "OUT_PATH_NOT_ALLOWED: Screenshots can only be saved as .png files inside {}. Give a file name such as 'login.png', or leave out_path out.",
+            base.display()
+        )
+    };
+    let p = Path::new(raw.trim());
+    if p.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return Err(refuse());
+    }
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else if p.components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
+        // `C:name` or `\\name`: relative to some other drive or root.
+        return Err(refuse());
+    } else {
+        base.join(p)
+    };
+    let lower = |q: &Path| PathBuf::from(q.to_string_lossy().to_lowercase());
+    let inside = lower(&full).starts_with(lower(base))
+        && full.components().count() > base.components().count();
+    let png = full
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("png"));
+    if inside && png {
+        Ok(full)
+    } else {
+        Err(refuse())
+    }
+}
+
 fn has_explicit_serials(args: &Value) -> bool {
     let has_arr = args
         .get("serials")
@@ -419,12 +454,14 @@ fn call_tool_scoped(
             let out = args
                 .get("out_path")
                 .and_then(|v| v.as_str())
-                .map(Path::new);
+                .filter(|s| !s.trim().is_empty())
+                .map(|raw| screenshot_out_path(&screenshots_dir(), raw))
+                .transpose()?;
             let inline_image = args
                 .get("inline_image")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let path = capture_screenshot(&serial, out)?;
+            let path = capture_screenshot(&serial, out.as_deref())?;
             let image_png_base64 = if inline_image {
                 std::fs::read(&path).ok().map(|bytes| base64_encode(&bytes))
             } else {
@@ -460,7 +497,9 @@ fn call_tool_scoped(
             ))
         }
         "list_automations" => {
-            let mut body = json!({ "automations": load_automations() });
+            // Custom Unlock PINs never go to agents; running the automation still uses them.
+            let list = crate::automation::without_pins(&load_automations(), crate::automation::HIDDEN_PIN);
+            let mut body = json!({ "automations": list });
             // Tell the agent (and so the user) when the automations file couldn't be read.
             let warnings: Vec<String> = crate::take_data_warnings()
                 .into_iter()
@@ -807,6 +846,37 @@ fn run_stdio_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_out_path_stays_in_the_screenshots_folder() {
+        let base = Path::new(r"C:\Users\me\Pictures\MirrorPilot");
+        // Allowed: a name, a subfolder, or a full path inside the folder (any case).
+        assert_eq!(
+            screenshot_out_path(base, "login.png").unwrap(),
+            base.join("login.png")
+        );
+        assert_eq!(
+            screenshot_out_path(base, r"runs\a.PNG").unwrap(),
+            base.join(r"runs\a.PNG")
+        );
+        assert!(screenshot_out_path(base, r"c:\users\ME\pictures\mirrorpilot\x.png").is_ok());
+        // Refused: other folders, climbing out, other drives, other file types.
+        for bad in [
+            r"C:\Users\me\Documents\report.docx",
+            r"C:\Users\me\Documents\x.png",
+            r"..\x.png",
+            r"sub\..\..\x.png",
+            r"C:x.png",
+            r"\x.png",
+            r"\\server\share\x.png",
+            r"C:\Users\me\Pictures\MirrorPilotOther\x.png",
+            r"C:\Users\me\Pictures\MirrorPilot",
+            "notes.txt",
+            "x.png.bat",
+        ] {
+            assert!(screenshot_out_path(base, bad).is_err(), "{bad} should be refused");
+        }
+    }
 
     #[test]
     fn test_mcp_initialize_and_tools_list() {

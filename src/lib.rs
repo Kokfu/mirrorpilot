@@ -181,6 +181,59 @@ pub fn optional_feature_args(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -
     args
 }
 
+/// Oldest Android version (major) each optional mirror feature works on.
+pub const ANDROID_FOR_CAMERA: u32 = 12;
+pub const ANDROID_FOR_NEW_DISPLAY: u32 = 10;
+pub const ANDROID_FOR_AUDIO: u32 = 11;
+
+/// Major Android version from `ro.build.version.release` ("13" -> 13, "8.1.0" -> 8).
+pub fn parse_android_major(release: &str) -> Option<u32> {
+    release.trim().split('.').next()?.parse().ok()
+}
+
+/// The settings adjusted for one phone's Android version (`None` = unknown, nothing is
+/// changed), with a note for each feature that phone can't use. Settings apply to every
+/// phone, so one old phone must not stop its mirror from opening.
+pub fn options_for_android(
+    opts: &MirrorOptions,
+    android: Option<u32>,
+    audio_wanted: bool,
+) -> (MirrorOptions, Vec<String>) {
+    let mut out = opts.clone();
+    let mut notes = Vec::new();
+    let Some(v) = android else {
+        return (out, notes);
+    };
+    match opts.video_source {
+        VideoSource::Camera if v < ANDROID_FOR_CAMERA => {
+            out.video_source = VideoSource::Screen;
+            notes.push(format!(
+                "Camera needs Android {ANDROID_FOR_CAMERA} or newer (this phone has {v}), so its screen is shown instead."
+            ));
+        }
+        VideoSource::NewDisplay if v < ANDROID_FOR_NEW_DISPLAY => {
+            out.video_source = VideoSource::Screen;
+            notes.push(format!(
+                "A second screen needs Android {ANDROID_FOR_NEW_DISPLAY} or newer (this phone has {v}), so its own screen is shown instead."
+            ));
+        }
+        _ => {}
+    }
+    if audio_wanted && v < ANDROID_FOR_AUDIO {
+        out.no_audio = true;
+        notes.push(format!(
+            "No sound: playing phone audio on the PC needs Android {ANDROID_FOR_AUDIO} or newer (this phone has {v})."
+        ));
+    }
+    (out, notes)
+}
+
+/// The phone's major Android version, from the cached device properties.
+fn android_major(serial: &str) -> Option<u32> {
+    let adb = find_adb()?;
+    parse_android_major(query_device_props(&adb, serial).android_version.as_deref()?)
+}
+
 /// True when the mirror will show a camera, so phone-screen options must be left out.
 fn shows_camera(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -> bool {
     opts.video_source == VideoSource::Camera
@@ -477,7 +530,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn encrypt_note_dpapi(plain: &str) -> String {
+pub(crate) fn encrypt_note_dpapi(plain: &str) -> String {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -516,14 +569,14 @@ fn encrypt_note_dpapi(plain: &str) -> String {
 }
 
 #[cfg(not(windows))]
-fn encrypt_note_dpapi(plain: &str) -> String {
+pub(crate) fn encrypt_note_dpapi(plain: &str) -> String {
     plain.to_string()
 }
 
 /// Decrypts a saved note. `None` when it can't be decrypted (for example a profile copied
 /// from another Windows account): the caller keeps the stored text so it isn't lost.
 #[cfg(windows)]
-fn decrypt_note_dpapi(stored: &str) -> Option<String> {
+pub(crate) fn decrypt_note_dpapi(stored: &str) -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -563,7 +616,7 @@ fn decrypt_note_dpapi(stored: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn decrypt_note_dpapi(stored: &str) -> Option<String> {
+pub(crate) fn decrypt_note_dpapi(stored: &str) -> Option<String> {
     Some(stored.to_string())
 }
 
@@ -1595,6 +1648,14 @@ pub fn start_mirror(
 
     let transport = infer_transport(serial);
     let is_wifi = transport == Transport::Wifi;
+    // Leave out features this phone's Android version can't do, instead of failing.
+    let audio_wanted = !(opts.no_audio || (is_wifi && opts.wifi_optimize));
+    let (adjusted, android_notes) = if opts.video_source != VideoSource::Screen || audio_wanted {
+        options_for_android(opts, android_major(serial), audio_wanted)
+    } else {
+        (opts.clone(), Vec::new())
+    };
+    let opts = &adjusted;
     let version = if opts.video_source != VideoSource::Screen || opts.h265 || opts.lock_on_close {
         scrcpy_version()
     } else {
@@ -1745,7 +1806,11 @@ pub fn start_mirror(
         started: true,
         already_running: false,
         pid: Some(pid),
-        message: format!("Started mirroring {serial} (PID {pid})"),
+        message: if android_notes.is_empty() {
+            format!("Started mirroring {serial} (PID {pid})")
+        } else {
+            format!("Started mirroring {serial} (PID {pid}). {}", android_notes.join(" "))
+        },
         log_path: Some(log_file_path.display().to_string()),
     })
 }
@@ -3622,6 +3687,38 @@ mod tests {
         );
         assert!(shows_camera(&o, Some((4, 1))));
         assert!(!shows_camera(&o, Some((1, 25))));
+    }
+
+    #[test]
+    fn features_are_left_out_on_phones_too_old_for_them() {
+        assert_eq!(parse_android_major("13"), Some(13));
+        assert_eq!(parse_android_major("8.1.0"), Some(8));
+        assert_eq!(parse_android_major("Baklava"), None);
+
+        let mut o = MirrorOptions {
+            video_source: VideoSource::Camera,
+            ..Default::default()
+        };
+        // Huawei on Android 10: no camera, no sound.
+        let (adj, notes) = options_for_android(&o, Some(10), true);
+        assert_eq!(adj.video_source, VideoSource::Screen);
+        assert!(adj.no_audio);
+        assert_eq!(notes.len(), 2);
+        // Android 12+: unchanged.
+        let (adj, notes) = options_for_android(&o, Some(12), true);
+        assert_eq!(adj.video_source, VideoSource::Camera);
+        assert!(!adj.no_audio && notes.is_empty());
+        // Unknown version: unchanged.
+        let (adj, notes) = options_for_android(&o, None, true);
+        assert_eq!(adj.video_source, VideoSource::Camera);
+        assert!(notes.is_empty());
+
+        o.video_source = VideoSource::NewDisplay;
+        assert_eq!(options_for_android(&o, Some(9), false).0.video_source, VideoSource::Screen);
+        assert_eq!(options_for_android(&o, Some(10), false).0.video_source, VideoSource::NewDisplay);
+        // Sound already off: no note about it.
+        o.video_source = VideoSource::Screen;
+        assert!(options_for_android(&o, Some(9), false).1.is_empty());
     }
 
     #[test]

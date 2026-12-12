@@ -1036,7 +1036,11 @@ fn run() -> ExitCode {
         }
 
         Commands::Automations => {
-            let list = load_automations();
+            // Scripts and agents see automations without their custom Unlock PINs.
+            let list = adb_mirror::automation::without_pins(
+                &load_automations(),
+                adb_mirror::automation::HIDDEN_PIN,
+            );
             if cli.json {
                 println!(
                     "{}",
