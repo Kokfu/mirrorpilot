@@ -140,8 +140,12 @@ mod imp {
     pub struct SyncTarget {
         pub serial: String,
         pub pid: u32,
+        /// The size of what the mirror shows (its second screen's, if it shows one).
         pub width: u32,
         pub height: u32,
+        /// The second screen the mirror shows (Android's display number), if any: input
+        /// goes there with `input -d`, as `monkey --port` can't pick a display.
+        pub display: Option<u32>,
     }
 
     #[derive(Debug, Clone)]
@@ -266,10 +270,14 @@ mod imp {
         picking: AtomicBool,
         pick: Mutex<Pick>,
         swallow_lbutton_up: AtomicBool,
-        /// One input connection per phone, shared by Group Control and game keys (two
-        /// `monkey --port` sessions on one phone would knock each other out).
-        workers: Mutex<HashMap<String, Sender<DeviceJob>>>,
+        /// One input connection per phone and display, shared by Group Control and game
+        /// keys (two `monkey --port` sessions on one phone would knock each other out; only
+        /// the phone's own screen uses monkey).
+        workers: Mutex<HashMap<WorkerKey, Sender<DeviceJob>>>,
     }
+
+    /// A phone and the display its input goes to (`None`: Android's default).
+    type WorkerKey = (String, Option<u32>);
 
     fn global_state() -> &'static GlobalSyncState {
         static STATE: OnceLock<GlobalSyncState> = OnceLock::new();
@@ -332,24 +340,25 @@ mod imp {
             || s.picking.load(Ordering::Relaxed)
     }
 
-    fn spawn_worker(serial: &str) -> Sender<DeviceJob> {
+    fn spawn_worker(serial: &str, display: Option<u32>) -> Sender<DeviceJob> {
         let (dtx, drx) = mpsc::channel::<DeviceJob>();
         let serial_clone = serial.to_string();
-        thread::spawn(move || run_device_worker(serial_clone, drx));
+        thread::spawn(move || run_device_worker(serial_clone, display, drx));
         dtx
     }
 
-    /// Queues `job` on the phone's input worker, starting the worker on first use.
-    fn send_job(serial: &str, job: DeviceJob) {
+    /// Queues `job` on the input worker for the phone's `display`, starting it on first use.
+    fn send_job(serial: &str, display: Option<u32>, job: DeviceJob) {
         let Ok(mut workers) = global_state().workers.lock() else {
             return;
         };
+        let key = (serial.to_string(), display);
         let tx = workers
-            .entry(serial.to_string())
-            .or_insert_with(|| spawn_worker(serial));
+            .entry(key.clone())
+            .or_insert_with(|| spawn_worker(serial, display));
         if tx.send(job.clone()).is_err() {
             // The worker ended (its phone went away); start a fresh one next time.
-            workers.remove(serial);
+            workers.remove(&key);
         }
     }
 
@@ -361,26 +370,37 @@ mod imp {
     /// hold is taken, so it is ready by the first tap, and stays while the hold lasts.
     pub struct FastInput {
         serial: String,
+        display: Option<u32>,
     }
 
     impl FastInput {
+        /// Holds the input for where `serial`'s actions go now (see `display`).
         pub fn hold(serial: &str) -> Self {
+            let display = crate::display::target(serial)
+                .ok()
+                .and_then(|t| t.display_id());
+            Self::hold_on(serial, display)
+        }
+
+        /// Holds the input for `display` (`None`: Android's default display).
+        pub fn hold_on(serial: &str, display: Option<u32>) -> Self {
             if let Ok(mut h) = HELD.lock() {
                 h.push(serial.to_string());
             }
             if let Ok(mut workers) = global_state().workers.lock() {
                 workers
-                    .entry(serial.to_string())
-                    .or_insert_with(|| spawn_worker(serial));
+                    .entry((serial.to_string(), display))
+                    .or_insert_with(|| spawn_worker(serial, display));
             }
             Self {
                 serial: serial.to_string(),
+                display,
             }
         }
 
         /// Queues a tap at (`x`, `y`) phone pixels; returns at once.
         pub fn tap(&self, x: u32, y: u32) {
-            send_job(&self.serial, DeviceJob::TapPx { x, y });
+            send_job(&self.serial, self.display, DeviceJob::TapPx { x, y });
         }
     }
 
@@ -410,7 +430,7 @@ mod imp {
         }
         let held: Vec<String> = HELD.lock().map(|h| h.clone()).unwrap_or_default();
         if let Ok(mut workers) = s.workers.lock() {
-            workers.retain(|serial, _| held.contains(serial) || (keep_any && live.contains(serial)));
+            workers.retain(|(serial, _), _| held.contains(serial) || (keep_any && live.contains(serial)));
         }
     }
 
@@ -827,6 +847,7 @@ mod imp {
             for t in &ctx.targets {
                 send_job(
                     &t.serial,
+                    t.display,
                     DeviceJob::Touch {
                         width: t.width,
                         height: t.height,
@@ -945,10 +966,12 @@ mod imp {
         child: Child,
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
+        /// `input`, or `input -d <id>` for a second screen.
+        input: String,
     }
 
     impl SyncShellConn {
-        fn spawn(serial: &str) -> Option<Self> {
+        fn spawn(serial: &str, display: Option<u32>) -> Option<Self> {
             let adb = find_adb()?;
             let mut child = new_hidden_command(&adb)
                 .args(["-s", serial, "shell"])
@@ -963,7 +986,17 @@ mod imp {
                 child,
                 stdin,
                 stdout,
+                input: match display {
+                    Some(id) => format!("input -d {id}"),
+                    None => "input".to_string(),
+                },
             })
+        }
+
+        /// Runs an `input` command (`tap 10 20`) on this connection's display.
+        fn input(&mut self, args: &str) -> bool {
+            let cmd = format!("{} {args}", self.input);
+            self.exec_sync(&cmd)
         }
 
         /// Executes one command synchronously inside the persistent `adb shell` and waits for
@@ -1270,13 +1303,15 @@ mod imp {
     }
 
     impl FastOrShell {
-        fn connect(serial: &str) -> Option<Self> {
-            if !fast_input_taken(serial) {
+        /// Fast input (`monkey --port`) for the phone's own screen; `input -d` for a second
+        /// screen (`display`), as monkey can't pick a display.
+        fn connect(serial: &str, display: Option<u32>) -> Option<Self> {
+            if display.is_none() && !fast_input_taken(serial) {
                 if let Some(m) = MonkeyConn::try_connect(serial) {
                     return Some(Self::Monkey(m));
                 }
             }
-            SyncShellConn::spawn(serial).map(Self::Shell)
+            SyncShellConn::spawn(serial, display).map(Self::Shell)
         }
 
         fn execute(&mut self, job: &DeviceJob, wheel_notches: i32) -> bool {
@@ -1291,7 +1326,7 @@ mod imp {
                     let (x, y) = map_normalized_coords(*width, *height, *nx, *ny, *landscape);
                     match self {
                         Self::Monkey(m) => m.tap(x, y),
-                        Self::Shell(s) => s.exec_sync(&format!("input tap {x} {y}")),
+                        Self::Shell(s) => s.input(&format!("tap {x} {y}")),
                     }
                 }
                 DeviceJob::Swipe {
@@ -1309,7 +1344,7 @@ mod imp {
                     match self {
                         Self::Monkey(m) => m.swipe(x1, y1, x2, y2, *duration_ms),
                         Self::Shell(s) => {
-                            s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}"))
+                            s.input(&format!("swipe {x1} {y1} {x2} {y2} {duration_ms}"))
                         }
                     }
                 }
@@ -1330,22 +1365,20 @@ mod imp {
                         compute_swipe_coords((*width, *height), (0.50, ny1), (0.50, ny2), *landscape);
                     match self {
                         Self::Monkey(m) => m.swipe(x1, y1, x2, y2, 260),
-                        Self::Shell(s) => s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} 260")),
+                        Self::Shell(s) => s.input(&format!("swipe {x1} {y1} {x2} {y2} 260")),
                     }
                 }
                 DeviceJob::TapPx { x, y } => match self {
                     Self::Monkey(m) => m.tap(*x, *y),
-                    Self::Shell(s) => s.exec_sync(&format!("input tap {x} {y}")),
+                    Self::Shell(s) => s.input(&format!("tap {x} {y}")),
                 },
                 DeviceJob::Key(kc) => match self {
                     Self::Monkey(m) => m.press_key(kc),
-                    Self::Shell(s) => s.exec_sync(&format!("input keyevent {kc}")),
+                    Self::Shell(s) => s.input(&format!("keyevent {kc}")),
                 },
                 DeviceJob::Text(txt) => match self {
                     Self::Monkey(m) => m.type_text(txt),
-                    Self::Shell(s) => {
-                        s.exec_sync(&format!("input text {}", escape_adb_input_text(txt)))
-                    }
+                    Self::Shell(s) => s.input(&format!("text {}", escape_adb_input_text(txt))),
                 },
                 DeviceJob::Touch {
                     width,
@@ -1359,7 +1392,7 @@ mod imp {
                             let ((x1, y1), (x2, y2)) = (px(from), px(to));
                             return match self {
                                 Self::Monkey(m) => m.swipe(x1, y1, x2, y2, *ms),
-                                Self::Shell(s) => s.exec_sync(&format!("input swipe {x1} {y1} {x2} {y2} {ms}")),
+                                Self::Shell(s) => s.input(&format!("swipe {x1} {y1} {x2} {y2} {ms}")),
                             };
                         }
                         Touch::Tap(s) => ("tap", px(s)),
@@ -1371,9 +1404,9 @@ mod imp {
                     match (self, verb) {
                         (Self::Monkey(m), "tap") => m.tap(x, y),
                         (Self::Monkey(m), _) => m.send_cmd(&format!("touch {verb} {x} {y}")),
-                        (Self::Shell(s), "tap") => s.exec_sync(&format!("input tap {x} {y}")),
-                        (Self::Shell(s), _) => s.exec_sync(&format!(
-                            "input motionevent {} {x} {y}",
+                        (Self::Shell(s), "tap") => s.input(&format!("tap {x} {y}")),
+                        (Self::Shell(s), _) => s.input(&format!(
+                            "motionevent {} {x} {y}",
                             verb.to_ascii_uppercase()
                         )),
                     }
@@ -1518,9 +1551,9 @@ mod imp {
 
             // Start the phone's worker without sending it any input.
             let (tx, rx) = mpsc::channel::<DeviceJob>();
-            global_state().workers.lock().unwrap().insert(serial.clone(), tx);
+            global_state().workers.lock().unwrap().insert((serial.clone(), None), tx);
             let s2 = serial.clone();
-            thread::spawn(move || run_device_worker(s2, rx));
+            thread::spawn(move || run_device_worker(s2, None, rx));
             // The leftover is cleared before monkey starts, so once monkey runs and a forward
             // is up, exactly one forward (ours) should be left.
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1607,23 +1640,68 @@ mod imp {
         fn game_key_touches_on_the_emulator() {
             let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
             assert!(serial.starts_with("emulator-"), "touches the screen: emulator only");
-            let mut monkey = FastOrShell::connect(&serial).expect("connect");
+            let mut monkey = FastOrShell::connect(&serial, None).expect("connect");
             assert!(matches!(monkey, FastOrShell::Monkey(_)), "monkey --port started");
             check("monkey", &serial, &mut monkey);
             drop(monkey);
-            let mut sh = FastOrShell::Shell(SyncShellConn::spawn(&serial).expect("adb shell"));
+            let mut sh =
+                FastOrShell::Shell(SyncShellConn::spawn(&serial, None).expect("adb shell"));
             check("input fallback", &serial, &mut sh);
+        }
+
+        /// `$env:MP_TEST_SERIAL="emulator-5554"; $env:MP_TEST_DISPLAY="4"; cargo test input_on_a_second_screen -- --ignored --nocapture`
+        /// with a second screen open (its number from the mirror's log). Group Control and game
+        /// keys input for a second screen skips monkey and lands on that display: a tap moves
+        /// Android's focus there.
+        #[test]
+        #[ignore]
+        fn input_on_a_second_screen() {
+            let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+            assert!(
+                serial.starts_with("emulator-"),
+                "touches the screen: emulator only"
+            );
+            let id: u32 = std::env::var("MP_TEST_DISPLAY")
+                .expect("set MP_TEST_DISPLAY")
+                .parse()
+                .unwrap();
+            let focus = || {
+                let adb = find_adb().unwrap();
+                let out = new_hidden_command(&adb)
+                    .args([
+                        "-s",
+                        &serial,
+                        "shell",
+                        "dumpsys input | grep -m1 FocusedDisplayId",
+                    ])
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            let mut main =
+                FastOrShell::Shell(SyncShellConn::spawn(&serial, Some(0)).expect("adb shell"));
+            assert!(main.execute(&DeviceJob::Key("KEYCODE_UNKNOWN".to_string()), 1));
+            assert_eq!(focus(), "FocusedDisplayId: 0");
+            let mut second = FastOrShell::connect(&serial, Some(id)).expect("connect");
+            assert!(
+                matches!(second, FastOrShell::Shell(_)),
+                "no monkey for a second screen"
+            );
+            let started = Instant::now();
+            assert!(second.execute(&DeviceJob::TapPx { x: 5, y: 5 }, 1));
+            println!("tap on display {id}: {} ms", started.elapsed().as_millis());
+            assert_eq!(focus(), format!("FocusedDisplayId: {id}"));
         }
     }
 
-    fn run_device_worker(serial: String, rx: Receiver<DeviceJob>) {
+    fn run_device_worker(serial: String, display: Option<u32>, rx: Receiver<DeviceJob>) {
         // Declared first so it drops last, after the connection below has closed.
         let _live = LiveWorker::start();
         if SHUTTING_DOWN.load(Ordering::SeqCst) {
             return;
         }
         clear_leftover_forwards();
-        let mut backend: Option<FastOrShell> = FastOrShell::connect(&serial);
+        let mut backend: Option<FastOrShell> = FastOrShell::connect(&serial, display);
 
         while let Ok(first_job) = rx.recv() {
             let mut pending_next: Option<DeviceJob> = None;
@@ -1649,7 +1727,7 @@ mod imp {
                 .unwrap_or(false);
             if !ok {
                 // Reconnect with fallback to reliable SyncShellConn if Monkey dropped
-                backend = SyncShellConn::spawn(&serial).map(FastOrShell::Shell);
+                backend = SyncShellConn::spawn(&serial, display).map(FastOrShell::Shell);
                 if let Some(ref mut b) = backend {
                     let _ = b.execute(&first_job, notches);
                 }
@@ -1725,7 +1803,7 @@ mod imp {
                     SyncEvent::Text { text, .. } => DeviceJob::Text(text.clone()),
                 };
 
-                send_job(&t.serial, job);
+                send_job(&t.serial, t.display, job);
             }
 
             global_state()
@@ -2051,8 +2129,12 @@ mod imp {
     pub struct SyncTarget {
         pub serial: String,
         pub pid: u32,
+        /// The size of what the mirror shows (its second screen's, if it shows one).
         pub width: u32,
         pub height: u32,
+        /// The second screen the mirror shows (Android's display number), if any: input
+        /// goes there with `input -d`, as `monkey --port` can't pick a display.
+        pub display: Option<u32>,
     }
 
     /// No input connections to close off Windows.
@@ -2102,19 +2184,32 @@ mod imp {
     /// Taps through `adb shell input tap` (no fast input off Windows).
     pub struct FastInput {
         serial: String,
+        display: Option<u32>,
     }
 
     impl FastInput {
         pub fn hold(serial: &str) -> Self {
+            let display = crate::display::target(serial)
+                .ok()
+                .and_then(|t| t.display_id());
+            Self::hold_on(serial, display)
+        }
+
+        pub fn hold_on(serial: &str, display: Option<u32>) -> Self {
             Self {
                 serial: serial.to_string(),
+                display,
             }
         }
 
         pub fn tap(&self, x: u32, y: u32) {
+            let input = match self.display {
+                Some(id) => format!("input -d {id} tap {x} {y}"),
+                None => format!("input tap {x} {y}"),
+            };
             if let Some(adb) = crate::find_adb() {
                 let _ = crate::new_hidden_command(&adb)
-                    .args(["-s", &self.serial, "shell", &format!("input tap {x} {y}")])
+                    .args(["-s", &self.serial, "shell", &input])
                     .output();
             }
         }

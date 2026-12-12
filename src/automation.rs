@@ -11,6 +11,7 @@ use crate::{
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
     find_ui_node_center, is_valid_png, new_hidden_command, screenshot_png, BroadcastResult,
 };
+use crate::display::DisplayTarget;
 use crate::fastwatch::{watch_and_tap_with, WatchReport};
 use crate::imagematch::{self, Gray, Picture, PictureMatch, Rgb, Search};
 use serde::{Deserialize, Serialize};
@@ -347,6 +348,10 @@ pub struct Automation {
     /// Optional per-automation excluded device serials (unchecked devices in the Run On selector)
     #[serde(default)]
     pub excluded_serials: Vec<String>,
+    /// Which screen the steps act on when a phone's mirror shows a second screen: whatever
+    /// the mirror shows (the default), the phone's own screen, or the second screen.
+    #[serde(default, skip_serializing_if = "DisplayTarget::is_auto")]
+    pub display: DisplayTarget,
     pub steps: Vec<AutomationStep>,
 }
 
@@ -390,6 +395,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
+            display: DisplayTarget::Auto,
             steps: vec![
                 AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::OpenUrl {
@@ -422,6 +428,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
+            display: DisplayTarget::Auto,
             steps: vec![
                 AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::OpenUrl {
@@ -439,6 +446,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
+            display: DisplayTarget::Auto,
             steps: vec![
                 AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::PressKey {
@@ -780,6 +788,7 @@ fn tap_image_on(
     cancel: &AtomicBool,
 ) -> Result<PictureSeen, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let target = crate::display::target(serial)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     let colour = colour_to_check(picture, matching);
     let mut seen = PictureSeen::default();
@@ -812,7 +821,12 @@ fn tap_image_on(
         seen.wrong_colour |= verdict.wrong_colour;
         if let Some(f) = verdict.hit {
             let out = new_hidden_command(&adb)
-                .args(["-s", serial, "shell", &format!("input tap {} {}", f.x, f.y)])
+                .args([
+                    "-s",
+                    serial,
+                    "shell",
+                    &target.input(&format!("tap {} {}", f.x, f.y)),
+                ])
                 .output()
                 .map_err(|e| e.to_string())?;
             return if out.status.success() {
@@ -1044,19 +1058,25 @@ fn wait_for_picture_on(
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let second = crate::display::target(serial)?.second;
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     let mut looked = false;
     let mut last_err = String::new();
     loop {
         let mut cmd = new_hidden_command(&adb);
         cmd.args(["-s", serial, "exec-out", "screencap", "-p"]);
-        let screen = match output_unless_stopped(cmd, cancel) {
-            Ok(None) => return Ok(false),
-            Ok(Some(out)) if out.status.success() && is_valid_png(&out.stdout) => {
-                imagematch::decode_png_gray(&out.stdout)
-            }
-            Ok(Some(_)) => Err(format!("Screenshot failed on {serial}")),
-            Err(e) => Err(e),
+        let screen = match second {
+            // A second screen: copied from its mirror window (quick, nothing to stop).
+            Some(s) => crate::display::second_screen_png(serial, s)
+                .and_then(|png| imagematch::decode_png_gray(&png)),
+            None => match output_unless_stopped(cmd, cancel) {
+                Ok(None) => return Ok(false),
+                Ok(Some(out)) if out.status.success() && is_valid_png(&out.stdout) => {
+                    imagematch::decode_png_gray(&out.stdout)
+                }
+                Ok(Some(_)) => Err(format!("Screenshot failed on {serial}")),
+                Err(e) => Err(e),
+            },
         };
         match screen {
             Ok((screen, _)) => {
@@ -1088,27 +1108,25 @@ fn wait_for_text_on(
     secs: u64,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
+    let target = crate::display::target(serial)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     let mut looked = false;
     let mut last_err = String::new();
     loop {
         let mut cmd = new_hidden_command(adb);
-        cmd.args([
-            "-s",
-            serial,
-            "shell",
-            "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
-        ]);
+        cmd.args(["-s", serial, "shell", &crate::ui_dump_command_for(&target)]);
         match output_unless_stopped(cmd, cancel) {
             Ok(None) => return Ok(false),
-            Ok(Some(out)) if out.status.success() && !out.stdout.is_empty() => {
-                looked = true;
-                let xml = String::from_utf8_lossy(&out.stdout);
-                if find_ui_node_center(&xml, query, exact).is_some() {
-                    return Ok(true);
+            Ok(Some(out)) => match crate::ui_xml_from(&target, &out.stdout) {
+                Ok(xml) => {
+                    looked = true;
+                    if find_ui_node_center(&xml, query, exact).is_some() {
+                        return Ok(true);
+                    }
                 }
-            }
-            Ok(Some(_)) => last_err = "couldn't read the screen's text (is the phone unlocked?)".to_string(),
+                Err(e) if target.second_open => last_err = e,
+                Err(_) => last_err = "couldn't read the screen's text (is the phone unlocked?)".to_string(),
+            },
             Err(e) => last_err = e,
         }
         if std::time::Instant::now() >= deadline {
@@ -1430,6 +1448,8 @@ pub fn run_automation<F>(
 where
     F: FnMut(u32, usize, &str, Option<&StepExecutionReport>),
 {
+    // Steps act on the automation's chosen screen while it runs (see `display`).
+    let _display = crate::display::choose(Some(serials), automation.display);
     run_automation_with(&mut Phones, automation, serials, repeat_override, cancel_flag, on_progress)
 }
 
@@ -1891,6 +1911,7 @@ mod tests {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
+            display: DisplayTarget::Auto,
             steps: vec![
                 AutomationStep::WatchImage { image, timeout_secs: 120, optional: false, keep_tapping: false, matching: Default::default() },
                 AutomationStep::Wait { ms: 5000 },
@@ -1961,6 +1982,7 @@ mod tests {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
+            display: DisplayTarget::Auto,
             steps: vec![AutomationStep::Screenshot],
         }
     }

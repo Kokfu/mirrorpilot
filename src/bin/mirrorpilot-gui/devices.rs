@@ -507,6 +507,12 @@ impl MirrorApp {
                 if let Some((w, h)) = dev.screen_size {
                     tip.push_str(&format!("Screen {w}×{h}"));
                 }
+                if let Some(s) = dev.second_screen {
+                    tip.push_str(&format!(
+                        "\nIts mirror shows a second screen ({}×{}): screenshots, taps, picture and text steps go there",
+                        s.width, s.height
+                    ));
+                }
                 if let Some(pid) = dev.mirror_pid {
                     tip.push_str(&format!("\nMirror window process {pid}"));
                 }
