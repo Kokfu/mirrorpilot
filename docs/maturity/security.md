@@ -45,6 +45,9 @@ Line numbers refer to `b0272f5`.
 | S30 | Low | `list_runs` shows phones outside the allow-list in failed-step messages, and its phone filter reveals whether one took part | Fixed (unreleased) |
 | S31 | Low | A queued Ask me first request is armed the moment it moves onto the card, so a double-click can approve it | Fixed (unreleased) |
 | S32 | Low | The `open_url` prompt can hide the real site behind a long `user@` part | Fixed (unreleased) |
+| S33 | Low | "Copy report" keeps old serials, pairing and connect addresses, mDNS names and IPv6 addresses | Fixed (unreleased) |
+| S34 | Info | Crash reports keep the raw panic message, their "Copy report" isn't scrubbed, and the log's quote redaction misses backticks and escaped quotes | Fixed (unreleased) |
+| S35 | Info | SECURITY.md doesn't mention the update check, or that Ask me first can't stop an agent with its own file tools | Fixed (unreleased) |
 
 ## Findings
 
@@ -293,7 +296,7 @@ Screen and UI-tree text from any app goes to agents unchanged. This is inherent 
 
 ## Unreleased features (focused review, 2026-12-12)
 
-A focused, source-only review of the features after 0.8 (Ask me first, the 22 MCP tools, backup and restore, imports with pictures, the update check, crash reports and the app log, run history, the Pictures manager, second screen, the install scripts), from three boundaries: an AI agent over MCP, someone who hands you a file, and the network, phone and logs. S26–S32 are fixed; the rest are open.
+A focused, source-only review of the features after 0.8 (Ask me first, the 22 MCP tools, backup and restore, imports with pictures, the update check, crash reports and the app log, run history, the Pictures manager, second screen, the install scripts), from three boundaries: an AI agent over MCP, someone who hands you a file, and the network, phone and logs. S26–S35 are fixed; the rest are open.
 
 ### S26: A restored backup brings in `extra_args` (Medium, fixed)
 
@@ -323,7 +326,18 @@ The 700 ms delay was measured from when the GUI first saw a request, so a reques
 
 The prompt showed the raw link cut to 200 characters, so `https://accounts.google.com:443;…@evil.example/` read as Google. Fix: `check_agent_url` refuses links with `@` before the first `/` (`URL_NOT_ALLOWED`), both before asking and in the tool itself, and the prompt shows the site first. Test: `links_with_a_user_name_are_refused_and_the_site_is_found`.
 
+### S33: "Copy report" keeps unknown serials and addresses (Low, fixed)
+
+`private_replacements` listed only what was known at that moment (listed, named, noted and mirroring phones, `saved_wifi_hosts`) and `scrub` matched it exactly and case-sensitively, so old serials, pairing `ip:port`, manual connect addresses, mDNS names (`adb-<serial>-<id>._adb-tls-connect._tcp`) and IPv6 addresses reached the report. Fix: `diagnostics::scrub` now, in order, replaces adb's mDNS names (`._adb-tls-connect._tcp`, `._adb-tls-pairing._tcp`, `._adb._tcp`, optional `.local.`) with the phone's stand-in or a new `phone N`; replaces the known values in one pass, ignoring ASCII case (a stand-in isn't matched again); then replaces every IPv6 address (bracketed or not, with zone and port) and IPv4 address (four parts, each a valid octet with no leading zero, not part of a longer dotted number, optional port) with `address N`. The same value keeps one number, and a known address keeps its number with any port. Serials from the run history and `h264_phones` are added to the known list. Version numbers (`36.0.0`, `10.0.26100.2605`), times, backtrace lines and Rust paths stay. Tests: `diagnostics::tests::*` (`version_numbers_stay`, `ipv6_addresses_are_replaced_bracketed_or_not`, `mdns_names_are_replaced`, `rust_paths_and_times_arent_ipv6`, ...).
+
+### S34: Crash reports aren't scrubbed (Info, fixed)
+
+The panic hook wrote the raw panic message, and the crash notice's "Copy report" copied the file as it was. Fix: the hook saves `applog::scrubbed_crash_report_text` (the whole report through `scrub` with the profile folders and user name; no settings or adb calls while panicking), and "Copy report" runs `diagnostics::scrub_private` on a background thread, so known serials and names come out too. `redact_quoted` treats backticks as quotes and skips a closing `"` or `'` escaped with an odd number of backslashes, as `{:?}` writes them. Tests: `saved_crash_reports_leave_out_addresses_but_keep_versions`, `backticks_count_as_quotes`, `an_escaped_quote_inside_a_debug_string_doesnt_end_it`. The app log's own panic line still holds the (quote-redacted) message; it is scrubbed when it goes into "Copy report".
+
+### S35: SECURITY.md is incomplete (Info, fixed)
+
+It said the app only talks to phones through adb, and didn't say that Ask me first relies on the agent having no way to write files. Fix: "How MirrorPilot protects you" describes the optional update check (off by default; GitHub's releases API through `curl.exe`, a fixed User-Agent, version numbers only, nothing downloaded), and the expected-behaviour list says that an AI app with its own file or shell tools runs as the same user and could write the approval files directly.
+
 ### Open findings from the same review
 
-- **Low:** "Copy report" only replaces serials and addresses known at that moment (old serials, pairing addresses, mDNS names and IPv6 get through).
-- **Info:** crash reports keep the raw panic message and their "Copy report" isn't scrubbed; "Allow for 5 minutes" covers every allowed phone and is keyed by the MCP process id only; camera `start_mirror` is only asked with "Before every action"; the prompt shows `type_text` as a character count only and doesn't show `display`; two phones whose serials clean up to the same name share a mirror log; `COM¹`-style names pass `is_device_name`; SECURITY.md still says the app only talks to phones (the optional update check talks to GitHub).
+- **Info:** "Allow for 5 minutes" covers every allowed phone and is keyed by the MCP process id only; camera `start_mirror` is only asked with "Before every action"; the prompt shows `type_text` as a character count only and doesn't show `display`; two phones whose serials clean up to the same name share a mirror log; `COM¹`-style names pass `is_device_name`.

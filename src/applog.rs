@@ -8,7 +8,8 @@
 //! [`redact_quoted`]).
 //!
 //! A panic hook ([`install_panic_hook`]) writes a crash report for every panic: program,
-//! version, Windows version, thread, message, location and a backtrace. The GUI shows a
+//! version, Windows version, thread, message, location and a backtrace, with addresses,
+//! mDNS names and profile folders replaced (see [`crate::diagnostics::scrub`]). The GUI shows a
 //! notice on the next start for a report newer than the last one acknowledged (a marker
 //! file in `logs`, so the settings file format stays unchanged).
 
@@ -93,9 +94,10 @@ pub fn format_line(unix: u64, level: Level, message: &str) -> String {
     format!("{}  {:<5}  {}", utc_timestamp(unix), level.as_str(), flat)
 }
 
-/// Replaces text in quotes ('…', "…", ‘…’, “…”) with `…`, so error messages that echo
-/// what the user typed (a search text, a tap text) are logged without it. An apostrophe
-/// inside a word ("couldn't") is left alone.
+/// Replaces text in quotes ('…', "…", `…`, ‘…’, “…”) with `…`, so error messages that
+/// echo what the user typed (a search text, a tap text) are logged without it. An
+/// apostrophe inside a word ("couldn't") is left alone, and so is a quote escaped with a
+/// backslash inside a `{:?}` string (`"say \"hi\" now"` is one quote).
 pub fn redact_quoted(message: &str) -> String {
     let chars: Vec<char> = message.chars().collect();
     let mut out = String::with_capacity(message.len());
@@ -105,15 +107,29 @@ pub fn redact_quoted(message: &str) -> String {
         let close = match c {
             '\'' => Some('\''),
             '"' => Some('"'),
+            '`' => Some('`'),
             '\u{2018}' => Some('\u{2019}'),
             '\u{201C}' => Some('\u{201D}'),
             _ => None,
         };
         let opens = close.is_some() && (i == 0 || !chars[i - 1].is_alphanumeric());
         if let (true, Some(close)) = (opens, close) {
-            // The closing quote must not be followed by a letter or digit (an apostrophe).
+            // The closing quote must not be followed by a letter or digit (an apostrophe),
+            // nor be escaped (an odd number of backslashes before it, as `{:?}` writes).
+            let escaped = |j: usize| {
+                matches!(close, '"' | '\'')
+                    && chars[i + 1..j]
+                        .iter()
+                        .rev()
+                        .take_while(|&&b| b == '\\')
+                        .count()
+                        % 2
+                        == 1
+            };
             let end = (i + 1..chars.len()).find(|&j| {
-                chars[j] == close && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric())
+                chars[j] == close
+                    && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric())
+                    && !escaped(j)
             });
             if let Some(end) = end {
                 out.push(c);
@@ -339,7 +355,7 @@ pub fn install_panic_hook(program: &'static str) {
                 .unwrap_or_else(|| "unknown".to_string());
             let backtrace = std::backtrace::Backtrace::force_capture().to_string();
             let unix = now_unix();
-            let text = crash_report_text(&CrashInfo {
+            let text = scrubbed_crash_report_text(&CrashInfo {
                 unix,
                 program,
                 version: env!("CARGO_PKG_VERSION"),
@@ -417,6 +433,17 @@ pub fn crash_report_text(c: &CrashInfo) -> String {
         c.message,
         c.location,
         c.backtrace.replace("\r\n", "\n").replace('\n', "\r\n"),
+    )
+}
+
+/// [`crash_report_text`] as it is saved: addresses, mDNS names and profile folders in the
+/// message (or in the backtrace's paths) are replaced. Known serials are taken out when
+/// the report is copied ([`crate::diagnostics::scrub_private`]): that needs the settings,
+/// which aren't read while panicking.
+pub fn scrubbed_crash_report_text(c: &CrashInfo) -> String {
+    crate::diagnostics::scrub(
+        &crash_report_text(c),
+        &crate::diagnostics::profile_replacements(),
     )
 }
 
@@ -607,6 +634,56 @@ mod tests {
         assert_eq!(redact_quoted("Search “hello” failed"), "Search “…” failed");
         assert_eq!(redact_quoted("an 'unclosed quote"), "an 'unclosed quote");
         assert_eq!(redact_quoted("'don't' stop"), "'…' stop");
+    }
+
+    #[test]
+    fn backticks_count_as_quotes() {
+        assert_eq!(
+            redact_quoted("No app named `My Bank` on this phone"),
+            "No app named `…` on this phone"
+        );
+        assert_eq!(redact_quoted("an `unclosed tick"), "an `unclosed tick");
+    }
+
+    #[test]
+    fn an_escaped_quote_inside_a_debug_string_doesnt_end_it() {
+        // `{:?}` of `say "hi" now` is `"say \"hi\" now"`.
+        let debug = format!("Typed {:?} into the box", "say \"hi\" now");
+        assert_eq!(debug, "Typed \"say \\\"hi\\\" now\" into the box");
+        assert_eq!(redact_quoted(&debug), "Typed \"…\" into the box");
+        // An escaped backslash before the closing quote doesn't escape it.
+        assert_eq!(
+            redact_quoted("path \"C:\\\\dir\\\\\" gone"),
+            "path \"…\" gone"
+        );
+        assert_eq!(redact_quoted("char '\\'' bad"), "char '…' bad");
+    }
+
+    #[test]
+    fn saved_crash_reports_leave_out_addresses_but_keep_versions() {
+        let text = scrubbed_crash_report_text(&CrashInfo {
+            unix: 1_797_066_303,
+            program: "mirrorpilot-gui",
+            version: "0.8.0",
+            windows: Some("10.0.26300.1 (25H2)"),
+            thread: "worker",
+            message: "connect 192.168.1.23:41235 failed for \
+                      adb-R58M12345-AbCdEf._adb-tls-connect._tcp via [fe80::1%wlan0]:5555",
+            location: "src/lib.rs:10:5",
+            backtrace: "0: mirrorpilot::adb::connect\n1: std::rt::lang_start",
+        });
+        for gone in ["192.168", "R58M12345", "fe80"] {
+            assert!(!text.contains(gone), "{gone:?} left in {text}");
+        }
+        for want in [
+            "Message: connect address 1 failed for phone 1 via address 2",
+            "Program: mirrorpilot-gui 0.8.0",
+            "Windows: 10.0.26300.1 (25H2)",
+            "Location: src/lib.rs:10:5",
+            "0: mirrorpilot::adb::connect",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in {text}");
+        }
     }
 
     #[test]
