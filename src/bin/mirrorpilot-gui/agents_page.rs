@@ -123,6 +123,9 @@ impl AgentsUi {
             self.watcher = None;
             self.approvals.clear();
             self.shown_at.clear();
+            // Turning asking off and on again starts afresh.
+            let _ = approvals::end_grants();
+            self.grants.clear();
         }
     }
 

@@ -414,12 +414,13 @@ fn save_grants(dir: &Path, grants: &[Grant]) -> Result<(), String> {
     atomic_write(&dir.join(GRANTS_FILE), json.as_bytes())
 }
 
-/// "Allow for 5 minutes" answers that still apply.
+/// "Allow for 5 minutes" answers that still apply: not over, and their AI app (MCP
+/// server process) still running.
 pub fn active_grants() -> Vec<Grant> {
     let now = now_ms();
     load_grants(&approvals_dir())
         .into_iter()
-        .filter(|g| g.until_ms > now)
+        .filter(|g| g.until_ms > now && crate::is_mirror_cli_pid_alive(g.pid))
         .collect()
 }
 
