@@ -1,0 +1,9 @@
+MirrorPilot started scrcpy with: -s emulator-5554 --port=27311:27311 --force-adb-forward
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (tcpip)  emulator-5554                   device  sdk_gphone_x86_64
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+adb.exe: error: cannot bind listener: cannot bind to 127.0.0.1:27311: Only one usage of each socket address (protocol/network address/port) is normally permitted. (10048)
+ERROR: "adb forward" returned with value 1
+ERROR: Could not forward port 27311
+ERROR: Server connection failed

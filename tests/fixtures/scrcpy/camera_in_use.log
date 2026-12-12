@@ -1,0 +1,11 @@
+MirrorPilot started scrcpy with: -s R5CT1234567 --port 27250:27259 --window-title "Galaxy A53 [R5CT1234567]" --video-source=camera --camera-facing=back
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (usb)  R5CT1234567                     device  SM_A536B
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [samsung] samsung SM-A536B (Android 14)
+[server] INFO: Using camera '0'
+[server] ERROR: Camera error: 1
+INFO: Renderer: direct3d
+ERROR: Demuxer 'video': stream disabled due to connection error
+ERROR: Demuxer error

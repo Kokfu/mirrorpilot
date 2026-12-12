@@ -1,0 +1,3 @@
+MirrorPilot started scrcpy with: -s R5CT1234567 --port 27250:27259 --video-source=camera
+scrcpy 2.1 <https://github.com/Genymobile/scrcpy>
+scrcpy: unrecognized option '--video-source=camera'

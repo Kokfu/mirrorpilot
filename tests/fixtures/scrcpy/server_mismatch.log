@@ -1,0 +1,10 @@
+MirrorPilot started scrcpy with: -s R5CT1234567 --port 27250:27259
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (usb)  R5CT1234567                     device  SM_A536B
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 30.1 MB/s (90980 bytes in 0.003s)
+[server] ERROR: The server version (3.1) does not match the client (3.3.1)
+java.lang.IllegalArgumentException: The server version (3.1) does not match the client (3.3.1)
+	at com.genymobile.scrcpy.Options.parse(Options.java:300)
+	at com.genymobile.scrcpy.Server.main(Server.java:220)
+ERROR: Server connection failed

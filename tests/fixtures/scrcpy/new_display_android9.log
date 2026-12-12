@@ -1,0 +1,8 @@
+MirrorPilot started scrcpy with: -s R5CT1234567 --port 27250:27259 --window-title "Old phone [R5CT1234567]" --new-display
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (usb)  R5CT1234567                     device  SM_A536B
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [samsung] samsung SM-G960F (Android 9)
+[server] ERROR: New virtual display is not supported before Android 10
+ERROR: Server connection failed
