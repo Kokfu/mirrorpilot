@@ -6,7 +6,7 @@
 <title>MirrorPilot: see, control and automate your Android phones from Windows</title>
 <meta name="description" content="MirrorPilot is a small, free Windows app that mirrors, controls and automates one Android phone or many. Built on scrcpy, with a supervised MCP server for AI agents. 3.7 MiB download, MIT licence.">
 <meta property="og:title" content="MirrorPilot: your Android phones, controlled from Windows">
-<meta property="og:description" content="Mirror and control one phone or a whole bench, tap all of them at once, run no-code automations, and let AI agents help while you stay in charge.">
+<meta property="og:description" content="Mirror and control one phone or many, tap all of them at once, run no-code automations, and let AI agents help while you stay in charge.">
 <meta property="og:image" content="https://kokfu.github.io/mirrorpilot/assets/social-preview.png">
 <meta property="og:url" content="https://kokfu.github.io/mirrorpilot/">
 <meta property="og:type" content="website">
@@ -178,7 +178,7 @@ p, li, dd, figcaption { text-wrap: pretty; }
 .menu {
   display: none; align-items: center; gap: 8px;
   font: inherit; font-size: .9375rem; font-weight: 600; color: var(--text);
-  background: none; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: none; border: 1px solid var(--muted); border-radius: 8px;
   padding: 0 12px; min-height: 44px; cursor: pointer;
 }
 .menu svg { width: 18px; height: 18px; flex: none; }
@@ -297,6 +297,7 @@ p, li, dd, figcaption { text-wrap: pretty; }
 }
 .tile .alt p { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .tile .alt a { display: inline-block; padding: 6px 0; }
+@media (max-width: 700px) { .tile .alt a { padding: 11px 0; } }
 .tile .alt a, .tile .warn a, .tile .on-phone a { color: var(--tile-text); }
 .tile p.warn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--tile-code); }
 .tile p.warn strong { color: var(--tile-text); }
@@ -374,6 +375,13 @@ p, li, dd, figcaption { text-wrap: pretty; }
 section { padding: clamp(64px, 9vw, 112px) 0; }
 .head { max-width: 46rem; margin-bottom: clamp(32px, 4vw, 48px); }
 .head p { color: var(--muted); font-size: 1.125rem; margin-top: 14px; max-width: 40rem; }
+.jump { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.jump a {
+  display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px;
+  border: 1px solid var(--line-strong); border-radius: 999px;
+  color: var(--text); text-decoration: none; font-size: .9375rem; font-weight: 600;
+}
+.jump a:hover { border-color: var(--text); }
 .raised { background: var(--surface); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .raised .window { background: var(--ground); }
 
@@ -408,6 +416,7 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
   overflow-x: auto; line-height: 1.6;
 }
 @media (max-width: 700px) { .spec > div { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .spec pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8125rem; } }
 
 /* AI agents band */
 .band { background: var(--band); color: var(--band-text); border-top: 1px solid var(--band-line); border-bottom: 1px solid var(--band-line); }
@@ -460,6 +469,7 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
   font-size: .875rem; font-weight: 650; padding: 4px 12px 4px 10px; border-radius: 999px;
 }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+@media (prefers-color-scheme: dark) { .band { border-color: #2A3852; } }
 @media (max-width: 900px) { .agents { grid-template-columns: minmax(0, 1fr); } }
 
 /* Disclosure blocks: install details, manual MCP setup */
@@ -692,7 +702,7 @@ footer p + p { margin-top: 8px; }
       <div class="hero-grid">
         <div class="pitch">
           <h1>See, control and automate your Android phones from&nbsp;Windows.</h1>
-          <p class="lead">A <b>small, free Windows app</b> for one Android phone or many. Use them with your mouse and keyboard, tap all of them at once, automate them without code, and let AI apps like Claude help, <b>only when you allow it</b>.</p>
+          <p class="lead">A <b>small, free Windows app</b> for one Android phone or many. Use them with your mouse and keyboard, tap all of them at once, automate them without code, and let AI apps like Claude look, and act <b>only when you allow it</b>.</p>
           <p class="for"><b>Made for</b> testing an app on several phones, running the same routine on many phones, and letting an AI app use a phone while you watch.</p>
           <ul class="facts">
             <li>Free and open source (MIT)</li>
@@ -701,6 +711,14 @@ footer p + p { margin-top: 8px; }
             <li>USB or Wi-Fi</li>
           </ul>
         </div>
+
+        <figure class="demo" id="demo">
+          <div class="window">
+            <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/all-phones-dark.png" controls muted playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot, no sound"></video>
+            <button class="play" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"/></svg>Play the 32-second demo</button>
+          </div>
+          <figcaption><b>32 seconds, no sound:</b> mirror three phones at once, run an automation that checks what's on each screen, approve a request from an AI app, then look back at the run. The real app, with three made-up demo phones.</figcaption>
+        </figure>
 
         <aside class="tile" id="get" aria-labelledby="get-title">
           <h2 id="get-title">Get MirrorPilot <span>0.9.0</span></h2>
@@ -719,7 +737,7 @@ footer p + p { margin-top: 8px; }
             </li>
             <li>
               <strong>Unzip it</strong>
-              <p>Anywhere you like. Nothing is installed.</p>
+              <p>Anywhere you like. MirrorPilot itself needs no install.</p>
             </li>
             <li>
               <strong>Run <code>mirrorpilot-gui.exe</code></strong>
@@ -728,17 +746,9 @@ footer p + p { margin-top: 8px; }
             </li>
           </ol>
           <div class="alt">
-            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes</a> <a href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip.sha256">SHA-256 file</a> <a href="#start">System requirements</a> <a href="#connect">AI app setup</a></p>
+            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes</a> <a href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip.sha256">Checksum (.sha256)</a> <a href="#need">System requirements</a> <a href="#connect">AI app setup</a></p>
           </div>
         </aside>
-
-        <figure class="demo" id="demo">
-          <div class="window">
-            <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/all-phones-dark.png" controls muted loop playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot, no sound"></video>
-            <button class="play" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"/></svg>Play the 32-second demo</button>
-          </div>
-          <figcaption><b>32 seconds, no sound:</b> mirror three phones at once, run an automation that checks what's on each screen, approve a request from an AI app, then look back at the run. The real app, with three made-up demo phones.</figcaption>
-        </figure>
       </div>
     </div>
   </div>
@@ -747,12 +757,15 @@ footer p + p { margin-top: 8px; }
     <div class="wrap">
       <div class="head">
         <h2>What it does</h2>
-        <p>One app for one phone or a whole bench. Beginners never need a command; experts can script all of it.</p>
+        <p>One app for one phone or many. Beginners never need a command; experts can script all of it.</p>
+        <nav class="jump" aria-label="Features">
+          <a href="#f-mirror">Mirroring</a><a href="#f-list">Many phones</a><a href="#f-group">Group Control</a><a href="#f-auto">Automations</a><a href="#f-more">More</a>
+        </nav>
       </div>
 
       <article class="feat">
         <div>
-          <h3>Your phone, in a window on your PC</h3>
+          <h3 id="f-mirror">Your phone, in a window on your PC</h3>
           <p>Click <b>Mirror</b> and the phone's screen opens on your PC. Tap and swipe with the mouse, type with the keyboard, right-click for Back and middle-click for Home. <kbd>Ctrl</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> share the clipboard.</p>
           <p>Over USB or Wi-Fi, with nothing installed on the phone.</p>
         </div>
@@ -765,7 +778,7 @@ footer p + p { margin-top: 8px; }
 
       <article class="feat">
         <div>
-          <h3>Every phone in one list</h3>
+          <h3 id="f-list">Every phone in one list</h3>
           <p>USB and Wi-Fi, mixed brands and screen sizes, each with its battery, a nickname and a one-click <b>Mirror</b>. Show every mirror side by side in <b>One window</b>, or each in its own.</p>
           <p>Drop an app file (APK) on MirrorPilot to install it on the selected phones. We've measured up to three phones at once; <a href="#faq-many">planning for more</a>.</p>
         </div>
@@ -781,7 +794,7 @@ footer p + p { margin-top: 8px; }
 
       <article class="feat">
         <div>
-          <h3>Group Control: one tap, every phone</h3>
+          <h3 id="f-group">Group Control: one tap, every phone</h3>
           <p>Tick the phones and start controlling them together: taps, swipes, scrolling and typing in one mirror window happen on all of them, scaled to each screen. 26–39 ms on average per tap over Wi-Fi in our tests on three phones.</p>
           <p>Quick keys such as Home and Back, and <i>tap a button by its text</i>, work on the whole group too.</p>
         </div>
@@ -794,7 +807,7 @@ footer p + p { margin-top: 8px; }
 
       <article class="feat">
         <div>
-          <h3>Automations without code</h3>
+          <h3 id="f-auto">Automations without code</h3>
           <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap text</i> and <i>Wait for text</i>, or press <b>Record</b> and use a phone. Steps can find a button by its picture, and <i>If … Else</i> lets each phone take its own path.</p>
           <p>Run it on any phones, up to 20 times or every 5–60 minutes, and see how each phone did in <b>History</b>.</p>
         </div>
@@ -808,7 +821,7 @@ footer p + p { margin-top: 8px; }
         </figure>
       </article>
 
-      <div class="also">
+      <div class="also" id="f-more">
         <h3>Also in the app</h3>
         <dl class="spec">
           <div>
@@ -817,7 +830,7 @@ footer p + p { margin-top: 8px; }
           </div>
           <div>
             <dt>Camera and second screen</dt>
-            <dd><p>Show a phone's camera, or a second screen to run apps on without touching the phone's own one. Both need a recent scrcpy; Settings tells you if yours is too old.</p></dd>
+            <dd><p>Show a phone's camera, or a second screen to run apps on without touching the phone's own one. Both need a recent scrcpy, the open-source mirroring tool MirrorPilot is built on; Settings tells you if yours is too old.</p></dd>
           </div>
           <div>
             <dt>A command line for scripts</dt>
@@ -829,7 +842,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
           </div>
           <div>
             <dt>Private and small</dt>
-            <dd><p>No account and no telemetry: it only talks to your phones, through Android's debugging connection (adb) on your PC. Saved PINs are encrypted by Windows. About 7.3 MiB of programs and 42–47 MiB of memory when idle (<a href="https://github.com/Kokfu/mirrorpilot/tree/main/docs/benchmarks">measured</a>), with no browser engine inside. MIT licence, no paid tier.</p></dd>
+            <dd><p>No account and no telemetry: it only talks to your phones, through Android's debugging connection (adb) on your PC, plus an optional update check that is off by default. Saved PINs are encrypted by Windows. About 7.3 MiB of programs and 42–47 MiB of memory when idle (<a href="https://github.com/Kokfu/mirrorpilot/tree/main/docs/benchmarks">measured</a>), with no browser engine inside. MIT licence, no paid tier.</p></dd>
           </div>
         </dl>
       </div>
@@ -840,7 +853,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
     <div class="wrap">
       <div class="head">
         <h2>Let an AI app use your phones, on your terms</h2>
-        <p>MirrorPilot has a built-in MCP server, the standard way AI apps such as Claude Desktop, Claude Code, Cursor, Codex and Antigravity use tools on your PC. An agent can see your phones, tap and type, open apps and run your automations, and you decide when.</p>
+        <p>MirrorPilot has a built-in MCP server, the standard way AI apps such as Claude Desktop, Claude Code, Cursor, Codex and Antigravity use tools on your PC. Once connected, the AI app works as an agent: it can see your phones, tap and type, open apps and run your automations, and you decide when.</p>
         <p class="ask">For example, ask Claude: <q>Open the Settings app on all my test phones and tell me which Android versions they run.</q></p>
       </div>
       <div class="agents">
@@ -860,6 +873,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
             <li><b>Ask me first.</b> Turn it on and MirrorPilot asks you before an agent acts: before every action, or only to control phones, install apps and run automations, or open links and apps. <b>Allow</b>, <b>Deny</b> or <b>Allow for 5 minutes</b>; no answer means no.</li>
             <li><b>Take over, any time.</b> A <b>Take over</b> button is always in the app's sidebar. One click pauses agents again, and you carry on by hand.</li>
             <li><b>Limits and a log.</b> Switches for controlling phones and for installing apps and running automations, an optional list of the only phones agents may touch, and a log of every action. Typed text is logged only as its length.</li>
+            <li><b>What an agent sees goes to its AI app.</b> Screenshots and screen contents an agent reads are sent to the AI app you connected, so use the phone list to keep private phones out of reach.</li>
           </ul>
         </div>
 
@@ -868,7 +882,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
           <ol>
             <li><p>Open <b>AI Agents</b> in MirrorPilot and pick your app.</p></li>
             <li><p>Click <b>Copy</b> and paste where the page says. The app fills in the full path for you.</p></li>
-            <li><p>Click <b>Test connection</b>.</p></li>
+            <li><p>Click <b>Test connection</b>. Not connecting? <a href="#faq-ai">Here's the fix</a>.</p></li>
           </ol>
 
           <details class="more">
@@ -949,7 +963,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
       </div>
       <div class="start">
         <div>
-          <h3>You need</h3>
+          <h3 id="need">You need</h3>
           <ul class="need">
             <li><b>A Windows 10 or 11 PC</b> (64-bit).</li>
             <li><b>An Android 5 or newer phone</b> with USB debugging on. The setup guide shows where the switch is for Xiaomi, Samsung, OPPO, Huawei, Pixel and others.</li>
@@ -997,7 +1011,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
     <div class="wrap">
       <div class="head">
         <h2>How it compares</h2>
-        <p>All four use scrcpy, the free open-source tool that shows and controls an Android phone from a computer. MirrorPilot adds a device list, Group Control, automations and a supervised AI-agent connection around it. Features come from each project's own README, checked on 11 December 2026.</p>
+        <p>All four use scrcpy, the free open-source tool that shows and controls an Android phone from a computer. MirrorPilot adds a device list, Group Control, automations and a supervised AI-agent connection around it.</p>
       </div>
       <div class="after">
         <div>
@@ -1041,7 +1055,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
         </table>
       </div>
       <button class="all-rows" type="button" aria-expanded="false" aria-controls="cmp" hidden>Show all 12 rows</button>
-      <p class="note">Download sizes are each project's official Windows x64 release file, as listed by the GitHub Releases API on 11 December 2026; we didn't download or measure them. Only MirrorPilot's own numbers are our measurements. Sources and method: <a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
+      <p class="note">Features come from each project's own README, checked on 11 December 2026. Download sizes are each project's official Windows x64 release file, as listed by the GitHub Releases API on 11 December 2026; we didn't download or measure them. Only MirrorPilot's own numbers are our measurements. Sources and method: <a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
 
     </div>
   </section>
@@ -1076,7 +1090,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
         <div class="group">
           <h3>Using it</h3>
           <details><summary>Can I use Wi-Fi instead of a cable?</summary><p>Yes. Plug in once and choose <b>Switch to Wi-Fi</b> on the phone's card, then unplug. On Android 11 and newer you can skip the cable: <b>Add device › Pair with code</b>, using the code from the phone's <i>Wireless debugging</i> screen.</p></details>
-          <details id="faq-many"><summary>How many phones can I run at once?</summary><p>We measured up to three. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, and about 4 Mbit/s of Wi-Fi each. For big benches use powered USB hubs or 5 GHz Wi-Fi, lower the size in Settings, or run automations without mirror windows from the command line.</p></details>
+          <details id="faq-many"><summary>How many phones can I run at once?</summary><p>We measured up to three. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, and about 4 Mbit/s of Wi-Fi each. For many phones use powered USB hubs or 5 GHz Wi-Fi, lower the size in Settings, or run automations without mirror windows from the command line.</p></details>
           <details><summary>Can an AI agent do something I didn't allow?</summary><p>Not through MirrorPilot: while agents are paused, every action is refused, and when they're allowed they're limited by the switches on the AI Agents page. If you find a way around that, please <a href="https://github.com/Kokfu/mirrorpilot/blob/main/SECURITY.md">report it privately</a>.</p></details>
           <details><summary>I used ADB Mirror before. What changes?</summary><p>Only the name. MirrorPilot reads the same data folder, so phone names, saved PINs and automations carry over, and the <code>adb-mirror</code> command keeps working. Run the new <code>install.ps1</code> to replace the old program.</p></details>
         </div>
@@ -1270,7 +1284,8 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
         w.insertAdjacentElement('afterend', hint);
         w.tabIndex = 0;
         w.setAttribute('role', 'region');
-        w.setAttribute('aria-label', 'Picture, scrolls sideways');
+        var owner = fig.closest('article, .charge, .start, section'), h = owner && owner.querySelector('h3, h2');
+        w.setAttribute('aria-label', (h ? h.textContent.trim() + ': ' : '') + 'picture, scrolls sideways');
       } else if (!scrolls && hint) {
         hint.remove();
         w.removeAttribute('tabindex'); w.removeAttribute('role'); w.removeAttribute('aria-label');
