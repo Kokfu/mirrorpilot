@@ -6,6 +6,8 @@
 //! `MP_DEMO_UNAUTHORIZED=1` lists the last phone as "unauthorized".
 //! `uiautomator dump` answers with a small made-up screen ("Android", "Settings", "Search"),
 //! and `exec-out screencap` (raw, or `-p` for PNG) with a made-up home screen picture.
+//! `adb shell` with a pipe (Group Control's input) and `adb shell input …` write taps,
+//! swipes and keys to a file per phone, which the demo phone windows (fake_scrcpy.rs) show.
 //! `MP_ADB_LOG=<file>` appends one line per call, `<unix ms> <args>`, so the
 //! benchmarks in `scripts/bench/` can count how many adb processes the app starts.
 
@@ -97,7 +99,12 @@ fn main() {
                 Some(p) => p,
                 None => return,
             };
-            if joined.contains("ro.build.version.release") {
+            if rest.len() == 1 {
+                // `adb shell` with commands on stdin: Group Control's input pipe.
+                interactive_shell(p);
+            } else if rest.get(1).map(String::as_str) == Some("input") {
+                run_shell_line(p, &rest[1..].join(" "));
+            } else if joined.contains("ro.build.version.release") {
                 println!("{}", p.android);
             } else if joined.contains("wm size") {
                 println!("Physical size: {}", p.size);
@@ -141,6 +148,72 @@ fn main() {
         }
         // start-server, kill-server, forward, install, push, logcat, tcpip, … succeed quietly.
         _ => {}
+    }
+}
+
+/// Where taps, swipes and keys sent to `serial` are written for its demo phone window
+/// (fake_scrcpy.rs reads the same file): `MP_DEMO_INPUT_DIR`, or a folder in TEMP.
+fn input_file(serial: &str) -> std::path::PathBuf {
+    let dir = env::var_os("MP_DEMO_INPUT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| env::temp_dir().join("mirrorpilot-demo-input"));
+    let _ = std::fs::create_dir_all(&dir);
+    let name: String = serial.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    dir.join(format!("{name}.txt"))
+}
+
+/// Reads `cmd; echo SENTINEL` lines until `exit`, as a real `adb shell` with a pipe would.
+fn interactive_shell(p: &Phone) {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        for cmd in line.split(';') {
+            let cmd = cmd.trim();
+            if cmd == "exit" {
+                return;
+            }
+            if let Some(text) = cmd.strip_prefix("echo ") {
+                let _ = writeln!(out, "{text}");
+            } else {
+                run_shell_line(p, cmd);
+            }
+        }
+        let _ = out.flush();
+    }
+}
+
+/// `input [-d N] tap|swipe|keyevent|motionevent …`: written to the phone's input file, as
+/// fractions of its screen, so its demo window shows the touch. Anything else is ignored.
+fn run_shell_line(p: &Phone, cmd: &str) {
+    let mut words: Vec<&str> = cmd.split_whitespace().collect();
+    if words.first() != Some(&"input") {
+        return;
+    }
+    words.remove(0);
+    if words.first() == Some(&"-d") && words.len() >= 2 {
+        words.drain(..2);
+    }
+    let (w, h) = p.size.split_once('x').unwrap_or(("1080", "2400"));
+    let (w, h): (f32, f32) = (w.parse().unwrap_or(1080.0), h.parse().unwrap_or(2400.0));
+    let num = |i: usize| words.get(i).and_then(|v| v.parse::<f32>().ok());
+    let line = match words.first().copied() {
+        Some("tap") => match (num(1), num(2)) {
+            (Some(x), Some(y)) => format!("tap {:.4} {:.4}", x / w, y / h),
+            _ => return,
+        },
+        Some("swipe") => match (num(1), num(2), num(3), num(4)) {
+            (Some(x1), Some(y1), Some(x2), Some(y2)) => {
+                format!("swipe {:.4} {:.4} {:.4} {:.4}", x1 / w, y1 / h, x2 / w, y2 / h)
+            }
+            _ => return,
+        },
+        Some("keyevent") => format!("key {}", words.get(1).unwrap_or(&"")),
+        _ => return,
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(input_file(p.serial)) {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
 }
 
