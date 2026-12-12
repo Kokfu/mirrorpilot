@@ -3215,18 +3215,65 @@ pub fn broadcast_launch_app(
     package: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
     let pkg = validate_package_name(package)?;
-    broadcast_on_display(serials, |_, t| launch_app_command(pkg, t))
+    let results = broadcast_on_display(serials, |_, t| launch_app_command(pkg, t))?;
+    Ok(results
+        .into_iter()
+        .map(|r| BroadcastResult {
+            message: if r.ok {
+                format!("Opened {pkg} on {}", r.serial)
+            } else {
+                explain_launch_error(pkg, &r.message)
+            },
+            ..r
+        })
+        .collect())
 }
 
-/// The shell command that opens `pkg` (a package, or `package/activity`). `monkey` can't
-/// pick a display, so with a second screen open it's `am start --display` instead.
+/// The shell command that opens `pkg` (a package, or `package/activity`).
+///
+/// A package opens with `monkey`, which picks the app's launcher screen. Some devices'
+/// `monkey` won't run at all (redroid's stops with "SYS_KEYS has no physical keys"), so when
+/// it fails `am start` is tried. `monkey` can't pick a display or open a named activity, so
+/// those go to `am start` straight away. `am start` exits with 0 even when it opened
+/// nothing, so its output is checked: with an "Error" in it, the command prints that output
+/// to stderr and fails.
 fn launch_app_command(pkg: &str, t: display::Target) -> String {
-    match t.display_id() {
-        None => format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
-        Some(id) if pkg.contains('/') => format!("am start --display {id} -n {pkg}"),
-        Some(id) => format!(
-            "am start --display {id} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}"
-        ),
+    let display = t
+        .display_id()
+        .map(|id| format!("--display {id} "))
+        .unwrap_or_default();
+    let am_args = if pkg.contains('/') {
+        format!("{display}-n {pkg}")
+    } else {
+        format!("{display}-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}")
+    };
+    let am = format!(
+        r#"out=$(am start {am_args} 2>&1); case "$out" in *Error*) echo "$out" >&2; exit 1;; esac"#
+    );
+    if t.display_id().is_none() && !pkg.contains('/') {
+        format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || {{ {am}; }}")
+    } else {
+        am
+    }
+}
+
+/// Plain words for an app that didn't open, from what `am start` printed. Messages that
+/// aren't `am` output (no phone, no second screen) are kept as they are.
+fn explain_launch_error(pkg: &str, raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.contains("unable to resolve Intent") || raw.contains("No activities found") {
+        return format!(
+            "Couldn't open {pkg}: no app with that name is installed, or it has no screen to open."
+        );
+    }
+    if raw.contains("does not exist") {
+        return format!("Couldn't open {pkg}: that app or screen isn't on this phone.");
+    }
+    match raw.lines().find_map(|l| l.trim().strip_prefix("Error: ")) {
+        Some(why) => format!("Couldn't open {pkg}: {why}"),
+        None if raw.contains("Error") => format!("Couldn't open {pkg}."),
+        None if raw.is_empty() => format!("Couldn't open {pkg}."),
+        None => raw.to_string(),
     }
 }
 
@@ -4546,6 +4593,77 @@ pub fn tile_mirror_windows() -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn own_screen() -> display::Target {
+        display::Target { second: None, second_open: false }
+    }
+
+    fn second_screen(id: u32) -> display::Target {
+        display::Target {
+            second: Some(display::SecondScreen { id, width: 1920, height: 1080 }),
+            second_open: true,
+        }
+    }
+
+    #[test]
+    fn a_package_opens_with_monkey_then_am_start() {
+        let cmd = launch_app_command("com.example.app", own_screen());
+        assert!(cmd.starts_with(
+            "monkey -p com.example.app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || {"
+        ));
+        assert!(cmd.contains(
+            "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.example.app"
+        ));
+        // `am start` exits 0 when it opens nothing: its output decides.
+        assert!(cmd.contains(r#"case "$out" in *Error*) echo "$out" >&2; exit 1;; esac"#));
+        assert!(cmd.ends_with("; }"));
+    }
+
+    #[test]
+    fn an_activity_or_a_second_screen_uses_am_start_only() {
+        let cmd = launch_app_command("com.example.app/.Main", own_screen());
+        assert!(cmd.starts_with("out=$(am start -n com.example.app/.Main 2>&1);"));
+        assert!(!cmd.contains("monkey"));
+
+        let cmd = launch_app_command("com.example.app", second_screen(2));
+        assert!(cmd.starts_with(
+            "out=$(am start --display 2 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.example.app 2>&1);"
+        ));
+        assert!(!cmd.contains("monkey"));
+
+        let cmd = launch_app_command("com.example.app/.Main", second_screen(3));
+        assert!(cmd.starts_with("out=$(am start --display 3 -n com.example.app/.Main 2>&1);"));
+
+        // A second screen is open but this action is for the phone's own screen.
+        let main = display::Target { second: None, second_open: true };
+        assert!(launch_app_command("com.example.app", main).starts_with("out=$(am start --display 0 "));
+    }
+
+    #[test]
+    fn launch_errors_in_plain_words() {
+        let not_installed = "Starting: Intent { act=android.intent.action.MAIN pkg=com.nope }\n\
+            Error: Activity not started, unable to resolve Intent { act=android.intent.action.MAIN pkg=com.nope }";
+        assert_eq!(
+            explain_launch_error("com.nope", not_installed),
+            "Couldn't open com.nope: no app with that name is installed, or it has no screen to open."
+        );
+        let no_activity = "Starting: Intent { cmp=com.nope/.X }\nError type 3\n\
+            Error: Activity class {com.nope/com.nope.X} does not exist.";
+        assert_eq!(
+            explain_launch_error("com.nope/.X", no_activity),
+            "Couldn't open com.nope/.X: that app or screen isn't on this phone."
+        );
+        assert_eq!(
+            explain_launch_error("com.a", "Error: Permission Denial: starting Intent"),
+            "Couldn't open com.a: Permission Denial: starting Intent"
+        );
+        assert_eq!(explain_launch_error("com.a", ""), "Couldn't open com.a.");
+        // Not `am` output (no phone, no second screen): kept as it is.
+        assert_eq!(
+            explain_launch_error("com.a", "error: device 'X' not found"),
+            "error: device 'X' not found"
+        );
+    }
 
     fn pause_test_dir(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!(

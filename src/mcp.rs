@@ -462,6 +462,34 @@ impl ToolOutcome {
     }
 }
 
+/// Starts the error text of a tool that sent something to phones and it worked on none.
+const FAILED_ON_ALL_PHONES: &str = "FAILED_ON_ALL_PHONES";
+
+/// A tool that acts on several phones answers with a `results` list, one entry per phone
+/// with its own `ok`. When there is at least one entry and every `ok` is false, nothing
+/// happened anywhere, so the call is an error (`isError`, and failed in the activity log),
+/// still with every phone's message. Some phones failing is still a success: the list
+/// says which.
+fn fail_if_every_phone_failed(outcome: ToolOutcome) -> Result<ToolOutcome, String> {
+    let all_failed = outcome
+        .data
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            !list.is_empty()
+                && list
+                    .iter()
+                    .all(|r| r.get("ok").and_then(Value::as_bool) == Some(false))
+        });
+    if !all_failed {
+        return Ok(outcome);
+    }
+    Err(format!(
+        "{FAILED_ON_ALL_PHONES}: it didn't work on any phone. Each phone's reason:\n{}",
+        serde_json::to_string_pretty(&outcome.data).unwrap_or_default()
+    ))
+}
+
 const PAUSED_MSG: &str = "PAUSED_BY_HUMAN: Human operator has paused AI agent actions in ADB Mirror GUI. Wait until human resumes control.";
 
 /// Most runs `list_runs` gives at once.
@@ -1140,6 +1168,7 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let (outcome, approval) = call_tool(tool_name, &args);
+            let outcome = outcome.and_then(fail_if_every_phone_failed);
             log_activity(tool_name, &args, &outcome, approval);
             match outcome {
                 Ok(outcome) => {
@@ -1306,6 +1335,37 @@ fn run_stdio_loop() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_phone_failing_is_an_error_with_each_reason() {
+        let none_worked = ToolOutcome::json(json!({ "results": [
+            { "serial": "A", "ok": false, "message": "Couldn't open com.x." },
+            { "serial": "B", "ok": false, "message": "Couldn't open com.x." },
+        ]}));
+        let err = fail_if_every_phone_failed(none_worked).err().expect("an error");
+        assert!(err.starts_with("FAILED_ON_ALL_PHONES: "));
+        assert!(err.contains("\"serial\": \"B\""));
+        assert!(err.contains("Couldn't open com.x."));
+        // The activity log names the code, so Recent activity can say why.
+        let entry = activity_entry("c", "launch_app", &json!({}), &Err(err));
+        assert!(!entry.ok);
+        assert_eq!(entry.note, "FAILED_ON_ALL_PHONES");
+    }
+
+    #[test]
+    fn some_or_no_results_are_not_an_error() {
+        let some = json!({ "results": [
+            { "serial": "A", "ok": true, "message": "Opened" },
+            { "serial": "B", "ok": false, "message": "Couldn't open" },
+        ]});
+        assert!(fail_if_every_phone_failed(ToolOutcome::json(some)).is_ok());
+        // No phones: nothing failed.
+        assert!(fail_if_every_phone_failed(ToolOutcome::json(json!({ "results": [] }))).is_ok());
+        // Mirror results have no `ok`: they say what happened in other fields.
+        let mirrors = json!({ "results": [ { "serial": "A", "started": false, "already_running": true } ]});
+        assert!(fail_if_every_phone_failed(ToolOutcome::json(mirrors)).is_ok());
+        assert!(fail_if_every_phone_failed(ToolOutcome::json(json!({ "devices": [] }))).is_ok());
+    }
 
     #[test]
     fn screenshot_out_path_stays_in_the_screenshots_folder() {
