@@ -32,12 +32,15 @@ Line numbers refer to `b0272f5`.
 | S17 | Low | Wireless setup trusts the IP the phone reports and copies the saved PIN to it | Partly fixed (`977866f`) |
 | S18 | Low | Hardening: package names can start with `-`; tabs and control characters in typed text; `u32` overflow in centre maths | Fixed (`977866f`) |
 | S19 | Info | `uninstall.ps1`'s recursive data delete has no guard rails | Fixed (`9205c97`) |
-| S20 | Info | `extra_args` from `config.json` reach scrcpy unchanged (`--record=<any file>`) | Accepted |
+| S20 | Info | `extra_args` from `config.json` reach scrcpy unchanged (`--record=<any file>`) | Accepted; the restore path is S26 |
 | S21 | Info | A missing `agent_permissions.json` means everything is allowed | Accepted (documented) |
 | S22 | Info | Recording keystrokes saves typed passwords in plain text in `automations.json` | Deferred |
 | S23 | Info | Text from apps on the phone reaches agents unfiltered (prompt-injection path) | Accepted (documented) |
 | S24 | Info | Start/stop race in the keyboard-hook thread | Deferred |
 | S25 | Info | Dependencies and `unsafe` code | No action needed |
+| S26 | Medium | A restored backup brings in `extra_args`, so a shared backup can make every mirror record (S20's premise no longer held) | Fixed (unreleased) |
+| S27 | Low | A PNG whose header claims a huge size aborts the process; saved through a backup, it crashes every picture step | Fixed (unreleased) |
+| S28 | Low | Imported and restored automations keep their schedule and start on every phone without a click | Fixed (unreleased) |
 
 ## Findings
 
@@ -232,7 +235,7 @@ Line numbers refer to `b0272f5`.
 
 ### S20: `extra_args` from config reach scrcpy unchanged (Info, accepted)
 
-`config.json` can carry `--record=<any file>`. Only the local user, who SECURITY.md trusts, can write it, and no import path brings it in from elsewhere. No change.
+`config.json` can carry `--record=<any file>`. Only the local user, who SECURITY.md trusts, can write it, and no import path brings it in from elsewhere. No change. (Backup and restore later became such a path: see S26.)
 
 ### S21: A missing permissions file means everything is allowed (Info, accepted)
 
@@ -283,3 +286,28 @@ Screen and UI-tree text from any app goes to agents unchanged. This is inherent 
 - **Phone data:**
   - The raw screencap parser checks sizes with `checked_mul` against the bytes received.
   - Picture names are cleaned, so they can't climb out of the pictures folder.
+
+## Unreleased features (focused review, 2026-12-12)
+
+A focused, source-only review of the features after 0.8 (Ask me first, the 22 MCP tools, backup and restore, imports with pictures, the update check, crash reports and the app log, run history, the Pictures manager, second screen, the install scripts), from three boundaries: an AI agent over MCP, someone who hands you a file, and the network, phone and logs. S26–S28 are fixed; the rest are open.
+
+### S26: A restored backup brings in `extra_args` (Medium, fixed)
+
+`src/backup.rs` accepted any `config.json` object and wrote it whole, and `extra_args` go to scrcpy unchanged (`src/lib.rs`, after the bit-rate options). Settings is ticked by default and the app has no screen for `extra_args`, so a backup from someone else (`"extra_args":["--record=\\\\host\\share\\x.mkv","--audio-source=mic"]`) silently recorded every mirror, agents' included, and the setting came back on every save. Fix: a restore keeps this PC's own `extra_args` (or none) and adds a note when it left the backup's out. Test: `restore_keeps_my_scrcpy_options_and_turns_schedules_off`.
+
+### S27: A PNG claiming a huge size aborts the process (Low, fixed)
+
+`read_frame` in `src/imagematch.rs` allocated whatever buffer the PNG header asked for; 70 bytes claiming 1,000,000 × 1,000,000 pixels aborted with a failed 1 TB allocation. A backup only checked the PNG signature, so the picture was saved and then crashed the Pictures window and every picture step. Fix: pictures over 16,384 px on a side or 40 million px in all are refused before allocating, and a backup decodes each picture before accepting it. Tests: `a_png_claiming_a_huge_size_is_refused_before_allocating`, `a_picture_claiming_a_huge_size_refuses_the_backup`, `a_picture_claiming_a_huge_size_is_left_out_of_an_import`.
+
+### S28: Imported automations keep their schedule (Low, fixed)
+
+An automation from **From file…**, a paste or a restore kept `schedule_mins`, and the scheduler started it on every online phone without a click (unlock with saved PINs, typing, links). Fix: `parse_import` and the restore turn schedules off and the app says so. Tests: `imported_automations_never_keep_a_schedule` and the S26 test.
+
+### Open findings from the same review
+
+- **Low:** with "Ask me first" set to Control only, `run_automation` isn't asked (`ask_group` puts it with installs), although S5 counts it as Control.
+- **Low:** `list_runs` shows phones outside an agent's allow-list in run-level `failed_steps` messages (`serial: why`), and its `serial` filter runs before the scope filter.
+- **Low:** the Allow button's delay counts from when a request was first seen, not from when it became the visible card, so a queued second request can be approved by a double-click.
+- **Low:** the `open_url` prompt cuts long URLs at 200 characters, which can hide the real host after `user@`.
+- **Low:** "Copy report" only replaces serials and addresses known at that moment (old serials, pairing addresses, mDNS names and IPv6 get through).
+- **Info:** crash reports keep the raw panic message and their "Copy report" isn't scrubbed; "Allow for 5 minutes" covers every allowed phone and is keyed by the MCP process id only; camera `start_mirror` is only asked with "Before every action"; two phones whose serials clean up to the same name share a mirror log; `COM¹`-style names pass `is_device_name`; SECURITY.md still says the app only talks to phones (the optional update check talks to GitHub).

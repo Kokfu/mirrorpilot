@@ -514,6 +514,9 @@ impl MirrorApp {
         if !import.skipped.is_empty() {
             msg.push_str(&format!(". Left out: {}", import.skipped.join(", ")));
         }
+        if import.schedules_off > 0 {
+            msg.push_str(". Schedules are off after an import, so nothing runs until you start it (Run every turns one back on)");
+        }
         self.set_toast(true, msg);
     }
 

@@ -192,6 +192,10 @@ impl MirrorApp {
                 if let Some(dir) = &rep.before_restore {
                     msg.push_str(&format!(" The files it replaced are in {}.", dir.display()));
                 }
+                for note in &rep.notes {
+                    msg.push(' ');
+                    msg.push_str(note);
+                }
                 self.set_toast(true, msg);
             }
             Err(e) => w.error = Some(e),

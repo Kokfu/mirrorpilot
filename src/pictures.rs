@@ -419,6 +419,9 @@ pub struct Import {
     pub pictures: Vec<IncomingPicture>,
     /// Pictures in the text that were left out, with why.
     pub skipped: Vec<String>,
+    /// How many imported automations had a schedule. Imports never keep one, so nothing
+    /// someone else shared starts by itself on every phone.
+    pub schedules_off: usize,
 }
 
 /// Reads one exported automation, a list of them, or a whole automations.json, with any
@@ -431,7 +434,7 @@ pub fn parse_import(text: &str) -> Result<Import, String> {
     let bytes = text.as_bytes();
     let bad = |e: serde_json::Error| format!("Invalid JSON: {e}");
     let mut carriers: Vec<&Value> = vec![&value];
-    let automations: Vec<Automation> =
+    let mut automations: Vec<Automation> =
         if value.get("automations").is_some() && value.get("steps").is_none() {
             carriers.extend(value["automations"].as_array().into_iter().flatten());
             serde_json::from_slice::<AutomationStore>(bytes)
@@ -443,6 +446,13 @@ pub fn parse_import(text: &str) -> Result<Import, String> {
         } else {
             vec![serde_json::from_slice(bytes).map_err(bad)?]
         };
+    let mut schedules_off = 0;
+    for auto in &mut automations {
+        if auto.schedule_mins > 0 {
+            auto.schedule_mins = 0;
+            schedules_off += 1;
+        }
+    }
     let mut pictures: Vec<IncomingPicture> = Vec::new();
     let mut skipped = Vec::new();
     let mut seen = HashSet::new();
@@ -486,6 +496,7 @@ pub fn parse_import(text: &str) -> Result<Import, String> {
         automations,
         pictures,
         skipped,
+        schedules_off,
     })
 }
 
@@ -906,6 +917,27 @@ mod tests {
         let import = parse_import(text).unwrap();
         assert!(import.pictures.is_empty());
         assert_eq!(import.skipped.len(), 4, "{:?}", import.skipped);
+    }
+
+    #[test]
+    fn a_picture_claiming_a_huge_size_is_left_out_of_an_import() {
+        let bomb = base64_encode(&imagematch::tests::png_claiming(1_000_000, 1_000_000));
+        let text = format!(r#"{{"id":"x","name":"A","steps":[],"pictures":{{"big":{{"png_base64":"{bomb}"}}}}}}"#);
+        let import = parse_import(&text).unwrap();
+        assert!(import.pictures.is_empty());
+        assert_eq!(import.skipped, vec!["'big' (damaged or too big)".to_string()]);
+    }
+
+    #[test]
+    fn imported_automations_never_keep_a_schedule() {
+        let text = r#"{"automations":[
+            {"id":"a","name":"Every hour","steps":[],"schedule_mins":60},
+            {"id":"b","name":"By hand","steps":[]}]}"#;
+        let import = parse_import(text).unwrap();
+        assert_eq!(import.schedules_off, 1);
+        assert!(import.automations.iter().all(|a| a.schedule_mins == 0));
+        let one = parse_import(r#"{"id":"c","name":"Solo","steps":[],"schedule_mins":5}"#).unwrap();
+        assert_eq!((one.schedules_off, one.automations[0].schedule_mins), (1, 0));
     }
 
     #[test]

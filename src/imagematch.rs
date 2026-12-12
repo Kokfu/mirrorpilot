@@ -334,7 +334,26 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Picture, String> {
 
 type Frame = (u32, u32, usize, Vec<u8>);
 
+/// Largest side of a PNG MirrorPilot decodes (phone screens and cut-outs are far smaller).
+const MAX_PNG_SIDE: u32 = 16_384;
+/// Largest number of pixels in a PNG MirrorPilot decodes (an 8K screen is about 33 million).
+const MAX_PNG_PIXELS: u64 = 40_000_000;
+
+/// Refuses a PNG whose header claims a size no screen or cut-out has, before anything is
+/// allocated for it: a few bytes can claim 1,000,000 × 1,000,000 pixels.
+fn check_png_size(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err("The picture is empty".to_string());
+    }
+    if width > MAX_PNG_SIDE || height > MAX_PNG_SIDE || width as u64 * height as u64 > MAX_PNG_PIXELS {
+        return Err(format!("Picture too large ({width} × {height} pixels)"));
+    }
+    Ok(())
+}
+
 fn read_frame(reader: &mut png::Reader<Cursor<&[u8]>>) -> Result<Frame, String> {
+    let (width, height) = reader.info().size();
+    check_png_size(width, height)?;
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| "Picture too large".to_string())?;
@@ -1052,8 +1071,60 @@ fn load_full_picture_in(dir: &Path, name: &str) -> Result<Picture, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A tiny PNG whose header claims `w` × `h` grayscale pixels, with one byte of image data.
+    pub(crate) fn png_claiming(w: u32, h: u32) -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend(kind);
+            out.extend(data);
+            let crc = crc32(&out[start..]);
+            out.extend(crc.to_be_bytes());
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend(w.to_be_bytes());
+        ihdr.extend(h.to_be_bytes());
+        ihdr.extend([8, 0, 0, 0, 0]); // 8-bit grayscale, no interlace
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn a_png_claiming_a_huge_size_is_refused_before_allocating() {
+        // Before the size check, this 70-byte file asked for a 1 TB buffer and aborted.
+        let bomb = png_claiming(1_000_000, 1_000_000);
+        assert!(bomb.len() < 100);
+        for result in [
+            decode_picture(&bomb).map(|_| ()),
+            decode_png_gray(&bomb).map(|_| ()),
+            decode_png_rgba(&bomb).map(|_| ()),
+        ] {
+            let err = result.unwrap_err();
+            assert!(err.contains("too large"), "{err}");
+        }
+        // One side over the limit, and too many pixels in total, are refused too.
+        assert!(decode_picture(&png_claiming(MAX_PNG_SIDE + 1, 1)).unwrap_err().contains("too large"));
+        assert!(decode_picture(&png_claiming(10_000, 10_000)).unwrap_err().contains("too large"));
+        // A real screen size gets past the size check (and then fails on the missing data).
+        let err = decode_picture(&png_claiming(1440, 3200)).unwrap_err();
+        assert!(!err.contains("too large"), "{err}");
+    }
 
     /// A noisy "screen" with a distinctive pattern pasted at (px, py).
     fn scene(w: u32, h: u32, px: u32, py: u32, pat: &Gray) -> Gray {
