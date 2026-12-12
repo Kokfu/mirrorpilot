@@ -4,6 +4,7 @@ pub mod backup;
 pub mod brand;
 pub mod diagnostics;
 pub mod fastwatch;
+pub mod gridview;
 pub mod imagematch;
 pub mod keymap;
 pub mod automation;
@@ -106,6 +107,10 @@ pub struct MirrorOptions {
     /// Small, slowly refreshed pictures of each phone's screen on the Devices page.
     #[serde(default)]
     pub card_previews: bool,
+    /// Show mirrored phones together in one window (the all-phones window, see `gridview`)
+    /// instead of one window each. Off by default.
+    #[serde(default)]
+    pub one_window: bool,
     #[serde(default)]
     pub keyboard_uhid: bool,
     #[serde(default = "default_true")]
@@ -480,6 +485,7 @@ impl Default for MirrorOptions {
             bit_rate: None,
             auto_mirror_on_launch: false,
             card_previews: false,
+            one_window: false,
             keyboard_uhid: false,
             wifi_optimize: true,
             auto_reconnect: true,
@@ -1523,6 +1529,10 @@ fn terminate_scrcpy_pid(pid: u32) -> Result<(), String> {
 
         let mut ctx = CloseCtx { pid, posted: false };
         EnumWindows(Some(close_enum), (&mut ctx as *mut CloseCtx) as LPARAM);
+        // A window shown in the all-phones window isn't a top-level window.
+        if let Some(docked) = gridview::docked_window(pid) {
+            ctx.posted |= PostMessageW(docked as HWND, WM_CLOSE, 0, 0) != 0;
+        }
         if ctx.posted {
             // WAIT_OBJECT_0 == 0
             if WaitForSingleObject(handle, 1500) == 0 {
@@ -3823,6 +3833,10 @@ pub fn focus_mirror_window(pid: u32) -> bool {
         1
     }
 
+    // Shown in the all-phones window: bring that forward, with this phone ready for typing.
+    if gridview::focus_phone(pid) {
+        return true;
+    }
     let mut ctx = Ctx {
         pid,
         found: std::ptr::null_mut(),
@@ -4028,7 +4042,7 @@ mod tests {
         assert_eq!(cfg.extra_args, vec!["--window-borderless".to_string()]);
         // New settings start off.
         assert_eq!(cfg.video_source, VideoSource::Screen);
-        assert!(!cfg.h265 && !cfg.lock_on_close && !cfg.card_previews);
+        assert!(!cfg.h265 && !cfg.lock_on_close && !cfg.card_previews && !cfg.one_window);
 
         let original: serde_json::Value = serde_json::from_str(V070_CONFIG).unwrap();
         let stored_pin = original["device_notes"]["FAKE0001"].as_str().unwrap();

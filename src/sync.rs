@@ -123,7 +123,8 @@ mod imp {
         VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+        CallNextHookEx, GetAncestor, GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+        GetWindowThreadProcessId, GA_ROOT, GUITHREADINFO,
         PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, HHOOK,
         KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP,
@@ -530,6 +531,27 @@ mod imp {
         found.or_else(|| hwnd_to_target(hwnd))
     }
 
+    /// The window typed keys go to: the one with keyboard focus inside the foreground window,
+    /// so a phone shown in the all-phones window (a child window there) counts as itself.
+    fn key_window() -> HWND {
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return fg;
+            }
+            let thread = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+            let mut info: GUITHREADINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+            if GetGUIThreadInfo(thread, &mut info) != 0
+                && !info.hwndFocus.is_null()
+                && GetAncestor(info.hwndFocus, GA_ROOT) == fg
+            {
+                return info.hwndFocus;
+            }
+            fg
+        }
+    }
+
     /// True when the window's client area is wider than tall (phone turned sideways).
     fn is_landscape(hwnd: HWND) -> bool {
         unsafe {
@@ -792,7 +814,7 @@ mod imp {
         if is_key_down(VK_CONTROL) || is_key_down(VK_MENU) {
             return false;
         }
-        let fg = GetForegroundWindow();
+        let fg = key_window();
         let Some(window) = hwnd_to_window(fg) else {
             return false;
         };
@@ -876,7 +898,7 @@ mod imp {
             }
         }
         if code >= 0 && wparam as u32 == WM_KEYDOWN && hooks_should_run() {
-            let fg = GetForegroundWindow();
+            let fg = key_window();
             if let Some(target) = hwnd_to_target(fg) {
                 if !is_key_down(VK_CONTROL) && !is_key_down(VK_MENU) {
                     let kb = &*(lparam as *const KBDLLHOOKSTRUCT);

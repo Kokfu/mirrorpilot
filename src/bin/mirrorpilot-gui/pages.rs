@@ -264,6 +264,19 @@ impl MirrorApp {
                 ) {
                     self.persist_options();
                 }
+                ui.add_space(2.0);
+                if widgets::setting_row(
+                    ui,
+                    "All phones in one window",
+                    "Show every mirrored phone together in one window instead of a window each. Click a phone to control it. Pop out a phone to give it its own window again.",
+                    |ui| widgets::switch(ui, &mut self.options.one_window).changed(),
+                ) {
+                    self.persist_options();
+                    let open = adb_mirror::gridview::is_open();
+                    if self.options.one_window != open && (open || mirroring) {
+                        self.toggle_one_window();
+                    }
+                }
             });
             ui.add_space(12.0);
 

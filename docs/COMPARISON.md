@@ -65,7 +65,7 @@ Sources: [scrcpy README](https://github.com/Genymobile/scrcpy/blob/master/README
 - **Mac and Linux.** MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy run on all three.
 - **Games.** MirrorPilot's game keys tap, hold, swipe, steer a direction pad or turbo-tap, but with one finger at a time: moving and shooting at the very same moment needs several fingers. QtScrcpy's key-map scripts and Escrcpy's key mapping offer that and more (see their READMEs), and QtScrcpy has years of game use behind it.
 - **Automation editors.** Escrcpy has a visual workflow editor and an in-app AI copilot. MirrorPilot's automations are a step list (with a recorder, text and picture steps, If / Else conditions per phone, and a scheduler) plus outside AI apps over MCP.
-- **Everything in one window.** Escrcpy shows phones inside its window. MirrorPilot opens one scrcpy window per phone (it can tile them).
+- **Everything in one window.** Escrcpy shows phones inside its window. MirrorPilot opens one scrcpy window per phone by default (it can tile them); since the unreleased version after 0.8 it can also show them all in one window (**One window** on the Devices page).
 - **Maturity.** scrcpy has years of releases and a very large community. MirrorPilot is new.
 - **Every scrcpy option.** MirrorPilot has switches for the common ones (camera, second screen, H.265, lock on close, keyboard mode, size, frame rate, recording). Anything else can be passed with `--extra`, but plain scrcpy is the place for full control.
 

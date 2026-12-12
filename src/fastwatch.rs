@@ -263,7 +263,7 @@ impl Eyes {
         let found = active_sessions()
             .into_iter()
             .find(|s| s.serial == self.serial)
-            .and_then(|s| win::mirror_window(s.pid))
+            .and_then(|s| win::mirror_window(s.pid).or_else(|| crate::gridview::docked_window(s.pid)))
             .filter(|h| !self.rejected.contains(h));
         if let Some(hwnd) = found {
             self.window = Some(win::Grabber::new(hwnd));
