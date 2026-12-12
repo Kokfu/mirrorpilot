@@ -29,7 +29,8 @@ struct DiagState {
     /// A finished check not yet announced.
     update_done: bool,
     report_running: bool,
-    report_ready: Option<String>,
+    /// A copied report (text, toast) not yet put on the clipboard.
+    report_ready: Option<(String, &'static str)>,
 }
 
 static STATE: Mutex<DiagState> = Mutex::new(DiagState {
@@ -167,9 +168,9 @@ impl MirrorApp {
             (st.report_ready.take(), result, st.update_manual)
         };
 
-        if let Some(text) = report_ready {
+        if let Some((text, toast)) = report_ready {
             ctx.copy_text(text);
-            self.set_toast(true, "Report copied. Paste it into your bug report.");
+            self.set_toast(true, toast);
         }
         if let Some(r) = update_done {
             self.announce_update(&r, manual);
@@ -275,8 +276,14 @@ impl MirrorApp {
         if copy {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    ctx.copy_text(text);
-                    self.set_toast(true, "Crash report copied.");
+                    // Phone serials and names come out too, as in the diagnostics report.
+                    // That asks adb for the phone list, so not on the UI thread.
+                    let ctx = ctx.clone();
+                    thread::spawn(move || {
+                        let text = adb_mirror::diagnostics::scrub_private(&text);
+                        state().report_ready = Some((text, "Crash report copied."));
+                        ctx.request_repaint();
+                    });
                 }
                 Err(e) => self.set_toast(false, format!("Couldn't read the report: {e}")),
             }
@@ -396,7 +403,7 @@ impl MirrorApp {
                 {
                     let mut st = state();
                     st.report_running = false;
-                    st.report_ready = Some(text);
+                    st.report_ready = Some((text, "Report copied. Paste it into your bug report."));
                 }
                 ctx.request_repaint();
             });
