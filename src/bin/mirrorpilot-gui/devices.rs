@@ -392,7 +392,9 @@ impl MirrorApp {
                 ui.painter().circle_filled(r.center(), 4.0, p.accent);
                 ui.painter().circle_stroke(r.center(), 5.0 + pulse * 4.0, Stroke::new(1.5_f32, p.accent.gamma_multiply(1.0 - pulse * 0.8)));
                 widgets::muted(ui, "Looking for phones…");
-                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                if animating(ui.ctx()) {
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if Btn::secondary("Connect over Wi-Fi instead").icon(Icon::Wifi).small().show(ui).clicked() {
                         self.add_tab = AddTab::Wifi;

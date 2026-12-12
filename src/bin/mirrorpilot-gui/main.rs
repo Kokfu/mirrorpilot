@@ -17,7 +17,7 @@ use adb_mirror::{
     AgentPause, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -41,6 +41,9 @@ use theme::ThemeChoice;
 
 /// eframe storage key for the Light/Dark/System choice.
 const THEME_KEY: &str = "mirrorpilot.theme";
+
+/// An automation edit still in progress is saved this long after its last change.
+const AUTOMATION_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// The five destinations of the left rail.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -155,6 +158,8 @@ struct Toast {
 
 struct MirrorApp {
     cmd_tx: Sender<WorkerCmd>,
+    /// A Refresh is queued and not yet started; at most one waits at a time.
+    refresh_pending: Arc<AtomicBool>,
     evt_tx: Sender<WorkerEvent>,
     evt_rx: Receiver<WorkerEvent>,
     page: Page,
@@ -195,6 +200,8 @@ struct MirrorApp {
     unmovable_data_files: Vec<String>,
     // No-code Automations state
     automations: Vec<Automation>,
+    /// Time of the last editor change not yet saved (see `save_automations_when_idle`).
+    automations_dirty: Option<Instant>,
     selected_auto_idx: usize,
     installed_packages: Vec<String>,
     auto_running: bool,
@@ -243,26 +250,61 @@ impl MirrorApp {
         let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
         let evt_tx_worker = evt_tx.clone();
         let ctx = cc.egui_ctx.clone();
+        // The Refresh sent at the end of `new` is pending from the start.
+        let refresh_pending = Arc::new(AtomicBool::new(true));
+        let refresh_pending_worker = refresh_pending.clone();
 
         thread::spawn(move || {
             let evt_tx = evt_tx_worker;
-            let emit_refresh = |tx: &Sender<WorkerEvent>| {
+            // A hash of what the last refresh reported, to repaint only when that changes
+            // (a hash, so no extra copy of the device notes is kept).
+            let mut last_shown: Option<u64> = None;
+            // Sends the refresh; true when it differs from the last one.
+            let mut emit_refresh = |tx: &Sender<WorkerEvent>| {
                 let devices = list_devices();
                 let cfg = load_config();
+                let adb_ready = find_adb().is_some();
+                let scrcpy_ready = find_scrcpy().is_some();
+                let scrcpy_version = adb_mirror::scrcpy_version();
+                // DeviceInfo has no PartialEq, so compare the Debug text (maps sorted).
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&format!(
+                    "{:?}",
+                    (
+                        &devices,
+                        &cfg.saved_wifi_hosts,
+                        cfg.device_aliases.iter().collect::<BTreeMap<_, _>>(),
+                        cfg.device_notes.iter().collect::<BTreeMap<_, _>>(),
+                        adb_ready,
+                        scrcpy_ready,
+                        scrcpy_version,
+                    )
+                ), &mut hasher);
+                let shown = std::hash::Hasher::finish(&hasher);
+                let changed = last_shown != Some(shown);
+                last_shown = Some(shown);
                 let _ = tx.send(WorkerEvent::Devices {
                     devices,
                     saved_wifi_hosts: cfg.saved_wifi_hosts,
                     device_aliases: cfg.device_aliases,
                     device_notes: cfg.device_notes,
-                    adb_ready: find_adb().is_some(),
-                    scrcpy_ready: find_scrcpy().is_some(),
-                    scrcpy_version: adb_mirror::scrcpy_version(),
+                    adb_ready,
+                    scrcpy_ready,
+                    scrcpy_version,
                 });
+                changed
             };
 
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
-                    WorkerCmd::Refresh => emit_refresh(&evt_tx),
+                    WorkerCmd::Refresh => {
+                        // From here on a new Refresh may be queued again.
+                        refresh_pending_worker.store(false, Ordering::Relaxed);
+                        if !emit_refresh(&evt_tx) {
+                            // Nothing shown changed: the event waits for the next frame.
+                            continue;
+                        }
+                    }
                     WorkerCmd::Start {
                         serial,
                         label,
@@ -651,6 +693,7 @@ impl MirrorApp {
 
         Self {
             cmd_tx,
+            refresh_pending,
             evt_tx,
             evt_rx,
             page: Page::Devices,
@@ -685,6 +728,7 @@ impl MirrorApp {
             set_aside_files,
             unmovable_data_files,
             automations,
+            automations_dirty: None,
             selected_auto_idx: 0,
             installed_packages: Vec::new(),
             auto_running: false,
@@ -734,6 +778,8 @@ impl MirrorApp {
                 self.wanted_mirrors.clear();
                 self.reconnect_state.clear();
             }
+            // One is already waiting and will run after this point anyway.
+            WorkerCmd::Refresh if self.refresh_pending.swap(true, Ordering::Relaxed) => return,
             _ => {}
         }
         let _ = self.cmd_tx.send(cmd);
@@ -982,8 +1028,33 @@ impl MirrorApp {
         }
     }
 
-    fn persist_automations(&self) {
+    /// Saves every automation now (this also saves any edit still waiting).
+    fn persist_automations(&mut self) {
+        self.automations_dirty = None;
         let _ = save_automations(&self.automations);
+    }
+
+    /// Saves an edit still waiting, if any.
+    fn flush_automations(&mut self) {
+        if self.automations_dirty.is_some() {
+            self.persist_automations();
+        }
+    }
+
+    /// Editor changes are saved once the edit ends, not on every keystroke or drag
+    /// frame: when no field has the keyboard and nothing is being dragged, or
+    /// `AUTOMATION_SAVE_DELAY` after the last change, whichever comes first.
+    fn save_automations_when_idle(&mut self, ctx: &egui::Context) {
+        let Some(changed) = self.automations_dirty else {
+            return;
+        };
+        let editing = ctx.wants_keyboard_input() || ctx.is_using_pointer();
+        let waited = changed.elapsed();
+        if !editing || waited >= AUTOMATION_SAVE_DELAY {
+            self.persist_automations();
+        } else {
+            ctx.request_repaint_after(AUTOMATION_SAVE_DELAY - waited);
+        }
     }
 
     fn selected_automation_targets(&self) -> Vec<String> {
@@ -1003,6 +1074,7 @@ impl MirrorApp {
         if self.auto_running {
             return;
         }
+        self.flush_automations();
         let serials = self.selected_automation_targets();
         if serials.is_empty() {
             self.set_toast(
@@ -1106,7 +1178,7 @@ impl eframe::App for MirrorApp {
             self.last_poll = Instant::now();
             self.refresh_agent_pause();
             self.agents_ui.refresh();
-            let _ = self.cmd_tx.send(WorkerCmd::Refresh);
+            self.send(WorkerCmd::Refresh);
         }
 
         // Drag-and-drop: .apk installs, any other file goes to the phone's Downloads.
@@ -1225,6 +1297,7 @@ impl eframe::App for MirrorApp {
             });
         self.add_device_dialog(ctx);
         self.toasts(ctx, &p);
+        self.save_automations_when_idle(ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1232,7 +1305,18 @@ impl eframe::App for MirrorApp {
         if self.onboarded {
             storage.set_string(onboarding::ONBOARDED_KEY, "1".to_string());
         }
+        self.flush_automations();
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_automations();
+    }
+}
+
+/// True while the window is in front and not minimized. Only then do the "waiting for a
+/// phone" rings redraw 20 times a second; otherwise the 600 ms heartbeat redraws them.
+fn animating(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {

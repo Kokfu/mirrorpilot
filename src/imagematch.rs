@@ -6,6 +6,7 @@
 //! picture records the screen it came from, so it is rescaled for phones with a different
 //! resolution. The only image code is the PNG decoder eframe already links.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -39,22 +40,32 @@ impl Gray {
         Self { w, h, px }
     }
 
+    #[cfg(test)]
     fn at(&self, x: u32, y: u32) -> u8 {
         self.px[(y * self.w + x) as usize]
     }
 
     /// The part of the picture inside the rectangle, clamped to the picture.
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Gray {
+        let mut out = Gray { w: 0, h: 0, px: Vec::new() };
+        self.crop_into(x, y, w, h, &mut out);
+        out
+    }
+
+    /// Like `crop`, into `out`, reusing its memory.
+    pub fn crop_into(&self, x: u32, y: u32, w: u32, h: u32, out: &mut Gray) {
         let x = x.min(self.w);
         let y = y.min(self.h);
         let w = w.min(self.w - x);
         let h = h.min(self.h - y);
-        let mut px = Vec::with_capacity((w * h) as usize);
+        let px = &mut out.px;
+        px.clear();
+        px.reserve((w * h) as usize);
         for row in y..y + h {
             let start = (row * self.w + x) as usize;
             px.extend_from_slice(&self.px[start..start + w as usize]);
         }
-        Gray::new(w, h, px)
+        (out.w, out.h) = (w, h);
     }
 
     /// Resizes by averaging the source pixels under each new pixel (nearest when enlarging).
@@ -68,18 +79,26 @@ impl Gray {
             let b = (((d + 1) as u64 * src as u64 / dst as u64) as u32).max(a + 1).min(src);
             (a.min(src - 1), b)
         };
+        // Column spans are the same for every row: work them out once. Each new pixel is the
+        // same integer sum as before, taken as column sums over its rows, then across.
+        let xs: Vec<(usize, usize)> = (0..w)
+            .map(|dx| span(dx, w, self.w))
+            .map(|(a, b)| (a as usize, b as usize))
+            .collect();
+        let sw = self.w as usize;
+        let mut cols = vec![0u32; sw];
         let mut px = Vec::with_capacity((w * h) as usize);
         for dy in 0..h {
             let (y0, y1) = span(dy, h, self.h);
-            for dx in 0..w {
-                let (x0, x1) = span(dx, w, self.w);
-                let mut sum = 0u32;
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        sum += self.at(x, y) as u32;
-                    }
+            cols.fill(0);
+            for row in self.px[y0 as usize * sw..y1 as usize * sw].chunks_exact(sw) {
+                for (c, &p) in cols.iter_mut().zip(row) {
+                    *c += p as u32;
                 }
-                px.push((sum / ((y1 - y0) * (x1 - x0))) as u8);
+            }
+            for &(x0, x1) in &xs {
+                let sum: u32 = cols[x0..x1].iter().sum();
+                px.push((sum / ((y1 - y0) * (x1 - x0) as u32)) as u8);
             }
         }
         Gray::new(w, h, px)
@@ -198,48 +217,113 @@ pub fn encode_png_gray(g: &Gray, screen_short_side: u32) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-/// Similarity of `t` (with precomputed mean / norm) at (`x`, `y`) in `s`, using integral images.
-fn zncc_at(s: &Gray, ii: &Integral, t: &Gray, t_mean: f32, t_norm: f32, x: u32, y: u32) -> f32 {
+/// Similarity of `tm` at (`x`, `y`) in `s`, using integral images.
+fn zncc_at(s: &Gray, ii: &Integral, tm: &Template, x: u32, y: u32) -> f32 {
+    let (t, t_mean, t_norm) = (&tm.g, tm.mean, tm.norm);
     let n = (t.w * t.h) as f64;
     let (sum, sq) = ii.window(x, y, t.w, t.h);
     let s_var = sq - sum * sum / n;
     if s_var <= 1e-6 || t_norm <= 1e-6 {
         return -1.0;
     }
-    let mut cross = 0i64;
-    for ty in 0..t.h {
-        let srow = ((y + ty) * s.w + x) as usize;
-        let trow = (ty * t.w) as usize;
-        let sp = &s.px[srow..srow + t.w as usize];
-        let tp = &t.px[trow..trow + t.w as usize];
-        for i in 0..t.w as usize {
-            cross += sp[i] as i64 * tp[i] as i64;
-        }
-    }
+    let cross = cross(s, tm, x, y);
     let num = cross as f64 - t_mean as f64 * sum;
     (num / (s_var.sqrt() * t_norm as f64)) as f32
 }
 
+/// Sum of screen pixel times picture pixel, with the picture's top left at (`x`, `y`), exact.
+fn cross(s: &Gray, tm: &Template, x: u32, y: u32) -> i64 {
+    let (sw, tw, stride) = (s.w as usize, tm.g.w as usize, tm.stride);
+    let start = (y * s.w + x) as usize;
+    // Rows are read `stride` pixels wide: past the picture's width its padded rows are
+    // zeros, so reading on into the screen adds nothing. Rows where that would run past the
+    // screen's end (only at its bottom right) are added up at the picture's width instead.
+    let padded = match s.px.len().checked_sub(start + stride) {
+        Some(room) if stride <= 1 << 16 => (room / sw + 1).min(tm.g.h as usize),
+        _ => 0,
+    };
+    let mut total = cross_rows(&s.px[start..], sw, &tm.rows[..padded * stride], stride);
+    for (ty, tp) in tm.rows.chunks_exact(stride).enumerate().skip(padded) {
+        let row = start + ty * sw;
+        total += s.px[row..row + tw].iter().zip(tp).map(|(&p, &q)| p as u64 * q as u64).sum::<u64>();
+    }
+    total as i64
+}
+
+/// Sum of `s` times `t` for the rows of `t` (each `stride` wide, a multiple of 16 up to
+/// 2^16) against rows `sw` apart in `s`, 16 pixels at a time with SSE2, which every x86_64
+/// processor has. (The release build is optimised for size, so the compiler doesn't do
+/// this by itself.)
+#[cfg(target_arch = "x86_64")]
+fn cross_rows(s: &[u8], sw: usize, t: &[u8], stride: usize) -> u64 {
+    use std::arch::x86_64::*;
+    let rows = t.len() / stride;
+    assert!(stride.is_multiple_of(16) && stride <= 1 << 16 && t.len() == rows * stride);
+    // Every load below stays inside `s` and `t`.
+    assert!(rows == 0 || (rows - 1) * sw + stride <= s.len());
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let mut sums = zero;
+        for r in 0..rows {
+            let (sp, tp) = (s.as_ptr().add(r * sw), t.as_ptr().add(r * stride));
+            let mut acc = zero;
+            for i in (0..stride).step_by(16) {
+                let a = _mm_loadu_si128(sp.add(i) as *const __m128i);
+                let b = _mm_loadu_si128(tp.add(i) as *const __m128i);
+                // Widen the bytes to 16 bits; madd multiplies them and adds pairs into 32 bits.
+                let lo = _mm_madd_epi16(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero));
+                let hi = _mm_madd_epi16(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero));
+                acc = _mm_add_epi32(acc, _mm_add_epi32(lo, hi));
+            }
+            // Each 32-bit lane gained at most 4 products of at most 255 * 255 per 16 pixels:
+            // at most 4,096 * 260,100 = 1,065,369,600 < 2^31 for a 2^16-wide row. Add the
+            // lanes into the two 64-bit sums.
+            sums = _mm_add_epi64(sums, _mm_unpacklo_epi32(acc, zero));
+            sums = _mm_add_epi64(sums, _mm_unpackhi_epi32(acc, zero));
+        }
+        let mut out = [0u64; 2];
+        _mm_storeu_si128(out.as_mut_ptr() as *mut __m128i, sums);
+        out[0] + out[1]
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cross_rows(s: &[u8], sw: usize, t: &[u8], stride: usize) -> u64 {
+    t.chunks_exact(stride)
+        .enumerate()
+        .map(|(r, tp)| s[r * sw..r * sw + stride].iter().zip(tp).map(|(&p, &q)| p as u64 * q as u64).sum::<u64>())
+        .sum()
+}
+
+/// Sums and sums of squares of all pixels above and left of each point, as exact integers.
+/// (They were f64 sums once: every value and every step of `window` stays below 2^53 for
+/// any screen under 10^11 pixels, so those were exact too, and converting the integer
+/// results gives the very same f64 values.)
 struct Integral {
     w: usize,
-    sum: Vec<f64>,
-    sq: Vec<f64>,
+    sum: Vec<i64>,
+    sq: Vec<i64>,
 }
 
 impl Integral {
     fn new(g: &Gray) -> Self {
         let w = g.w as usize + 1;
         let h = g.h as usize + 1;
-        let mut sum = vec![0f64; w * h];
-        let mut sq = vec![0f64; w * h];
-        for y in 0..g.h as usize {
-            let (mut rs, mut rq) = (0f64, 0f64);
-            for x in 0..g.w as usize {
-                let p = g.px[y * g.w as usize + x] as f64;
+        let mut sum = vec![0i64; w * h];
+        let mut sq = vec![0i64; w * h];
+        for (y, row) in g.px.chunks_exact((w - 1).max(1)).take(h - 1).enumerate() {
+            // Row y + 1 is row y plus the running sums of picture row y.
+            let (above, below) = sum.split_at_mut((y + 1) * w);
+            let (above_q, below_q) = sq.split_at_mut((y + 1) * w);
+            let cells = (below[1..w].iter_mut().zip(&above[y * w + 1..]))
+                .zip(below_q[1..w].iter_mut().zip(&above_q[y * w + 1..]));
+            let (mut rs, mut rq) = (0i64, 0i64);
+            for (&p, ((s, &s_above), (q, &q_above))) in row.iter().zip(cells) {
+                let p = p as i64;
                 rs += p;
                 rq += p * p;
-                sum[(y + 1) * w + x + 1] = sum[y * w + x + 1] + rs;
-                sq[(y + 1) * w + x + 1] = sq[y * w + x + 1] + rq;
+                *s = s_above + rs;
+                *q = q_above + rq;
             }
         }
         Self { w, sum, sq }
@@ -247,8 +331,8 @@ impl Integral {
 
     fn window(&self, x: u32, y: u32, w: u32, h: u32) -> (f64, f64) {
         let (x0, y0, x1, y1) = (x as usize, y as usize, (x + w) as usize, (y + h) as usize);
-        let at = |v: &Vec<f64>, x: usize, y: usize| v[y * self.w + x];
-        let f = |v: &Vec<f64>| at(v, x1, y1) - at(v, x0, y1) - at(v, x1, y0) + at(v, x0, y0);
+        let at = |v: &Vec<i64>, x: usize, y: usize| v[y * self.w + x];
+        let f = |v: &Vec<i64>| (at(v, x1, y1) - at(v, x0, y1) - at(v, x1, y0) + at(v, x0, y0)) as f64;
         (f(&self.sum), f(&self.sq))
     }
 }
@@ -260,17 +344,41 @@ fn stats(t: &Gray) -> (f32, f32) {
     (mean as f32, norm as f32)
 }
 
-/// Best `keep` non-overlapping spots of `t` in `s` (top-left corners), best first.
-fn search(s: &Gray, t: &Gray, keep: usize) -> Vec<(u32, u32, f32)> {
+/// A shrunk picture with its brightness mean and norm.
+#[derive(Debug, Clone)]
+struct Template {
+    g: Gray,
+    mean: f32,
+    norm: f32,
+    /// The rows again, each padded with zeros to `stride` (a multiple of 16) for `dot`.
+    rows: Vec<u8>,
+    stride: usize,
+}
+
+impl Template {
+    fn new(g: Gray) -> Self {
+        let (mean, norm) = stats(&g);
+        let w = (g.w as usize).max(1);
+        let stride = w.div_ceil(16) * 16;
+        let mut rows = vec![0u8; stride * g.h as usize];
+        for (dst, src) in rows.chunks_exact_mut(stride).zip(g.px.chunks_exact(w)) {
+            dst[..w].copy_from_slice(src);
+        }
+        Self { g, mean, norm, rows, stride }
+    }
+}
+
+/// Best `keep` non-overlapping spots of `tm` in `s` (top-left corners), best first.
+fn search(s: &Gray, tm: &Template, keep: usize) -> Vec<(u32, u32, f32)> {
+    let t = &tm.g;
     if t.w > s.w || t.h > s.h {
         return Vec::new();
     }
     let ii = Integral::new(s);
-    let (mean, norm) = stats(t);
     let mut best: Vec<(u32, u32, f32)> = Vec::new();
     for y in 0..=s.h - t.h {
         for x in 0..=s.w - t.w {
-            let sc = zncc_at(s, &ii, t, mean, norm, x, y);
+            let sc = zncc_at(s, &ii, tm, x, y);
             if best.len() == keep && sc <= best[keep - 1].2 {
                 continue;
             }
@@ -295,17 +403,24 @@ fn search(s: &Gray, t: &Gray, keep: usize) -> Vec<(u32, u32, f32)> {
     best
 }
 
-/// Best score of `t` in `s` near (`cx`, `cy`) (top-left), within `radius` pixels.
-fn refine(s: &Gray, t: &Gray, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
+/// Best score of `tm` in `s` near (`cx`, `cy`) (top-left), within `radius` pixels.
+fn refine(s: &Gray, tm: &Template, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32, f32)> {
+    let t = &tm.g;
     if t.w > s.w || t.h > s.h {
         return None;
     }
-    let ii = Integral::new(s);
-    let (mean, norm) = stats(t);
+    let (x0, x1) = (cx.saturating_sub(radius), (cx + radius).min(s.w - t.w));
+    let (y0, y1) = (cy.saturating_sub(radius), (cy + radius).min(s.h - t.h));
+    if x0 > x1 || y0 > y1 {
+        return None;
+    }
+    // Integral image of just the area searched, not the whole screen (same exact sums).
+    let area = s.crop(x0, y0, x1 - x0 + t.w, y1 - y0 + t.h);
+    let ii = Integral::new(&area);
     let mut best: Option<(u32, u32, f32)> = None;
-    for y in cy.saturating_sub(radius)..=(cy + radius).min(s.h - t.h) {
-        for x in cx.saturating_sub(radius)..=(cx + radius).min(s.w - t.w) {
-            let sc = zncc_at(s, &ii, t, mean, norm, x, y);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let sc = zncc_at(&area, &ii, tm, x - x0, y - y0);
             if best.is_none_or(|b| sc > b.2) {
                 best = Some((x, y, sc));
             }
@@ -314,39 +429,85 @@ fn refine(s: &Gray, t: &Gray, cx: u32, cy: u32, radius: u32) -> Option<(u32, u32
     best
 }
 
+/// A picture made ready to look for on screens of one size: shrunk to the working scale,
+/// with its statistics worked out. A watch that looks many times keeps one instead of
+/// redoing that work on every look.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    screen: (u32, u32),
+    /// Working scale: screen pixels to searched pixels.
+    work: f32,
+    /// Size the screen is shrunk to.
+    s1: (u32, u32),
+    t1: Template,
+    /// Half-size picture for the coarse pass, when it stays big enough.
+    t2: Option<Template>,
+}
+
+impl Prepared {
+    /// Readies `picture` for `screen_w` x `screen_h` screens. `picture_screen_short_side` is
+    /// the short side of the screen the picture was cut from (to rescale it for this phone).
+    pub fn new(picture: &Gray, picture_screen_short_side: Option<u32>, screen_w: u32, screen_h: u32) -> Self {
+        let screen_short = screen_w.min(screen_h).max(1);
+        let to_screen = picture_screen_short_side
+            .filter(|&s| s > 0)
+            .map(|s| screen_short as f32 / s as f32)
+            .unwrap_or(1.0);
+        // Shrink so the screen's short side is ~WORK_SHORT_SIDE, but keep the picture big enough.
+        let pic_short = (picture.w.min(picture.h) as f32 * to_screen).max(1.0);
+        let mut work = (WORK_SHORT_SIDE as f32 / screen_short as f32).min(1.0);
+        if pic_short * work < (MIN_TEMPLATE_SIDE * 2) as f32 {
+            work = ((MIN_TEMPLATE_SIDE * 2) as f32 / pic_short).min(1.0);
+        }
+        let size = |v: u32, f: f32| ((v as f32 * f).round() as u32).max(1);
+        let t1 = picture.resize(
+            size(picture.w, to_screen * work),
+            size(picture.h, to_screen * work),
+        );
+        // Coarse pass at half that size when the picture stays big enough.
+        let t2 = (t1.w.min(t1.h) >= MIN_TEMPLATE_SIDE * 2)
+            .then(|| Template::new(t1.resize(t1.w.div_ceil(2), t1.h.div_ceil(2))));
+        Self {
+            screen: (screen_w, screen_h),
+            work,
+            s1: (size(screen_w, work), size(screen_h, work)),
+            t1: Template::new(t1),
+            t2,
+        }
+    }
+
+    /// True when it was made for screens the size of `screen`.
+    pub fn fits(&self, screen: &Gray) -> bool {
+        self.screen == (screen.w, screen.h)
+    }
+}
+
 /// Finds `picture` on `screen`. `picture_screen_short_side` is the short side of the screen
 /// the picture was cut from (to rescale it for this phone). Returns the best spot, found or not.
 pub fn find(screen: &Gray, picture: &Gray, picture_screen_short_side: Option<u32>) -> Option<Found> {
-    let screen_short = screen.w.min(screen.h).max(1);
-    let to_screen = picture_screen_short_side
-        .filter(|&s| s > 0)
-        .map(|s| screen_short as f32 / s as f32)
-        .unwrap_or(1.0);
-    // Shrink so the screen's short side is ~WORK_SHORT_SIDE, but keep the picture big enough.
-    let pic_short = (picture.w.min(picture.h) as f32 * to_screen).max(1.0);
-    let mut work = (WORK_SHORT_SIDE as f32 / screen_short as f32).min(1.0);
-    if pic_short * work < (MIN_TEMPLATE_SIDE * 2) as f32 {
-        work = ((MIN_TEMPLATE_SIDE * 2) as f32 / pic_short).min(1.0);
-    }
-    let size = |v: u32, f: f32| ((v as f32 * f).round() as u32).max(1);
-    let s1 = screen.resize(size(screen.w, work), size(screen.h, work));
-    let t1 = picture.resize(
-        size(picture.w, to_screen * work),
-        size(picture.h, to_screen * work),
-    );
-    if t1.w > s1.w || t1.h > s1.h {
+    find_prepared(screen, &Prepared::new(picture, picture_screen_short_side, screen.w, screen.h))
+}
+
+/// Like `find`, with the picture already readied for this screen's size (see `Prepared::fits`).
+pub fn find_prepared(screen: &Gray, p: &Prepared) -> Option<Found> {
+    assert!(p.fits(screen), "picture prepared for another screen size");
+    let (t1, work) = (&p.t1.g, p.work);
+    if t1.w > p.s1.0 || t1.h > p.s1.1 {
         return None;
     }
-    // Coarse pass at half that size when the picture stays big enough.
-    let candidates = if t1.w.min(t1.h) >= MIN_TEMPLATE_SIDE * 2 {
+    let s1 = if p.s1 == (screen.w, screen.h) {
+        Cow::Borrowed(screen)
+    } else {
+        Cow::Owned(screen.resize(p.s1.0, p.s1.1))
+    };
+    let candidates = if let Some(t2) = &p.t2 {
         let s2 = s1.resize(s1.w.div_ceil(2), s1.h.div_ceil(2));
-        let t2 = t1.resize(t1.w.div_ceil(2), t1.h.div_ceil(2));
-        search(&s2, &t2, 5)
+        search(&s2, t2, 5)
             .into_iter()
-            .filter_map(|(x, y, _)| refine(&s1, &t1, x * 2, y * 2, 3))
+            .filter_map(|(x, y, _)| refine(&s1, &p.t1, x * 2, y * 2, 3))
             .collect::<Vec<_>>()
     } else {
-        search(&s1, &t1, 1)
+        search(&s1, &p.t1, 1)
     };
     let (x, y, score) = candidates
         .into_iter()
@@ -497,6 +658,202 @@ mod tests {
         let (w, h, px) = shrink_rgba(4, 4, &rgba, 2, 10);
         assert_eq!((w, h), (2, 2));
         assert_eq!(&px[..4], &[100, 10, 20, 255]);
+    }
+
+    /// Deterministic pseudo-random numbers (xorshift64*).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32
+        }
+    }
+
+    /// A phone-like screen: a gradient, flat and noisy boxes, and a little noise everywhere.
+    fn ui_screen(w: u32, h: u32, seed: u64) -> Gray {
+        let mut r = Rng(seed);
+        let mut v: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| ((x * 97 / w.max(1) + y * 131 / h.max(1)) % 256) as u8))
+            .collect();
+        for _ in 0..40 {
+            let (bw, bh) = (8 + r.next() % (w / 3).max(1), 8 + r.next() % (h / 6).max(1));
+            let (bx, by) = (r.next() % w.saturating_sub(bw).max(1), r.next() % h.saturating_sub(bh).max(1));
+            let (base, noisy) = (r.next() % 256, r.next().is_multiple_of(2));
+            for y in by..(by + bh).min(h) {
+                for x in bx..(bx + bw).min(w) {
+                    let n = if noisy { r.next() % 64 } else { 0 };
+                    v[(y * w + x) as usize] = (base + n).min(255) as u8;
+                }
+            }
+        }
+        for p in v.iter_mut() {
+            *p = p.saturating_add((r.next() % 6) as u8);
+        }
+        Gray::new(w, h, v)
+    }
+
+    fn noise(w: u32, h: u32, seed: u64) -> Gray {
+        let mut r = Rng(seed);
+        Gray::new(w, h, (0..w * h).map(|_| r.next() as u8).collect())
+    }
+
+    /// Inputs for the identical-results test, with the picture's screen short side.
+    fn golden_cases() -> Vec<(&'static str, Gray, Gray, Option<u32>)> {
+        let a = ui_screen(1080, 2400, 1);
+        let grad = Gray::new(1080, 2400, (0..2400u32).flat_map(|y| (0..1080u32).map(move |x| ((x / 5 + y / 11) % 256) as u8)).collect());
+        let small = ui_screen(240, 400, 8);
+        let pat = pattern(90, 60);
+        let mut cases = vec![
+            ("1080x2400 pasted pattern", scene(1080, 2400, 700, 1500, &pat), pat.clone(), Some(1080)),
+            ("720x1600 pasted smaller pattern", scene(720, 1600, 100, 300, &pattern(120, 90).resize(80, 60)), pattern(120, 90), Some(1080)),
+            ("1080x2400 cut 100x100", a.clone(), a.crop(400, 1300, 100, 100), Some(1080)),
+            ("1080x2400 cut 30x20 no size", a.clone(), a.crop(77, 2011, 30, 20), None),
+            ("1080x2400 noise picture", a.clone(), noise(100, 100, 99), Some(1080)),
+            ("1080x2400 flat picture", a.clone(), Gray::new(40, 40, vec![77; 1600]), Some(1080)),
+            ("720x1600 from 1080 cut", a.resize(720, 1600), a.crop(600, 200, 120, 90), Some(1080)),
+            ("720x1600 cut 80x60", ui_screen(720, 1600, 2), ui_screen(720, 1600, 2).crop(50, 900, 80, 60), Some(720)),
+            ("2400x1080 cut 150x90", ui_screen(2400, 1080, 3), ui_screen(2400, 1080, 3).crop(1700, 300, 150, 90), Some(1080)),
+            ("1600x720 cut 64x64 short 0", ui_screen(1600, 720, 4), ui_screen(1600, 720, 4).crop(10, 10, 64, 64), Some(0)),
+            ("1080x2400 gradient", grad.clone(), grad.crop(500, 1000, 100, 100), Some(1080)),
+            ("240x400 cut 10x8", small.clone(), small.crop(120, 300, 10, 8), Some(240)),
+            ("flat screen", Gray::new(300, 500, vec![128; 150_000]), noise(50, 50, 5), Some(300)),
+            ("picture bigger than screen", noise(300, 300, 6), noise(400, 50, 7), Some(300)),
+        ];
+        // Random screens with pictures cut at random spots.
+        let sizes = [(1080, 2400), (720, 1600), (2400, 1080), (1440, 3200), (500, 900)];
+        for seed in 10..20u64 {
+            let mut r = Rng(seed);
+            let (w, h) = sizes[seed as usize % sizes.len()];
+            let s = ui_screen(w, h, seed);
+            let (tw, th) = (12 + r.next() % 150, 12 + r.next() % 150);
+            let t = s.crop(r.next() % (w - tw), r.next() % (h - th), tw, th);
+            let short = [Some(w.min(h)), None, Some(w.min(h) * 3 / 2)][seed as usize % 3];
+            cases.push(("random", s, t, short));
+        }
+        cases
+    }
+
+    /// `find` must give exactly what the original code gave (position and score bits).
+    #[test]
+    fn find_results_are_unchanged() {
+        // Recorded from the code before the speed-ups (commit 12b713c).
+        let expected: &[Option<(u32, u32, u32)>] = &[
+            Some((746, 1530, 1063962444)), Some((140, 330, 1065252012)), Some((673, 1479, 1065141557)),
+            Some((160, 1152, 1059352290)), Some((609, 2072, 1039201044)), Some((90, 20, 3212836864)),
+            Some((440, 163, 1065120441)), Some((90, 930, 1065353216)), Some((1774, 345, 1065306321)),
+            Some((933, 40, 1064663365)), Some((729, 1389, 1065326359)), Some((125, 304, 1065353215)),
+            Some((122, 25, 3212836864)), None, Some((694, 1668, 1054794964)),
+            Some((129, 1508, 1064742879)), Some((847, 799, 1058951846)), Some((1065, 325, 1065273678)),
+            Some((41, 589, 1065247563)), Some((994, 1609, 1065102997)), Some((500, 1381, 1065347167)),
+            Some((696, 704, 1065080149)), Some((190, 1886, 1065168903)), Some((470, 411, 1065039705)),
+        ];
+        let cases = golden_cases();
+        assert_eq!(cases.len(), expected.len());
+        for ((name, s, t, short), want) in cases.iter().zip(expected) {
+            let got = find(s, t, *short).map(|f| (f.x, f.y, f.score.to_bits()));
+            assert_eq!(got, *want, "{name}");
+        }
+    }
+
+    /// `cross` against a plain sum, everywhere including the screen's bottom-right edge,
+    /// with all-255 pixels for the largest sums.
+    #[test]
+    fn cross_is_exact() {
+        let mut r = Rng(3);
+        for (sw, sh, tw, th) in [(40, 30, 7, 5), (64, 20, 16, 16), (50, 50, 33, 9), (300, 4, 290, 3)] {
+            for flat in [false, true] {
+                let px = |n: u32, r: &mut Rng| (0..n).map(|_| if flat { 255 } else { r.next() as u8 }).collect();
+                let s = Gray::new(sw, sh, px(sw * sh, &mut r));
+                let tm = Template::new(Gray::new(tw, th, px(tw * th, &mut r)));
+                for y in 0..=sh - th {
+                    for x in 0..=sw - tw {
+                        let want: i64 = (0..th)
+                            .flat_map(|ty| (0..tw).map(move |tx| (tx, ty)))
+                            .map(|(tx, ty)| s.at(x + tx, y + ty) as i64 * tm.g.at(tx, ty) as i64)
+                            .sum();
+                        assert_eq!(cross(&s, &tm, x, y), want, "{sw}x{sh} {tw}x{th} at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A picture readied once gives the same results on every screen of that size.
+    #[test]
+    fn prepared_pictures_give_the_same_results() {
+        for (name, s, t, short) in golden_cases().into_iter().step_by(3) {
+            let p = Prepared::new(&t, short, s.w, s.h);
+            let other = ui_screen(s.w, s.h, 77);
+            for screen in [&s, &other] {
+                assert_eq!(find_prepared(screen, &p), find(screen, &t, short), "{name}");
+            }
+        }
+    }
+
+    /// Median time of 30 runs of `f`, in ms.
+    fn median_ms(f: &mut dyn FnMut()) -> f64 {
+        let mut t: Vec<f64> = (0..30)
+            .map(|_| {
+                let s = std::time::Instant::now();
+                f();
+                s.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.sort_by(f64::total_cmp);
+        t[15]
+    }
+
+    /// `cargo test --release bench_find -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_find() {
+        let big = ui_screen(1080, 2400, 1);
+        let mid = ui_screen(720, 1600, 2);
+        let cases = [
+            ("1080x2400, 100x100", &big, big.crop(400, 1300, 100, 100), 1080),
+            ("720x1600, 80x80", &mid, mid.crop(300, 700, 80, 80), 720),
+            ("1080x2400, 30x20 (work 0.6)", &big, big.crop(77, 2011, 30, 20), 1080),
+        ];
+        for (name, s, t, short) in &cases {
+            let ms = median_ms(&mut || {
+                std::hint::black_box(find(s, t, Some(*short)));
+            });
+            println!("find {name}: median {ms:.2} ms");
+        }
+        let ms = median_ms(&mut || {
+            std::hint::black_box(big.resize(288, 640));
+        });
+        println!("resize 1080x2400 to 288x640: median {ms:.2} ms");
+    }
+
+    /// What "Watch picture (fast)" does per look after copying the mirror window: cut the
+    /// phone's screen out of the window and look for the picture. The old way shrinks the
+    /// picture again and takes new memory every look.
+    #[test]
+    #[ignore]
+    fn bench_find_watch_look() {
+        // A 1080x2400 phone shown 600x1200 in a mirror window, with bars left and right.
+        let phone = ui_screen(1080, 2400, 1);
+        let shown = phone.resize(540, 1200);
+        let mut window = Gray::new(600, 1200, vec![0; 600 * 1200]);
+        for y in 0..1200usize {
+            window.px[y * 600 + 30..y * 600 + 570].copy_from_slice(&shown.px[y * 540..(y + 1) * 540]);
+        }
+        let picture = phone.crop(400, 1300, 100, 100);
+        let old = median_ms(&mut || {
+            let look = window.crop(30, 0, 540, 1200);
+            std::hint::black_box(find(&look, &picture, Some(1080)));
+        });
+        let prepared = Prepared::new(&picture, Some(1080), 540, 1200);
+        let mut look = Gray::new(0, 0, Vec::new());
+        let new = median_ms(&mut || {
+            window.crop_into(30, 0, 540, 1200, &mut look);
+            std::hint::black_box(find_prepared(&look, &prepared));
+        });
+        println!("watch look 540x1200, 100x100 picture: find each look {old:.2} ms, prepared {new:.2} ms");
     }
 
     #[test]

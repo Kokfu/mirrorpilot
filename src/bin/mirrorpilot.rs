@@ -435,12 +435,7 @@ fn resolve_target_serials(explicit: &[String]) -> Result<Vec<String>, String> {
     if !explicit.is_empty() {
         return Ok(explicit.to_vec());
     }
-    let devices = list_devices()?;
-    let online: Vec<String> = devices
-        .into_iter()
-        .filter(|d| d.online)
-        .map(|d| d.serial)
-        .collect();
+    let online = adb_mirror::online_serials()?;
     if online.is_empty() {
         return Err("No online ADB devices found.".to_string());
     }

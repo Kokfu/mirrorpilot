@@ -861,7 +861,9 @@ mod imp {
         /// Executes one command synchronously inside the persistent `adb shell` and waits for
         /// Android to finish before returning, guaranteeing zero overlapping touch injections.
         fn exec_sync(&mut self, cmd: &str) -> bool {
-            if writeln!(self.stdin, "{cmd}; echo {SENTINEL}").is_err() {
+            // One write per command: `writeln!` would hand the pipe several pieces.
+            let line_out = format!("{cmd}; echo {SENTINEL}\n");
+            if self.stdin.write_all(line_out.as_bytes()).is_err() {
                 return false;
             }
             if self.stdin.flush().is_err() {
@@ -1021,7 +1023,13 @@ mod imp {
         }
 
         fn send_cmd(&mut self, cmd: &str) -> bool {
-            if writeln!(self.writer, "{cmd}").is_err() || self.writer.flush().is_err() {
+            // One write per command, so the whole line goes out in one TCP segment.
+            // `writeln!` writes the command and the newline separately, and Nagle then
+            // holds the second piece until the first is acknowledged.
+            let mut line_out = String::with_capacity(cmd.len() + 1);
+            line_out.push_str(cmd);
+            line_out.push('\n');
+            if self.writer.write_all(line_out.as_bytes()).is_err() || self.writer.flush().is_err() {
                 return false;
             }
             let mut line = String::new();

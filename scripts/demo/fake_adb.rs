@@ -4,8 +4,11 @@
 //!
 //! `MP_DEMO_PHONES` = how many phones to list (0–3, default 3).
 //! `MP_DEMO_UNAUTHORIZED=1` lists the last phone as "unauthorized".
+//! `MP_ADB_LOG=<file>` appends one line per call, `<unix ms> <args>`, so the
+//! benchmarks in `scripts/bench/` can count how many adb processes the app starts.
 
 use std::env;
+use std::io::Write;
 
 struct Phone {
     serial: &'static str,
@@ -45,6 +48,17 @@ const PHONES: [Phone; 3] = [
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Ok(log) = env::var("MP_ADB_LOG") {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        // One write per line: several copies of this program may log at the same time.
+        let line = format!("{ms} {}\n", args.join(" "));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
     let count = env::var("MP_DEMO_PHONES")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())

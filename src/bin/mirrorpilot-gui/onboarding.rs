@@ -444,7 +444,9 @@ impl MirrorApp {
                         Icon::Usb,
                         p.accent,
                     );
-                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                    if animating(ui.ctx()) {
+                        ui.ctx().request_repaint_after(Duration::from_millis(50));
+                    }
                     ui.vertical(|ui| {
                         ui.label(
                             egui::RichText::new("Waiting for your phone…")

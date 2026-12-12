@@ -362,14 +362,26 @@ pub struct StatusReport {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(local) = env::var("LOCALAPPDATA") {
-        let dir = PathBuf::from(local).join(brand::DATA_DIR_NAME);
-        let _ = fs::create_dir_all(&dir);
-        return dir;
-    }
-    let dir = env::temp_dir().join(brand::DATA_DIR_NAME);
-    let _ = fs::create_dir_all(&dir);
+    let dir = match env::var("LOCALAPPDATA") {
+        Ok(local) => PathBuf::from(local).join(brand::DATA_DIR_NAME),
+        Err(_) => env::temp_dir().join(brand::DATA_DIR_NAME),
+    };
+    create_dir_once(&dir);
     dir
+}
+
+/// `create_dir_all` once per process per folder (retried until it succeeds).
+fn create_dir_once(dir: &Path) {
+    static CREATED: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    let created = CREATED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if created.lock().is_ok_and(|set| set.contains(dir)) {
+        return;
+    }
+    if fs::create_dir_all(dir).is_ok() {
+        if let Ok(mut set) = created.lock() {
+            set.insert(dir.to_path_buf());
+        }
+    }
 }
 
 pub fn logs_dir() -> PathBuf {
@@ -1068,6 +1080,25 @@ fn search_winget_packages(prefix: &str, exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Returns the path `search` found earlier if it is still a file; otherwise searches again
+/// and remembers the result (also when nothing was found, so the next call searches again).
+fn cached_tool_path(
+    cache: &'static OnceLock<Mutex<Option<PathBuf>>>,
+    search: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let slot = cache.get_or_init(|| Mutex::new(None));
+    if let Some(p) = slot.lock().ok().and_then(|g| g.clone()) {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let found = search();
+    if let Ok(mut g) = slot.lock() {
+        *g = found.clone();
+    }
+    found
+}
+
 pub fn find_scrcpy() -> Option<PathBuf> {
     if let Ok(custom) = env::var("SCRCPY_PATH") {
         let p = PathBuf::from(custom);
@@ -1075,6 +1106,11 @@ pub fn find_scrcpy() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    static FOUND: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    cached_tool_path(&FOUND, search_scrcpy)
+}
+
+fn search_scrcpy() -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         "scrcpy.exe"
     } else {
@@ -1098,6 +1134,11 @@ pub fn find_adb() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    static FOUND: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    cached_tool_path(&FOUND, search_adb)
+}
+
+fn search_adb() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
     if let Some(p) = search_in_path(exe) {
         return Some(p);
@@ -1299,10 +1340,11 @@ fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
     let mut physical = None;
     for line in output.lines() {
         let trimmed = line.trim();
-        let dims = trimmed.rsplit(':').next()?.trim();
+        // A line without "WxH" is skipped, not the end of the parse.
+        let dims = trimmed.rsplit(':').next().unwrap_or("").trim();
         let mut parts = dims.split('x');
-        let w = parts.next()?.trim().parse::<u32>().ok();
-        let h = parts.next()?.trim().parse::<u32>().ok();
+        let w = parts.next().and_then(|v| v.trim().parse::<u32>().ok());
+        let h = parts.next().and_then(|v| v.trim().parse::<u32>().ok());
         if let (Some(w), Some(h)) = (w, h) {
             if w > 0 && h > 0 {
                 if trimmed.to_ascii_lowercase().starts_with("override") {
@@ -1315,19 +1357,46 @@ fn parse_wm_size(output: &str) -> Option<(u32, u32)> {
     physical
 }
 
-fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
-    let existing = device_props_cache()
+fn cached_device_props(serial: &str) -> CachedDeviceProps {
+    device_props_cache()
         .lock()
         .ok()
         .and_then(|g| g.get(serial).cloned())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
-    let battery_fresh = existing
+fn battery_is_fresh(props: &CachedDeviceProps) -> bool {
+    props
         .battery_checked_at
         .map(|t| t.elapsed() < Duration::from_secs(15))
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
 
-    if existing.android_version.is_some() && existing.screen_size.is_some() && battery_fresh {
+/// True when `query_device_props` would return these cached values without running adb.
+fn device_props_are_fresh(props: &CachedDeviceProps) -> bool {
+    props.android_version.is_some() && props.screen_size.is_some() && battery_is_fresh(props)
+}
+
+fn query_wm_size(adb: &Path, serial: &str) -> Option<(u32, u32)> {
+    new_hidden_command(adb)
+        .args(["-s", serial, "shell", "wm", "size"])
+        .output()
+        .ok()
+        .and_then(|out| {
+            if out.status.success() {
+                parse_wm_size(&String::from_utf8_lossy(&out.stdout))
+            } else {
+                None
+            }
+        })
+}
+
+fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
+    let existing = cached_device_props(serial);
+
+    let battery_fresh = battery_is_fresh(&existing);
+
+    if device_props_are_fresh(&existing) {
         return existing;
     }
 
@@ -1352,17 +1421,7 @@ fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
     let screen_size = if existing.screen_size.is_some() {
         existing.screen_size
     } else {
-        new_hidden_command(adb)
-            .args(["-s", serial, "shell", "wm", "size"])
-            .output()
-            .ok()
-            .and_then(|out| {
-                if out.status.success() {
-                    parse_wm_size(&String::from_utf8_lossy(&out.stdout))
-                } else {
-                    None
-                }
-            })
+        query_wm_size(adb, serial)
     };
 
     let (battery_level, battery_charging, battery_checked_at) = if battery_fresh {
@@ -1396,9 +1455,32 @@ fn query_device_props(adb: &Path, serial: &str) -> CachedDeviceProps {
     props
 }
 
+/// The phone's screen size: the cached one, or else only `wm size` (cached for next time).
 pub fn query_screen_size(serial: &str) -> Option<(u32, u32)> {
     let adb = find_adb()?;
-    query_device_props(&adb, serial).screen_size
+    if let Some(size) = cached_device_props(serial).screen_size {
+        return Some(size);
+    }
+    let size = query_wm_size(&adb, serial)?;
+    if let Ok(mut guard) = device_props_cache().lock() {
+        guard.entry(serial.to_string()).or_default().screen_size = Some(size);
+    }
+    Some(size)
+}
+
+/// Screen size per serial (1080x2340 when unknown), looked up for all phones at once.
+fn screen_sizes(serials: &[String]) -> HashMap<String, (u32, u32)> {
+    let size_of = |s: &String| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340)));
+    if serials.len() <= 1 {
+        return serials.iter().map(size_of).collect();
+    }
+    thread::scope(|scope| {
+        let handles: Vec<_> = serials
+            .iter()
+            .map(|s| scope.spawn(move || size_of(s)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
 }
 
 fn infer_transport(serial: &str) -> Transport {
@@ -1500,29 +1582,71 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
     }
 
     // Fetch Android version & screen resolution in parallel for online devices
-    let handles: Vec<_> = devices
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.online)
-        .map(|(idx, d)| {
-            let adb_clone = adb.clone();
-            let serial_clone = d.serial.clone();
-            thread::spawn(move || (idx, query_device_props(&adb_clone, &serial_clone)))
-        })
-        .collect();
+    // (a thread only for phones whose cached values are not fresh).
+    let mut ready = Vec::new();
+    let mut handles = Vec::new();
+    for (idx, d) in devices.iter().enumerate().filter(|(_, d)| d.online) {
+        let cached = cached_device_props(&d.serial);
+        if device_props_are_fresh(&cached) {
+            ready.push((idx, cached));
+            continue;
+        }
+        let adb_clone = adb.clone();
+        let serial_clone = d.serial.clone();
+        handles.push(thread::spawn(move || {
+            (idx, query_device_props(&adb_clone, &serial_clone))
+        }));
+    }
+    ready.extend(handles.into_iter().filter_map(|h| h.join().ok()));
 
-    for handle in handles {
-        if let Ok((idx, props)) = handle.join() {
-            if let Some(dev) = devices.get_mut(idx) {
-                dev.android_version = props.android_version;
-                dev.screen_size = props.screen_size;
-                dev.battery_level = props.battery_level;
-                dev.battery_charging = props.battery_charging;
-            }
+    for (idx, props) in ready {
+        if let Some(dev) = devices.get_mut(idx) {
+            dev.android_version = props.android_version;
+            dev.screen_size = props.screen_size;
+            dev.battery_level = props.battery_level;
+            dev.battery_charging = props.battery_charging;
         }
     }
 
     Ok(devices)
+}
+
+/// Serials of the online phones (state `device`), in `adb devices` order: the same phones
+/// and order as `list_devices()` with `online`, without the per-phone queries and files.
+pub fn online_serials() -> Result<Vec<String>, String> {
+    let adb = find_adb().ok_or_else(|| {
+        "adb executable not found in PATH or WinGet packages. Please install Android Platform Tools."
+            .to_string()
+    })?;
+    let output = new_hidden_command(&adb)
+        .args(["devices", "-l"])
+        .output()
+        .map_err(|e| format!("Failed to run adb: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "adb devices failed".to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok(parse_online_serials(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The line rules of `list_devices`, keeping only serials whose state is `device`.
+fn parse_online_serials(stdout: &str) -> Vec<String> {
+    let mut serials = Vec::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("List of devices") || line.starts_with('*') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if let (Some(serial), Some("device")) = (parts.next(), parts.next()) {
+            serials.push(serial.to_string());
+        }
+    }
+    serials
 }
 
 pub fn get_status() -> Result<StatusReport, String> {
@@ -2216,10 +2340,7 @@ pub fn broadcast_tap_normalized(
     ny: f32,
     landscape: bool,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let sizes: HashMap<String, (u32, u32)> = serials
-        .iter()
-        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
-        .collect();
+    let sizes = screen_sizes(serials);
     broadcast_shell_input(serials, |serial| {
         let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
         let (x, y) = map_normalized_coords(w, h, nx, ny, landscape);
@@ -2236,10 +2357,7 @@ pub fn broadcast_swipe_normalized(
     duration_ms: u32,
     landscape: bool,
 ) -> Result<Vec<BroadcastResult>, String> {
-    let sizes: HashMap<String, (u32, u32)> = serials
-        .iter()
-        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
-        .collect();
+    let sizes = screen_sizes(serials);
     broadcast_shell_input(serials, |serial| {
         let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
         let (x1, y1) = map_normalized_coords(w, h, nx1, ny1, landscape);
@@ -2652,10 +2770,7 @@ pub fn broadcast_unlock(
 ) -> Result<Vec<BroadcastResult>, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let notes = load_config().device_notes;
-    let sizes: HashMap<String, (u32, u32)> = serials
-        .iter()
-        .map(|s| (s.clone(), query_screen_size(s).unwrap_or((1080, 2340))))
-        .collect();
+    let sizes = screen_sizes(serials);
     let custom_pin = override_pin
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -3519,6 +3634,63 @@ mod tests {
             Some((720, 1600))
         );
         assert_eq!(parse_wm_size("invalid output"), None);
+    }
+
+    #[test]
+    fn wm_size_skips_lines_without_a_size() {
+        assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
+        assert_eq!(
+            parse_wm_size("Physical size: 1440x3120\r\nOverride size: 1080x2340\r\n"),
+            Some((1080, 2340))
+        );
+        // An unrelated line before and after no longer ends the parse.
+        assert_eq!(
+            parse_wm_size("WARNING: linker: something\nPhysical size: 1080x2400\nDone\n"),
+            Some((1080, 2400))
+        );
+        assert_eq!(
+            parse_wm_size("Notice\nPhysical size: 1080x2400\nOverride size: 720x1600\nend\n"),
+            Some((720, 1600))
+        );
+        assert_eq!(parse_wm_size(""), None);
+        assert_eq!(parse_wm_size("\n\n"), None);
+    }
+
+    #[test]
+    fn online_serials_follow_adb_devices_order() {
+        let out = "* daemon not running; starting now at tcp:5037\r\n\
+                   * daemon started successfully\r\n\
+                   List of devices attached\r\n\
+                   R58M123ABC             device usb:1-1 product:a52 model:SM_A525F device:a52q transport_id:3\r\n\
+                   192.168.1.20:5555      offline transport_id:4\r\n\
+                   emulator-5554          device product:sdk model:sdk device:emu transport_id:1\r\n\
+                   0123456789             unauthorized usb:1-2 transport_id:5\r\n\
+                   lonely\r\n\
+                   adb-XYZ._adb-tls-connect._tcp device transport_id:6\r\n\
+                   \r\n";
+        assert_eq!(
+            parse_online_serials(out),
+            ["R58M123ABC", "emulator-5554", "adb-XYZ._adb-tls-connect._tcp"]
+        );
+        assert!(parse_online_serials("List of devices attached\n\n").is_empty());
+        assert!(parse_online_serials("").is_empty());
+    }
+
+    #[test]
+    fn tool_path_is_remembered_while_the_file_exists() {
+        static CACHE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+        let dir = data_test_dir("tool-cache");
+        let exe = dir.join("tool.exe");
+        fs::write(&exe, b"x").unwrap();
+        // Never found: searched again on the next call.
+        assert_eq!(cached_tool_path(&CACHE, || None), None);
+        assert_eq!(cached_tool_path(&CACHE, || Some(exe.clone())), Some(exe.clone()));
+        // Still a file: no new search.
+        assert_eq!(cached_tool_path(&CACHE, || panic!("searched again")), Some(exe.clone()));
+        // Gone: searched again.
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(cached_tool_path(&CACHE, || None), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

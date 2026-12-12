@@ -34,6 +34,7 @@ impl MirrorApp {
                     .color(theme::cur().faint),
             );
             let current_name = self.automations[self.selected_auto_idx].name.clone();
+            let shown_idx = self.selected_auto_idx;
             egui::ComboBox::from_id_salt("automation_picker")
                 .selected_text(current_name)
                 .width(235.0)
@@ -47,6 +48,10 @@ impl MirrorApp {
                         ui.selectable_value(&mut self.selected_auto_idx, idx, lbl);
                     }
                 });
+            if self.selected_auto_idx != shown_idx {
+                // Switching automations: save the one just edited first.
+                self.flush_automations();
+            }
 
             if Btn::secondary("New")
                 .icon(Icon::Plus)
@@ -732,7 +737,8 @@ impl MirrorApp {
             modified = true;
         }
         if modified {
-            self.persist_automations();
+            // Saved when the edit ends (`save_automations_when_idle`), not every frame.
+            self.automations_dirty = Some(Instant::now());
         }
     }
 }

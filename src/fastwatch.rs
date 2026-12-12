@@ -8,7 +8,7 @@
 //! `adb shell input tap`. Without a mirror window it asks the phone for an uncompressed
 //! screenshot, which still skips the compression.
 
-use crate::imagematch::{self, Gray, MATCH_THRESHOLD};
+use crate::imagematch::{self, Gray, Prepared, MATCH_THRESHOLD};
 use crate::sync::FastInput;
 use crate::{active_sessions, find_adb, new_hidden_command, query_screen_size};
 use std::path::{Path, PathBuf};
@@ -88,6 +88,8 @@ pub fn watch_and_tap(
         ..Default::default()
     };
     let mut last_tap: Option<Instant> = None;
+    // The picture readied for the current screen size, so it isn't shrunk again every look.
+    let mut prepared: Option<Prepared> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -100,7 +102,11 @@ pub fn watch_and_tap(
         } else {
             report.adb_reason = Some(eyes.why_adb());
         }
-        if let Some(f) = imagematch::find(&look.gray, picture, picture_short_side) {
+        let ready = match &mut prepared {
+            Some(p) if p.fits(&look.gray) => p,
+            slot => slot.insert(Prepared::new(picture, picture_short_side, look.gray.w, look.gray.h)),
+        };
+        if let Some(f) = imagematch::find_prepared(&look.gray, ready) {
             report.best_score = report.best_score.max(f.score);
             if f.score >= MATCH_THRESHOLD && last_tap.is_none_or(|t| t.elapsed() >= TAP_GAP) {
                 let (x, y) = look.to_phone(f.x, f.y);
@@ -123,6 +129,7 @@ pub fn watch_and_tap(
         if look.from_window {
             thread::sleep(WINDOW_PAUSE);
         }
+        eyes.recycle(look);
     }
     report.elapsed = started.elapsed();
     Ok(report)
@@ -146,6 +153,8 @@ struct Eyes {
     checked: bool,
     /// Why the mirror window wasn't used for the last look.
     why_adb: &'static str,
+    /// Memory of a finished look, reused for the next window look.
+    spare: Vec<u8>,
 }
 
 impl Eyes {
@@ -165,6 +174,7 @@ impl Eyes {
             phone,
             checked: false,
             why_adb: "no mirror window open",
+            spare: Vec::new(),
         }
     }
 
@@ -192,6 +202,11 @@ impl Eyes {
             self.window = Some(win::Grabber::new(hwnd));
             self.checked = false;
         }
+    }
+
+    /// Hands a finished look's memory back for the next look.
+    fn recycle(&mut self, look: Look) {
+        self.spare = look.gray.px;
     }
 
     fn look(&mut self) -> Result<Look, String> {
@@ -240,7 +255,8 @@ impl Eyes {
             self.why_adb = "the mirror window is too small";
             return None;
         };
-        let gray = grabbed.crop(x, y, w, h);
+        let mut gray = Gray { w: 0, h: 0, px: std::mem::take(&mut self.spare) };
+        grabbed.crop_into(x, y, w, h, &mut gray);
         if !self.checked {
             // The first time, compare with a real screenshot: a mirror showing the camera
             // or a second screen, or a window Windows can't copy (all black), isn't used.
@@ -434,6 +450,8 @@ mod win {
         old: HGDIOBJ,
         bits: *const u8,
         size: (u32, u32),
+        /// The last copy in grayscale, reused from one copy to the next.
+        gray: Gray,
     }
 
     impl Grabber {
@@ -449,12 +467,13 @@ mod win {
                 old: std::ptr::null_mut(),
                 bits: std::ptr::null(),
                 size: (0, 0),
+                gray: Gray { w: 0, h: 0, px: Vec::new() },
             }
         }
 
         /// `Err` when the window is gone; `Ok(None)` when it can't be copied right now
         /// (minimised, tiny).
-        pub fn grab(&mut self) -> Result<Option<Gray>, ()> {
+        pub fn grab(&mut self) -> Result<Option<&Gray>, ()> {
             let hwnd = self.hwnd as HWND;
             let _real = RealPixels::new();
             unsafe {
@@ -482,11 +501,13 @@ mod win {
                 }
                 GdiFlush();
                 let px = std::slice::from_raw_parts(self.bits, (w * h * 4) as usize);
-                let gray = px
-                    .as_chunks::<4>().0.iter()
-                    .map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8)
-                    .collect();
-                Ok(Some(Gray::new(w, h, gray)))
+                self.gray.px.clear();
+                self.gray.px.extend(
+                    px.as_chunks::<4>().0.iter()
+                        .map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8),
+                );
+                (self.gray.w, self.gray.h) = (w, h);
+                Ok(Some(&self.gray))
             }
         }
 
@@ -690,7 +711,7 @@ mod tests {
         let t = Instant::now();
         let gray = g.grab().unwrap().expect("not copied");
         println!("pid {pid} hwnd {hwnd:#x}: {}x{} in {} ms, contrast {:.1}", gray.w, gray.h, t.elapsed().as_millis(), gray.contrast());
-        std::fs::write(&path, imagematch::encode_png_gray(&gray, gray.w.min(gray.h)).unwrap()).unwrap();
+        std::fs::write(&path, imagematch::encode_png_gray(gray, gray.w.min(gray.h)).unwrap()).unwrap();
     }
 
     fn adb_shell(serial: &str, cmd: &str) -> String {
