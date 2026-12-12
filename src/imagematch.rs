@@ -994,7 +994,7 @@ pub fn load_cut(name: &str) -> Option<CutInfo> {
     load_cut_in(&pictures_dir(), name)
 }
 
-fn load_cut_in(dir: &Path, name: &str) -> Option<CutInfo> {
+pub(crate) fn load_cut_in(dir: &Path, name: &str) -> Option<CutInfo> {
     serde_json::from_slice(&fs::read(cut_path_in(dir, name)).ok()?).ok()
 }
 
@@ -1008,7 +1008,7 @@ pub fn save_colour_picture(
     save_colour_picture_in(&pictures_dir(), name, picture, screen_short_side, cut)
 }
 
-fn save_colour_picture_in(
+pub(crate) fn save_colour_picture_in(
     dir: &Path,
     name: &str,
     picture: &Rgb,

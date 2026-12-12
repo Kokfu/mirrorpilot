@@ -44,7 +44,7 @@ pub enum ToolClass {
 pub fn tool_class(name: &str) -> ToolClass {
     match name {
         "list_devices" | "get_status" | "doctor" | "get_ui_tree" | "capture_screenshot"
-        | "current_app" | "read_logcat" | "list_automations" => ToolClass::Read,
+        | "current_app" | "read_logcat" | "list_automations" | "list_pictures" => ToolClass::Read,
         "install_apk" | "run_automation" => ToolClass::InstallOrAutomation,
         _ => ToolClass::Control,
     }
@@ -445,6 +445,7 @@ mod tests {
     fn tool_classes_cover_every_mcp_tool() {
         assert_eq!(tool_class("capture_screenshot"), ToolClass::Read);
         assert_eq!(tool_class("list_automations"), ToolClass::Read);
+        assert_eq!(tool_class("list_pictures"), ToolClass::Read);
         assert_eq!(tool_class("tap_text"), ToolClass::Control);
         assert_eq!(tool_class("start_mirror"), ToolClass::Control);
         assert_eq!(tool_class("install_apk"), ToolClass::InstallOrAutomation);

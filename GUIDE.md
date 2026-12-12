@@ -119,11 +119,13 @@ Open **Automations** to build routines that run on several phones at once:
      ```
 
      An If without its End if, or an Else or End if without an If, is marked in red and **`Run`** won't start until it's fixed.
+   - **Pictures** (next to **Import**) shows every saved picture with a small preview, its size and which automations use it. Pictures no automation uses are marked **Not used**; tick **Only unused** to see just those, or **Delete N unused…** to clear them out. **Rename** changes the picture's name and every step that uses it, after asking. **Delete** says which automations would lose it first. Deleted pictures go to the Recycle Bin, so you can get them back from there. Steps that look for a picture that isn't saved are listed under **Missing pictures**.
    - **Wait until picture gone**: waits until a picture is no longer on screen, such as a loading circle or a pop-up that closes by itself. Tick **Fine if it stays** when it doesn't matter.
    - **Scroll**, **Type**, **Key**, **Wait**, **Screenshot**. Reorder with **↑ ↓**, copy a step with **`Duplicate`**, remove with **✕**.
 
    A step that isn't set up yet (no picture chosen, no text to look for, no web address) says so in red, and **`Run`** tells you the first one to fix. **Description** under the name is for a note on what the automation does.
 6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON. **Import** takes pasted JSON or a `.json` file (**`From file…`**). **`Delete`** asks before removing an automation.
+   - **Pictures go with Export.** The JSON carries the pictures its steps use, so the automation works on another PC straight away. If a picture with the same name is already saved there with something else in it, Import asks: **Replace** (yours goes to the Recycle Bin), **Keep both** (the imported one is saved as `name 2` and the imported steps use it) or **Keep mine**. Exports from older versions import as before, without pictures. MirrorPilot 0.8 imports the new exports too, but leaves the pictures out.
 7. **When a run ends**, the message says whether every step worked, or how many failed; **Last run** below the steps shows each one. A failed step doesn't stop the run: the next step still runs. (**Skip if not seen** only decides whether a missing picture counts as failed.)
 8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. `run` exits with code 0 only when every step worked: when any step failed, it exits with 1 and its `--json` reply has `"ok": false` and `failed_steps` (how many failed); without `--json` it lists the failed steps and why. Each save keeps the previous version as `automations.backup.json`.
 
@@ -206,7 +208,7 @@ To act on the phone's own screen while its mirror shows a second screen, pick **
 
 ## 8. Using `mirrorpilot` with AI Agents, MCP & Scripts
 
-**Any AI app that supports MCP or shell commands** (Claude Desktop, Claude Code, Cursor, Antigravity, Codex, Windsurf, Gemini CLI, or PowerShell/Python scripts) can work with your phones. `mirrorpilot` is on your user `PATH`, shares live sessions with the GUI, supports **`--json`** on every command, includes a **20-tool MCP server (`mirrorpilot mcp`)** with optional `inline_image: true` screenshots, and never blocks the caller's pipes when it starts mirrors.
+**Any AI app that supports MCP or shell commands** (Claude Desktop, Claude Code, Cursor, Antigravity, Codex, Windsurf, Gemini CLI, or PowerShell/Python scripts) can work with your phones. `mirrorpilot` is on your user `PATH`, shares live sessions with the GUI, supports **`--json`** on every command, includes a **21-tool MCP server (`mirrorpilot mcp`)** with optional `inline_image: true` screenshots, and never blocks the caller's pipes when it starts mirrors.
 
 ### Supervising agents (AI Agents page)
 - **Paused by default** on a new install: agents can look (list phones, screenshots, screen contents, logs) but every other tool returns `PAUSED_BY_HUMAN` until you click **`Let agents continue`**. **`Take over`** pauses them again at any time. If the pause setting can't be read, agents are treated as paused.
@@ -281,6 +283,9 @@ mirrorpilot broadcast tap 0.5 0.5 --serial SERIAL1 --serial SERIAL2 --json
 
 # Saved no-code automations, Human Takeover lock, MCP server & GUI
 mirrorpilot automations --json
+mirrorpilot pictures --json                       # saved pictures, their size and which automations use them
+mirrorpilot pictures rename "Claim" "Claim button" --json   # the steps that use it follow
+mirrorpilot pictures delete "Old button" --json   # to the Recycle Bin; refused while automations use it, unless --force
 mirrorpilot run "Browse Website & Scroll" --json
 mirrorpilot agent-pause on --json
 mirrorpilot agent-pause off --json

@@ -150,6 +150,13 @@ enum Commands {
     /// List all saved no-code automations
     Automations,
 
+    /// List the saved pictures for picture steps and which automations use each; rename or
+    /// delete one
+    Pictures {
+        #[command(subcommand)]
+        action: Option<PicturesAction>,
+    },
+
     /// Run a saved no-code automation by name or ID across online/selected devices
     Run {
         /// Automation ID or name (any case); part of a name works when only one automation fits
@@ -251,6 +258,27 @@ enum Commands {
         /// Add the backup's automations to yours instead of replacing them
         #[arg(long)]
         add: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PicturesAction {
+    /// List saved pictures with their size and the automations that use them (the default)
+    List,
+    /// Rename a picture; every automation step that uses it follows the new name
+    Rename {
+        /// Picture name (any case)
+        name: String,
+        /// New name
+        new_name: String,
+    },
+    /// Delete a picture (it goes to the Recycle Bin)
+    Delete {
+        /// Picture name (any case)
+        name: String,
+        /// Delete it even when automations use it (their steps then fail until you cut it out again)
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -1578,9 +1606,131 @@ fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
 
+        Commands::Pictures { action } => run_pictures(cli.json, action.unwrap_or(PicturesAction::List)),
+
         Commands::Backup { file } => run_backup(cli.json, file),
 
         Commands::Restore { file, only, add } => run_restore(cli.json, &file, only.as_deref(), add),
+    }
+}
+
+fn run_pictures(json_mode: bool, action: PicturesAction) -> ExitCode {
+    use adb_mirror::pictures::{self, PictureInfo};
+    let mut automations = load_automations();
+    let saved = pictures::list_pictures(&automations);
+    // The saved picture a typed name means, in any case.
+    let find = |name: &str| -> Result<PictureInfo, String> {
+        saved
+            .iter()
+            .find(|p| pictures::same_picture(&p.name, name))
+            .cloned()
+            .ok_or_else(|| format!("No saved picture called '{name}'. See 'mirrorpilot pictures'."))
+    };
+    const REOPEN: &str = "If MirrorPilot is open, close and reopen it so it doesn't save the old names back.";
+    match action {
+        PicturesAction::List => {
+            let missing = pictures::missing_pictures(&automations, &saved);
+            if json_mode {
+                let missing: Vec<_> = missing
+                    .iter()
+                    .map(|(name, used_by)| json!({ "name": name, "used_by": used_by }))
+                    .collect();
+                let folder = adb_mirror::imagematch::pictures_dir();
+                println!(
+                    "{}",
+                    pretty(json!({ "ok": true, "folder": folder, "pictures": saved, "missing": missing })).unwrap()
+                );
+                return ExitCode::SUCCESS;
+            }
+            if saved.is_empty() {
+                println!("No saved pictures. Cut one out from a \"Tap picture\" step in the app.");
+            }
+            let width = saved.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
+            for p in &saved {
+                let used = if p.unused() {
+                    "not used".to_string()
+                } else {
+                    format!("used by {}", pictures::users_label(&p.used_by))
+                };
+                println!(
+                    "{:<width$}  {:>9}  {:>8}  {}",
+                    p.name,
+                    format!("{}x{}", p.width, p.height),
+                    pictures::size_label(p.file_bytes),
+                    used
+                );
+            }
+            let unused = saved.iter().filter(|p| p.unused()).count();
+            if unused > 0 {
+                println!("{unused} of {} not used by any automation.", saved.len());
+            }
+            for (name, users) in &missing {
+                println!("Missing: '{name}' isn't saved, but steps look for it in {}.", pictures::users_label(users));
+            }
+            ExitCode::SUCCESS
+        }
+        PicturesAction::Rename { name, new_name } => {
+            let old = match find(&name) {
+                Ok(p) => p.name,
+                Err(e) => return print_err(json_mode, &e),
+            };
+            let new = match pictures::rename_picture(&old, &new_name) {
+                Ok(n) => n,
+                Err(e) => return print_err(json_mode, &e),
+            };
+            let users = pictures::users_of(&automations, &old);
+            let steps = pictures::rename_in_steps(&mut automations, &old, &new);
+            if steps > 0 {
+                if let Err(e) = adb_mirror::automation::save_automations(&automations) {
+                    // Put the picture back, so the steps still find it.
+                    let undo = pictures::rename_picture(&new, &old);
+                    let note = if undo.is_ok() { " The picture keeps its old name." } else { "" };
+                    return print_err(json_mode, &format!("Couldn't save the automations ({e}).{note}"));
+                }
+            }
+            if json_mode {
+                println!(
+                    "{}",
+                    pretty(json!({ "ok": true, "from": old, "to": new, "steps_changed": steps, "automations": users }))
+                        .unwrap()
+                );
+            } else {
+                println!("Renamed '{old}' to '{new}'.");
+                if steps > 0 {
+                    println!("{steps} step(s) now use the new name: {}.", pictures::users_label(&users));
+                    println!("{REOPEN}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        PicturesAction::Delete { name, force } => {
+            let pic = match find(&name) {
+                Ok(p) => p,
+                Err(e) => return print_err(json_mode, &e),
+            };
+            if !pic.unused() && !force {
+                return print_err(
+                    json_mode,
+                    &format!(
+                        "'{}' is used by {}. Those steps would fail without it. Add --force to delete it anyway.",
+                        pic.name,
+                        pictures::users_label(&pic.used_by)
+                    ),
+                );
+            }
+            if let Err(e) = pictures::delete_picture(&pic.name) {
+                return print_err(json_mode, &e);
+            }
+            if json_mode {
+                println!("{}", pretty(json!({ "ok": true, "deleted": pic.name, "used_by": pic.used_by })).unwrap());
+            } else {
+                println!("Deleted '{}' (it is in the Recycle Bin).", pic.name);
+                if !pic.unused() {
+                    println!("These still look for it: {}.", pictures::users_label(&pic.used_by));
+                }
+            }
+            ExitCode::SUCCESS
+        }
     }
 }
 
@@ -1756,6 +1906,28 @@ mod stdin_tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("mirrorpilot").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn pictures_commands_parse() {
+        assert!(matches!(parse(&["pictures"]).unwrap().command, Some(Commands::Pictures { action: None })));
+        assert!(matches!(
+            parse(&["pictures", "list", "--json"]).unwrap(),
+            Cli { json: true, command: Some(Commands::Pictures { action: Some(PicturesAction::List) }), .. }
+        ));
+        let Some(Commands::Pictures { action: Some(PicturesAction::Rename { name, new_name }) }) =
+            parse(&["pictures", "rename", "Reward", "Gift box"]).unwrap().command
+        else {
+            panic!("rename")
+        };
+        assert_eq!((name.as_str(), new_name.as_str()), ("Reward", "Gift box"));
+        let Some(Commands::Pictures { action: Some(PicturesAction::Delete { name, force }) }) =
+            parse(&["pictures", "delete", "Old", "--force"]).unwrap().command
+        else {
+            panic!("delete")
+        };
+        assert!(name == "Old" && force);
+        assert!(parse(&["pictures", "rename", "OnlyOne"]).is_err());
     }
 
     #[test]

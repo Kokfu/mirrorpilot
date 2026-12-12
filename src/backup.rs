@@ -521,7 +521,7 @@ fn is_plain_relative(name: &str) -> bool {
 }
 
 /// A picture name MirrorPilot itself would save (see [`imagematch::clean_picture_name`]).
-fn is_clean_picture_stem(stem: &str) -> bool {
+pub(crate) fn is_clean_picture_stem(stem: &str) -> bool {
     !stem.is_empty() && imagematch::clean_picture_name(stem) == stem && !is_device_name(stem)
 }
 
@@ -793,7 +793,7 @@ fn before_restore_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// `stem 2` (or the next free number) that is neither saved in `dir` nor in `taken`.
-fn free_picture_name(dir: &Path, stem: &str, taken: &mut HashSet<String>) -> String {
+pub(crate) fn free_picture_name(dir: &Path, stem: &str, taken: &mut HashSet<String>) -> String {
     for n in 2u32.. {
         let suffix = format!(" {n}");
         let keep = 60usize.saturating_sub(suffix.chars().count());
@@ -810,7 +810,8 @@ fn free_picture_name(dir: &Path, stem: &str, taken: &mut HashSet<String>) -> Str
     unreachable!("some number is free")
 }
 
-/// Points "Tap picture" and "Watch picture" steps at renamed pictures.
+/// Points every picture step ("Tap picture", "Watch picture", "If picture shown", "Wait
+/// until picture gone") at renamed pictures.
 fn rename_picture_refs(store: &mut Value, renames: &BTreeMap<String, String>) {
     let Some(list) = store.get_mut("automations").and_then(Value::as_array_mut) else {
         return;
@@ -822,7 +823,7 @@ fn rename_picture_refs(store: &mut Value, renames: &BTreeMap<String, String>) {
         for step in steps {
             let is_picture = matches!(
                 step.get("kind").and_then(Value::as_str),
-                Some("tap_image") | Some("watch_image")
+                Some("tap_image") | Some("watch_image") | Some("if_image") | Some("wait_image_gone")
             );
             if !is_picture {
                 continue;
@@ -889,7 +890,7 @@ fn file_stamp(unix: u64) -> String {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let n = (u32::from(chunk[0]) << 16)
@@ -904,7 +905,7 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 /// Standard base64 with padding; `None` for anything else.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if !bytes.len().is_multiple_of(4) {
         return None;
@@ -968,7 +969,7 @@ mod tests {
         fs::write(
             dir.join(AUTOMATIONS_FILE),
             r#"{"automations":[
-                {"id":"a1","name":"Claim","steps":[{"kind":"tap_image","image":"Reward"},{"kind":"unlock","pin":"enc:xyz"}]},
+                {"id":"a1","name":"Claim","steps":[{"kind":"tap_image","image":"Reward"},{"kind":"unlock","pin":"enc:xyz"},{"kind":"if_image","image":"reward"},{"kind":"end_if"}]},
                 {"id":"a2","name":"Home","steps":[{"kind":"press_key","keycode":"HOME"}]}]}"#,
         )
         .unwrap();
@@ -1120,6 +1121,7 @@ mod tests {
         // The same-name picture was kept under a new name and the step points at it.
         assert_eq!(rep.renamed_pictures, [RenamedPicture { from: "Reward".into(), to: "Reward 3".into() }]);
         assert_eq!(list[1]["steps"][0]["image"], "Reward 3");
+        assert_eq!(list[1]["steps"][2]["image"], "Reward 3", "If picture shown steps too");
         assert_eq!(list[1]["steps"][1]["pin"], "enc:xyz", "PINs stay as stored");
         assert_eq!(fs::read(dst.join("pictures/Reward.png")).unwrap(), png(9));
         assert_eq!(fs::read(dst.join("pictures/Reward 3.png")).unwrap(), png(1));
