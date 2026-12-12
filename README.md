@@ -161,6 +161,8 @@ A direction pad works like a joystick: WASD (or the arrow keys) push a finger fr
 | **Tap / Swipe** | At a screen position in % (what **Record** produces). |
 | **Scroll**, **Type**, **Key**, **Wait**, **Screenshot** | Page or scroll, type text, press Home/Back/Enter/…, pause, save a PNG per phone. |
 
+Drag a step by its handle to move it (into or out of an If too), untick it to turn it off without deleting it (runs skip it and say so), or use **▶** to **Run this step** or **Run from here** while you build. **Undo** / **Redo** (Ctrl+Z, Ctrl+Y) take back any change.
+
 Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N phones**. A step that isn't set up yet (no picture, no text) says so in red, and the message at the end says how many steps failed. **Export** and **Import** (paste, or **From file…**) share automations as JSON, and the same automations run from the command line (`mirrorpilot run`) and for AI agents (`run_automation`).
 
 <details>
@@ -494,7 +496,7 @@ Everything stays on your PC. The data folder keeps its ADB Mirror name so upgrad
 | Programs | `%LOCALAPPDATA%\Programs\MirrorPilot\` (`mirrorpilot.exe`, `mirrorpilot-gui.exe`, the `adb-mirror*.exe` launchers, `uninstall.ps1`) |
 | Settings, phone nicknames, Wi-Fi addresses, encrypted notes/PINs | `%LOCALAPPDATA%\adb-mirror\config.json` |
 | Automations, and the previous version | `…\adb-mirror\automations.json`, `automations.backup.json` |
-| Copy of automations that 0.7 can read (only while you use Tap picture) | `…\adb-mirror\automations.for-0.7.json` |
+| Copy of automations that 0.7 can read (only while you use steps 0.7 doesn't know, or a step is turned off) | `…\adb-mirror\automations.for-0.7.json` |
 | Tap picture images / game key sets | `…\adb-mirror\pictures\`, `…\adb-mirror\keymaps.json` |
 | Agent pause, permissions, activity log | `…\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Mirror sessions and per-phone scrcpy logs | `…\adb-mirror\sessions.json`, `…\adb-mirror\logs\<serial>.log` |

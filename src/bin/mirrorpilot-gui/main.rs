@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use adb_mirror::automation::{
-    detect_any_open_app, list_device_packages, load_automations, run_automation, save_automations,
-    Automation, AutomationStep, StepExecutionReport,
+    detect_any_open_app, list_device_packages, load_automations, run_automation,
+    run_automation_part, save_automations, Automation, AutomationStep, Step, StepExecutionReport,
 };
 use adb_mirror::keymap::{load_keymaps, save_keymaps, KeyMaps};
 use adb_mirror::sync::{SyncController, SyncTarget};
@@ -30,6 +30,7 @@ mod automations;
 mod backup_ui;
 mod devices;
 mod diagnostics;
+mod edit_history;
 mod icons;
 mod keys_editor;
 mod mark_raster;
@@ -215,6 +216,8 @@ struct MirrorApp {
     auto_run_logs: Vec<StepExecutionReport>,
     schedule_last_run: HashMap<String, Instant>,
     show_import_box: bool,
+    /// Undo and Redo in the automation editor.
+    auto_history: edit_history::EditHistory,
     import_json_text: String,
     last_poll: Instant,
     auto_mirrored_once: bool,
@@ -765,6 +768,7 @@ impl MirrorApp {
             auto_run_logs: Vec::new(),
             schedule_last_run,
             show_import_box: false,
+            auto_history: Default::default(),
             import_json_text: String::new(),
             last_poll: Instant::now(),
             auto_mirrored_once: false,
@@ -1017,7 +1021,7 @@ impl MirrorApp {
                 } => {
                     if let Some(auto) = self.automations.get_mut(auto_idx) {
                         if let Some(AutomationStep::LaunchApp { package: slot }) =
-                            auto.steps.get_mut(step_idx)
+                            auto.steps.get_mut(step_idx).map(|s| &mut s.action)
                         {
                             *slot = package;
                             self.persist_automations();
@@ -1115,6 +1119,12 @@ impl MirrorApp {
     }
 
     fn start_selected_automation(&mut self, ctx: &egui::Context) {
+        self.start_automation_part(ctx, None);
+    }
+
+    /// Runs the selected automation, or with `part` only those steps, once ("Run this step",
+    /// "Run from here" in the editor).
+    fn start_automation_part(&mut self, ctx: &egui::Context, part: Option<std::ops::Range<usize>>) {
         if self.auto_running {
             return;
         }
@@ -1134,7 +1144,11 @@ impl MirrorApp {
             self.set_toast(false, "Add at least one step (or Record actions) first.");
             return;
         }
-        if let Some(problem) = adb_mirror::automation::problems(&auto).into_iter().next() {
+        let problems = match &part {
+            Some(part) => adb_mirror::automation::part_problems(&auto, part.clone()),
+            None => adb_mirror::automation::problems(&auto),
+        };
+        if let Some(problem) = problems.into_iter().next() {
             self.set_toast(false, format!("Can't run '{}' yet. {problem}", auto.name.trim()));
             return;
         }
@@ -1151,12 +1165,8 @@ impl MirrorApp {
         thread::spawn(move || {
             // A panic during the run still ends it in the app, with an error toast.
             let _guard = diagnostics::RunPanicGuard::new(&evt_tx, &ctx_clone, &auto.name);
-            let report = run_automation(
-                &auto,
-                &serials,
-                None,
-                &cancel,
-                |loop_i, step_i, summary, done| {
+            let progress =
+                |loop_i: u32, step_i: usize, summary: &str, done: Option<&StepExecutionReport>| {
                     let _ = evt_tx.send(WorkerEvent::AutomationProgress {
                         loop_index: loop_i,
                         step_index: step_i,
@@ -1164,8 +1174,11 @@ impl MirrorApp {
                         completed_report: done.cloned(),
                     });
                     ctx_clone.request_repaint();
-                },
-            );
+                };
+            let report = match part {
+                Some(part) => run_automation_part(&auto, &serials, part, &cancel, progress),
+                None => run_automation(&auto, &serials, None, &cancel, progress),
+            };
             adb_mirror::applog::info(&format!(
                 "Automation '{}' finished: {} step(s) run, {} failed{}",
                 report.automation_name,
@@ -1215,7 +1228,7 @@ impl eframe::App for MirrorApp {
             let new_steps = self.sync_ctrl.drain_recorded_steps();
             if !new_steps.is_empty() {
                 if let Some(auto) = self.automations.get_mut(self.selected_auto_idx) {
-                    auto.steps.extend(new_steps);
+                    auto.steps.extend(new_steps.into_iter().map(Step::from));
                 }
                 self.persist_automations();
             }

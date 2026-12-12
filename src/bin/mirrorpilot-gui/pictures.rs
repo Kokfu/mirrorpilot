@@ -100,7 +100,7 @@ impl MirrorApp {
         let name = match self.automations[self.selected_auto_idx]
             .steps
             .get_mut(step_idx)
-            .and_then(AutomationStep::picture_mut)
+            .and_then(|s| s.picture_mut())
         {
             Some(image) if !image.is_empty() => image.clone(),
             _ => format!("Picture {}", self.pictures.len() + 1),

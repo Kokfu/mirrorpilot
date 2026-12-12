@@ -140,6 +140,80 @@ pub enum AutomationStep {
     },
 }
 
+/// One step of an automation and whether it's turned on. In the JSON it is the step's own
+/// fields plus `"enabled": false` when turned off (left out while on, so files with every
+/// step on save exactly as before). It derefs to its [`AutomationStep`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Step {
+    #[serde(flatten)]
+    pub action: AutomationStep,
+    /// Off: the step stays in the automation but runs skip it, and say so in the run log.
+    /// Turning off an If leaves out its whole block. Else and End if follow their If and
+    /// ignore this.
+    #[serde(default = "step_on", skip_serializing_if = "is_step_on")]
+    pub enabled: bool,
+}
+
+fn step_on() -> bool {
+    true
+}
+
+fn is_step_on(enabled: &bool) -> bool {
+    *enabled
+}
+
+impl Step {
+    /// A list of steps, all turned on.
+    pub fn list(steps: Vec<AutomationStep>) -> Vec<Step> {
+        steps.into_iter().map(Step::from).collect()
+    }
+
+    /// True when this step itself is turned off (Else and End if never are).
+    pub fn is_off(&self) -> bool {
+        !self.enabled && !matches!(self.action, AutomationStep::Else | AutomationStep::EndIf)
+    }
+}
+
+impl From<AutomationStep> for Step {
+    fn from(action: AutomationStep) -> Self {
+        Step {
+            action,
+            enabled: true,
+        }
+    }
+}
+
+impl std::ops::Deref for Step {
+    type Target = AutomationStep;
+    fn deref(&self) -> &AutomationStep {
+        &self.action
+    }
+}
+
+impl std::ops::DerefMut for Step {
+    fn deref_mut(&mut self) -> &mut AutomationStep {
+        &mut self.action
+    }
+}
+
+impl AsRef<AutomationStep> for Step {
+    fn as_ref(&self) -> &AutomationStep {
+        &self.action
+    }
+}
+
+impl AsRef<AutomationStep> for AutomationStep {
+    fn as_ref(&self) -> &AutomationStep {
+        self
+    }
+}
+
+impl PartialEq<AutomationStep> for Step {
+    fn eq(&self, other: &AutomationStep) -> bool {
+        self.action == *other
+    }
+}
+
 fn default_if_wait() -> u64 {
     3
 }
@@ -347,7 +421,7 @@ pub struct Automation {
     /// Optional per-automation excluded device serials (unchecked devices in the Run On selector)
     #[serde(default)]
     pub excluded_serials: Vec<String>,
-    pub steps: Vec<AutomationStep>,
+    pub steps: Vec<Step>,
 }
 
 fn default_repeat() -> u32 {
@@ -390,7 +464,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
-            steps: vec![
+            steps: Step::list(vec![
                 AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::OpenUrl {
                     url: "https://en.m.wikipedia.org/wiki/Rust_(programming_language)".to_string(),
@@ -413,7 +487,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
                 },
                 AutomationStep::Wait { ms: 600 },
                 AutomationStep::Screenshot,
-            ],
+            ]),
         },
         Automation {
             id: "template-open-chrome-search".to_string(),
@@ -422,7 +496,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
-            steps: vec![
+            steps: Step::list(vec![
                 AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::OpenUrl {
                     url: "https://www.google.com".to_string(),
@@ -430,7 +504,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
                 },
                 AutomationStep::Wait { ms: 2500 },
                 AutomationStep::Screenshot,
-            ],
+            ]),
         },
         Automation {
             id: "template-home-reset".to_string(),
@@ -439,7 +513,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
-            steps: vec![
+            steps: Step::list(vec![
                 AutomationStep::Unlock { pin: String::new() },
                 AutomationStep::PressKey {
                     keycode: "HOME".to_string(),
@@ -452,7 +526,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
                 AutomationStep::Scroll {
                     direction: "right".to_string(),
                 },
-            ],
+            ]),
         },
     ]
 }
@@ -538,7 +612,7 @@ fn map_pins(list: &[Automation], f: impl Fn(&str) -> String) -> Vec<Automation> 
     let mut out = list.to_vec();
     for a in &mut out {
         for step in &mut a.steps {
-            if let AutomationStep::Unlock { pin } = step {
+            if let AutomationStep::Unlock { pin } = &mut step.action {
                 if !pin.is_empty() {
                     *pin = f(pin);
                 }
@@ -551,7 +625,7 @@ fn map_pins(list: &[Automation], f: impl Fn(&str) -> String) -> Vec<Automation> 
 /// True when a custom Unlock PIN in `list` is stored as plain text.
 pub fn has_plaintext_pins(list: &[Automation]) -> bool {
     list.iter().flat_map(|a| &a.steps).any(|s| {
-        matches!(s, AutomationStep::Unlock { pin } if !pin.is_empty() && !pin.starts_with("dpapi:"))
+        matches!(&s.action, AutomationStep::Unlock { pin } if !pin.is_empty() && !pin.starts_with("dpapi:"))
     })
 }
 
@@ -585,14 +659,19 @@ fn unknown_to_07(step: &AutomationStep) -> bool {
 /// A whole If block (from the If to its End if) is left out, steps inside it too: 0.7
 /// would otherwise run both the If and the Else steps on every phone.
 fn readable_by_07(list: &[Automation]) -> Option<Vec<Automation>> {
-    if !list.iter().any(|a| a.steps.iter().any(unknown_to_07)) {
+    // 0.7 doesn't know that a step can be turned off: it would run it.
+    if !list
+        .iter()
+        .any(|a| a.steps.iter().any(|s| unknown_to_07(s) || s.is_off()))
+    {
         return None;
     }
     Some(
         list.iter()
             .map(|a| {
                 let mut a = a.clone();
-                let (mut pictures, mut in_blocks, mut depth) = (0usize, 0usize, 0usize);
+                let (mut pictures, mut in_blocks, mut depth, mut off) =
+                    (0usize, 0usize, 0usize, 0usize);
                 a.steps = std::mem::take(&mut a.steps)
                     .into_iter()
                     .filter(|s| {
@@ -604,24 +683,33 @@ fn readable_by_07(list: &[Automation]) -> Option<Vec<Automation>> {
                             }
                             in_blocks += 1;
                             false
-                        } else if matches!(s, AutomationStep::Else | AutomationStep::EndIf) {
+                        } else if matches!(s.action, AutomationStep::Else | AutomationStep::EndIf) {
                             in_blocks += 1;
                             false
                         } else if unknown_to_07(s) {
                             pictures += 1;
+                            false
+                        } else if s.is_off() {
+                            off += 1;
                             false
                         } else {
                             true
                         }
                     })
                     .collect();
-                let removed = pictures + in_blocks;
+                let removed = pictures + in_blocks + off;
                 if removed > 0 {
-                    let what = match (pictures > 0, in_blocks > 0) {
-                        (true, true) => "picture steps and If blocks",
-                        (true, false) => "picture steps",
-                        _ => "If blocks",
-                    };
+                    let mut what: Vec<&str> = Vec::new();
+                    if pictures > 0 {
+                        what.push("picture steps");
+                    }
+                    if in_blocks > 0 {
+                        what.push("If blocks");
+                    }
+                    if off > 0 {
+                        what.push("steps turned off");
+                    }
+                    let what = what.join(" and ");
                     let note = format!("[{removed} step(s) left out for version 0.7: {what}]");
                     a.description = if a.description.is_empty() {
                         note
@@ -1433,6 +1521,122 @@ where
     run_automation_with(&mut Phones, automation, serials, repeat_override, cancel_flag, on_progress)
 }
 
+/// Runs the steps in `part` of `automation` once (the editor's "Run this step" and "Run from
+/// here"); see [`part_to_run`]. Starting inside an If block runs as if the If had held on
+/// every phone: its Else part, if any, is then skipped. Step numbers in the report are the
+/// automation's own.
+pub fn run_automation_part<F>(
+    automation: &Automation,
+    serials: &[String],
+    part: std::ops::Range<usize>,
+    cancel_flag: &Arc<AtomicBool>,
+    on_progress: F,
+) -> RunReport
+where
+    F: FnMut(u32, usize, &str, Option<&StepExecutionReport>),
+{
+    run_part_with(
+        &mut Phones,
+        automation,
+        serials,
+        part,
+        1,
+        cancel_flag,
+        on_progress,
+    )
+}
+
+/// The steps "Run this step" runs for step `idx`: the step, or for an If its whole block up
+/// to and with its End if.
+pub fn part_to_run(steps: &[Step], idx: usize) -> std::ops::Range<usize> {
+    let end = match steps.get(idx) {
+        Some(s) if s.starts_block() => block_end(steps, idx).unwrap_or(idx),
+        _ => idx,
+    };
+    idx..(end + 1).min(steps.len())
+}
+
+/// Where the If at `start` ends: the index of its End if.
+fn block_end<S: AsRef<AutomationStep>>(steps: &[S], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, s) in steps.iter().enumerate().skip(start) {
+        match s.as_ref() {
+            a if a.starts_block() => depth += 1,
+            AutomationStep::EndIf => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Which steps a run leaves out: the ones turned off, and every step of an If block whose
+/// If is turned off (up to and with its End if).
+pub fn steps_off(steps: &[Step]) -> Vec<bool> {
+    // For each If not ended yet: whether it, or an If around it, is off.
+    let mut open: Vec<bool> = Vec::new();
+    steps
+        .iter()
+        .map(|s| {
+            let inside_off = open.last().copied().unwrap_or(false);
+            match &s.action {
+                a if a.starts_block() => {
+                    let off = inside_off || s.is_off();
+                    open.push(off);
+                    off
+                }
+                AutomationStep::Else => inside_off,
+                AutomationStep::EndIf => {
+                    open.pop();
+                    inside_off
+                }
+                _ => inside_off || s.is_off(),
+            }
+        })
+        .collect()
+}
+
+/// Logged for a step that is turned off.
+pub const SKIPPED_OFF: &str = "Turned off: skipped";
+/// Logged for an If that is turned off.
+pub const SKIPPED_OFF_BLOCK: &str = "Turned off: skipped, with the steps up to its End if";
+
+/// The If blocks open at step `start`, as a run that starts there sees them: each If held on
+/// every phone (an empty set when `start` is after its Else, so its Else part runs).
+fn blocks_open_at(steps: &[Step], start: usize, serials: &[String]) -> Vec<OpenBlock> {
+    // For each If not ended yet: whether its Else has passed.
+    let mut open: Vec<bool> = Vec::new();
+    for s in steps.iter().take(start) {
+        match &s.action {
+            a if a.starts_block() => open.push(false),
+            AutomationStep::Else => {
+                if let Some(in_else) = open.last_mut() {
+                    *in_else = true;
+                }
+            }
+            AutomationStep::EndIf => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.into_iter()
+        .map(|in_else| OpenBlock {
+            entered: serials.to_vec(),
+            held: if in_else {
+                Vec::new()
+            } else {
+                serials.to_vec()
+            },
+            unchecked: Vec::new(),
+        })
+        .collect()
+}
+
 /// Runs `automation` through `exec`. Every step runs on all the phones still active at that
 /// point: an If narrows them to the phones where it held, Else switches to the rest of the
 /// phones that reached the If, End if brings them all back. Each round starts afresh.
@@ -1443,15 +1647,46 @@ pub(crate) fn run_automation_with<E, F>(
     serials: &[String],
     repeat_override: Option<u32>,
     cancel_flag: &AtomicBool,
+    on_progress: F,
+) -> RunReport
+where
+    E: StepExecutor,
+    F: FnMut(u32, usize, &str, Option<&StepExecutionReport>),
+{
+    let rounds = repeat_override.unwrap_or(automation.repeat).max(1);
+    run_part_with(
+        exec,
+        automation,
+        serials,
+        0..automation.steps.len(),
+        rounds,
+        cancel_flag,
+        on_progress,
+    )
+}
+
+/// Runs steps `part` of `automation` through `exec`, `rounds` times; see
+/// [`run_automation_with`] and [`run_automation_part`].
+fn run_part_with<E, F>(
+    exec: &mut E,
+    automation: &Automation,
+    serials: &[String],
+    part: std::ops::Range<usize>,
+    rounds: u32,
+    cancel_flag: &AtomicBool,
     mut on_progress: F,
 ) -> RunReport
 where
     E: StepExecutor,
     F: FnMut(u32, usize, &str, Option<&StepExecutionReport>),
 {
-    let total_loops = repeat_override.unwrap_or(automation.repeat).max(1);
+    let total_loops = rounds.max(1);
     let mut logs = Vec::new();
     let mut cancelled = false;
+    let mut skipped_off = 0usize;
+    let end = part.end.min(automation.steps.len());
+    let start = part.start.min(end);
+    let off = steps_off(&automation.steps);
 
     if let Some((i, problem)) = block_problems(&automation.steps).into_iter().next() {
         let summary = automation.steps[i].summary();
@@ -1474,21 +1709,44 @@ where
     }
 
     'outer: for loop_idx in 1..=total_loops {
-        // Each round starts on every phone, outside any If.
+        // Each round starts on every phone, outside any If (or inside the Ifs around `start`).
         let mut active: Vec<String> = serials.to_vec();
-        let mut blocks: Vec<OpenBlock> = Vec::new();
-        for (step_idx, step) in automation.steps.iter().enumerate() {
+        let mut blocks: Vec<OpenBlock> = blocks_open_at(&automation.steps, start, serials);
+        let mut step_idx = start;
+        while step_idx < end {
+            let step = &automation.steps[step_idx];
             if cancel_flag.load(Ordering::Relaxed) {
                 cancelled = true;
                 break 'outer;
             }
             let summary = step.summary();
+            // A step turned off is only noted. Else and End if still do their part, for a
+            // run that starts inside a block that is turned off.
+            if off[step_idx] && !matches!(step.action, AutomationStep::Else | AutomationStep::EndIf)
+            {
+                let (detail, next) = match block_end(&automation.steps, step_idx) {
+                    Some(end_if) if step.starts_block() => (SKIPPED_OFF_BLOCK, end_if + 1),
+                    _ => (SKIPPED_OFF, step_idx + 1),
+                };
+                let report = StepExecutionReport {
+                    loop_index: loop_idx,
+                    step_index: step_idx,
+                    step_summary: summary.clone(),
+                    ok: true,
+                    detail: detail.to_string(),
+                };
+                on_progress(loop_idx, step_idx, &summary, Some(&report));
+                logs.push(report);
+                skipped_off += 1;
+                step_idx = next;
+                continue;
+            }
             on_progress(loop_idx, step_idx, &summary, None);
 
             // Make Wait steps interruptible every 100ms so clicking Stop responds immediately
-            let (ok, detail) = match step {
+            let (ok, detail) = match &step.action {
                 AutomationStep::IfImage { .. } | AutomationStep::IfText { .. } => {
-                    let (block, ok, detail) = open_block(exec, &active, step, cancel_flag);
+                    let (block, ok, detail) = open_block(exec, &active, &step.action, cancel_flag);
                     active = block.held.clone();
                     blocks.push(block);
                     (ok, detail)
@@ -1531,7 +1789,7 @@ where
             };
             if cancel_flag.load(Ordering::Relaxed)
                 && matches!(
-                    step,
+                    step.action,
                     AutomationStep::WatchImage { .. }
                         | AutomationStep::TapImage { .. }
                         | AutomationStep::IfImage { .. }
@@ -1551,6 +1809,7 @@ where
             };
             on_progress(loop_idx, step_idx, &summary, Some(&report));
             logs.push(report);
+            step_idx += 1;
         }
     }
 
@@ -1558,7 +1817,8 @@ where
         automation_name: automation.name.clone(),
         completed: !cancelled,
         cancelled,
-        steps_executed: logs.len(),
+        // Steps turned off are in the log but weren't run.
+        steps_executed: logs.len() - skipped_off,
         logs,
     }
 }
@@ -1638,12 +1898,12 @@ pub fn step_problem(step: &AutomationStep) -> Option<&'static str> {
 
 /// Where the If / Else / End if steps of `steps` don't match up, as (step index, plain words),
 /// in step order. A run refuses to start while there are any.
-pub fn block_problems(steps: &[AutomationStep]) -> Vec<(usize, &'static str)> {
+pub fn block_problems<S: AsRef<AutomationStep>>(steps: &[S]) -> Vec<(usize, &'static str)> {
     let mut out = Vec::new();
     // The Ifs not ended yet: (step index, has its Else).
     let mut open: Vec<(usize, bool)> = Vec::new();
     for (i, step) in steps.iter().enumerate() {
-        match step {
+        match step.as_ref() {
             s if s.starts_block() => open.push((i, false)),
             AutomationStep::Else => match open.last_mut() {
                 None => out.push((i, "This Else has no If above it.")),
@@ -1663,11 +1923,11 @@ pub fn block_problems(steps: &[AutomationStep]) -> Vec<(usize, &'static str)> {
 
 /// How far the editor indents each step: one level for every If it's inside.
 /// If, Else and End if line up with the steps around their block.
-pub fn block_depths(steps: &[AutomationStep]) -> Vec<usize> {
+pub fn block_depths<S: AsRef<AutomationStep>>(steps: &[S]) -> Vec<usize> {
     let mut depth = 0usize;
     steps
         .iter()
-        .map(|step| match step {
+        .map(|step| match step.as_ref() {
             s if s.starts_block() => {
                 depth += 1;
                 depth - 1
@@ -1683,16 +1943,24 @@ pub fn block_depths(steps: &[AutomationStep]) -> Vec<usize> {
 }
 
 /// Everything that stops `automation` from running as set up, first problem first.
-/// Each step's problem names its number ("Step 3: …").
+/// Each step's problem names its number ("Step 3: …"). Steps turned off don't count.
 pub fn problems(automation: &Automation) -> Vec<String> {
+    part_problems(automation, 0..automation.steps.len())
+}
+
+/// Like [`problems`], for running only the steps in `part`: unmatched If / Else / End if
+/// anywhere still count, a step's own problem only inside `part`.
+pub fn part_problems(automation: &Automation, part: std::ops::Range<usize>) -> Vec<String> {
     let mut out = Vec::new();
     if automation.name.trim().is_empty() {
         out.push("Give the automation a name.".to_string());
     }
     let blocks = block_problems(&automation.steps);
+    let off = steps_off(&automation.steps);
     for (i, step) in automation.steps.iter().enumerate() {
         let block_problem = blocks.iter().filter(|(at, _)| *at == i).map(|(_, p)| *p);
-        for p in step_problem(step).into_iter().chain(block_problem) {
+        let own = step_problem(step).filter(|_| part.contains(&i) && !off[i]);
+        for p in own.into_iter().chain(block_problem) {
             out.push(format!("Step {} ({}): {p}", i + 1, step.kind_label()));
         }
     }
@@ -1823,7 +2091,7 @@ mod tests {
         let path = dir.join("automations.json");
         let for_07 = dir.join(FOR_07_FILE);
         let mut list = default_starter_automations();
-        list[2].steps.insert(1, picture_step());
+        list[2].steps.insert(1, picture_step().into());
         save_automations_to(&path, &list).unwrap();
 
         let raw = fs::read_to_string(&for_07).unwrap();
@@ -1851,7 +2119,7 @@ mod tests {
     #[test]
     fn pins_are_hidden_from_agents_and_shared_copies() {
         let mut list = default_starter_automations();
-        list[0].steps.insert(0, AutomationStep::Unlock { pin: "4821".to_string() });
+        list[0].steps.insert(0, AutomationStep::Unlock { pin: "4821".to_string() }.into());
         let shown = without_pins(&list, HIDDEN_PIN);
         let json = serde_json::to_string(&shown).unwrap();
         assert!(!json.contains("4821"));
@@ -1891,10 +2159,10 @@ mod tests {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
-            steps: vec![
+            steps: Step::list(vec![
                 AutomationStep::WatchImage { image, timeout_secs: 120, optional: false, keep_tapping: false, matching: Default::default() },
                 AutomationStep::Wait { ms: 5000 },
-            ],
+            ]),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
@@ -1961,7 +2229,7 @@ mod tests {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
-            steps: vec![AutomationStep::Screenshot],
+            steps: Step::list(vec![AutomationStep::Screenshot]),
         }
     }
 
@@ -2000,21 +2268,21 @@ mod tests {
     #[test]
     fn problems_name_the_steps_that_cannot_run() {
         let mut a = named("a", "Ready");
-        a.steps = vec![
+        a.steps = Step::list(vec![
             AutomationStep::TapText { query: "OK".into(), exact: false },
             AutomationStep::Wait { ms: 100 },
-        ];
+        ]);
         assert!(problems(&a).is_empty());
 
         a.name = "  ".into();
-        a.steps = vec![
+        a.steps = Step::list(vec![
             AutomationStep::Wait { ms: 100 },
             AutomationStep::TapImage { image: String::new(), timeout_secs: 10, optional: false, matching: PictureMatch::default() },
             AutomationStep::WatchImage { image: " ".into(), timeout_secs: 60, optional: true, keep_tapping: false, matching: PictureMatch::default() },
             AutomationStep::IfTextTap { query: String::new(), exact: false },
             AutomationStep::WaitText { query: " ".into(), timeout_secs: 12 },
             AutomationStep::OpenUrl { url: String::new(), browser: "chrome".into() },
-        ];
+        ]);
         let p = problems(&a);
         assert_eq!(p.len(), 6, "{p:?}");
         assert!(p[0].contains("name"), "{p:?}");
@@ -2133,7 +2401,7 @@ mod tests {
 
     fn run_fake(fake: &mut Fake, steps: Vec<AutomationStep>, serials: &[&str], repeat: u32) -> RunReport {
         let mut a = named("c", "Conditions");
-        a.steps = steps;
+        a.steps = Step::list(steps);
         a.repeat = repeat;
         run_automation_with(fake, &a, &phones(serials), None, &AtomicBool::new(false), |_, _, _, _| {})
     }
@@ -2296,7 +2564,7 @@ mod tests {
         assert!(found[3].1.contains("needs an End if"));
 
         let mut a = named("x", "Broken");
-        a.steps = steps.clone();
+        a.steps = Step::list(steps.clone());
         let p = problems(&a);
         assert_eq!(p.len(), 4, "{p:?}");
         assert!(p[0].starts_with("Step 1 (Else)"), "{p:?}");
@@ -2311,13 +2579,13 @@ mod tests {
         assert!(fake.ran.is_empty() && fake.checks == 0);
 
         // Empty picture or text in the new steps.
-        a.steps = vec![
+        a.steps = Step::list(vec![
             AutomationStep::IfImage { image: " ".into(), wait_secs: 3 },
             AutomationStep::EndIf,
             AutomationStep::IfText { query: String::new(), exact: true, wait_secs: 3 },
             AutomationStep::EndIf,
             AutomationStep::WaitImageGone { image: String::new(), timeout_secs: 10, optional: false },
-        ];
+        ]);
         let p = problems(&a);
         assert_eq!(p.len(), 3, "{p:?}");
         assert!(p[0].starts_with("Step 1") && p[0].contains("picture"), "{p:?}");
@@ -2380,7 +2648,7 @@ mod tests {
         let dir = auto_test_dir("for07-if");
         let path = dir.join("automations.json");
         let mut list = default_starter_automations();
-        list[2].steps = vec![
+        list[2].steps = Step::list(vec![
             AutomationStep::PressKey { keycode: "HOME".into() },
             AutomationStep::IfImage { image: "claim".into(), wait_secs: 3 },
             picture_step(),
@@ -2392,7 +2660,7 @@ mod tests {
             AutomationStep::EndIf,
             AutomationStep::WaitImageGone { image: "spinner".into(), timeout_secs: 10, optional: true },
             AutomationStep::Wait { ms: 500 },
-        ];
+        ]);
         save_automations_to(&path, &list).unwrap();
         let raw = fs::read_to_string(dir.join(FOR_07_FILE)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -2469,13 +2737,13 @@ mod tests {
 
         // A whole run: the If doesn't hold, so only the Else steps run.
         let mut a = named("e", "Emulator conditions");
-        a.steps = vec![
+        a.steps = Step::list(vec![
             AutomationStep::IfText { query: "No such words zq81".into(), exact: false, wait_secs: 1 },
             AutomationStep::PressKey { keycode: "HOME".into() },
             AutomationStep::Else,
             AutomationStep::Wait { ms: 100 },
             AutomationStep::EndIf,
-        ];
+        ]);
         let report = run_automation(&a, &serials, None, &Arc::new(AtomicBool::new(false)), |_, _, _, _| {});
         for l in &report.logs {
             println!("{} -> {} ({})", l.step_summary, l.detail, l.ok);
@@ -2483,5 +2751,277 @@ mod tests {
         assert!(report.completed);
         assert_eq!(report.logs[1].detail, SKIPPED_NO_PHONE);
         assert!(report.logs[3].ok && report.logs[3].detail.contains("Waited"));
+    }
+
+    fn off(step: AutomationStep) -> Step {
+        Step {
+            action: step,
+            enabled: false,
+        }
+    }
+
+    fn run_steps(
+        fake: &mut Fake,
+        steps: Vec<Step>,
+        serials: &[&str],
+        part: Option<std::ops::Range<usize>>,
+    ) -> RunReport {
+        let mut a = named("o", "Off steps");
+        a.steps = steps;
+        let part = part.unwrap_or(0..a.steps.len());
+        run_part_with(
+            fake,
+            &a,
+            &phones(serials),
+            part,
+            1,
+            &AtomicBool::new(false),
+            |_, _, _, _| {},
+        )
+    }
+
+    #[test]
+    fn a_step_turned_off_is_skipped_and_noted() {
+        let mut fake = Fake::default();
+        let steps = vec![
+            type_step("one").into(),
+            off(type_step("two")),
+            type_step("three").into(),
+        ];
+        let report = run_steps(&mut fake, steps, &["A"], None);
+        assert_eq!(
+            fake.ran.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(),
+            ["one", "three"]
+        );
+        assert_eq!(report.logs.len(), 3);
+        assert!(report.logs[1].ok);
+        assert_eq!(report.logs[1].detail, SKIPPED_OFF);
+        assert_eq!(report.steps_executed, 2, "a step turned off wasn't run");
+    }
+
+    #[test]
+    fn an_if_turned_off_leaves_out_its_whole_block() {
+        let mut fake = Fake {
+            shows: vec![("Claim", vec!["A"])],
+            ..Default::default()
+        };
+        let steps = vec![
+            off(if_text("Claim")),
+            type_step("yes").into(),
+            AutomationStep::Else.into(),
+            type_step("no").into(),
+            AutomationStep::EndIf.into(),
+            type_step("after").into(),
+        ];
+        let report = run_steps(&mut fake, steps, &["A", "B"], None);
+        assert_eq!(fake.checks, 0, "the If wasn't checked");
+        assert_eq!(
+            fake.ran.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(),
+            ["after"]
+        );
+        assert_eq!(ran_on(&fake, "after"), vec![phones(&["A", "B"])]);
+        assert_eq!(report.logs.len(), 2);
+        assert_eq!(report.logs[0].detail, SKIPPED_OFF_BLOCK);
+        assert_eq!(report.logs[1].step_index, 5);
+    }
+
+    #[test]
+    fn a_step_turned_off_inside_an_if_is_skipped_too() {
+        let mut fake = Fake {
+            shows: vec![("Claim", vec!["A"])],
+            ..Default::default()
+        };
+        let steps = vec![
+            if_text("Claim").into(),
+            off(type_step("yes")),
+            type_step("yes too").into(),
+            AutomationStep::Else.into(),
+            off(type_step("no")),
+            AutomationStep::EndIf.into(),
+        ];
+        let report = run_steps(&mut fake, steps, &["A", "B"], None);
+        assert_eq!(
+            fake.ran.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(),
+            ["yes too"]
+        );
+        assert_eq!(ran_on(&fake, "yes too"), vec![phones(&["A"])]);
+        assert_eq!(report.logs[1].detail, SKIPPED_OFF);
+        assert_eq!(report.logs[4].detail, SKIPPED_OFF);
+    }
+
+    #[test]
+    fn else_and_end_if_cant_be_turned_off() {
+        let mut fake = Fake {
+            shows: vec![("Claim", vec!["A"])],
+            ..Default::default()
+        };
+        let steps = vec![
+            if_text("Claim").into(),
+            type_step("yes").into(),
+            off(AutomationStep::Else),
+            type_step("no").into(),
+            off(AutomationStep::EndIf),
+            type_step("after").into(),
+        ];
+        run_steps(&mut fake, steps, &["A", "B"], None);
+        assert_eq!(ran_on(&fake, "no"), vec![phones(&["B"])]);
+        assert_eq!(ran_on(&fake, "after"), vec![phones(&["A", "B"])]);
+    }
+
+    #[test]
+    fn steps_off_follows_the_if_around_them() {
+        let steps = vec![
+            off(if_text("outer")),
+            if_text("inner").into(),
+            type_step("x").into(),
+            AutomationStep::EndIf.into(),
+            AutomationStep::Else.into(),
+            AutomationStep::EndIf.into(),
+            type_step("after").into(),
+            off(type_step("off")),
+        ];
+        assert_eq!(
+            steps_off(&steps),
+            [true, true, true, true, true, true, false, true]
+        );
+    }
+
+    #[test]
+    fn run_this_step_and_run_from_here() {
+        let steps: Vec<Step> = Step::list(vec![
+            type_step("first"),
+            if_text("Claim"),
+            type_step("yes"),
+            AutomationStep::Else,
+            type_step("no"),
+            AutomationStep::EndIf,
+            type_step("last"),
+        ]);
+        assert_eq!(part_to_run(&steps, 0), 0..1);
+        assert_eq!(part_to_run(&steps, 1), 1..6, "an If runs with its block");
+        assert_eq!(part_to_run(&steps, 6), 6..7);
+
+        // One step inside the If runs on every phone, as if the If had held.
+        let mut fake = Fake {
+            shows: vec![("Claim", vec!["A"])],
+            ..Default::default()
+        };
+        let report = run_steps(
+            &mut fake,
+            steps.clone(),
+            &["A", "B"],
+            Some(part_to_run(&steps, 2)),
+        );
+        assert_eq!(fake.checks, 0);
+        assert_eq!(fake.ran, vec![("yes".to_string(), phones(&["A", "B"]))]);
+        assert_eq!(report.logs.len(), 1);
+        assert_eq!(
+            report.logs[0].step_index, 2,
+            "numbered as in the automation"
+        );
+
+        // From inside the If: the rest of its first part, not its Else part, then the rest.
+        let mut fake = Fake::default();
+        let report = run_steps(&mut fake, steps.clone(), &["A", "B"], Some(2..steps.len()));
+        assert_eq!(ran_on(&fake, "yes"), vec![phones(&["A", "B"])]);
+        assert!(ran_on(&fake, "no").is_empty());
+        assert_eq!(ran_on(&fake, "last"), vec![phones(&["A", "B"])]);
+        assert_eq!(report.logs.len(), 5);
+
+        // From the Else part: those steps run on every phone.
+        let mut fake = Fake::default();
+        run_steps(&mut fake, steps.clone(), &["A", "B"], Some(4..steps.len()));
+        assert_eq!(ran_on(&fake, "no"), vec![phones(&["A", "B"])]);
+        assert_eq!(ran_on(&fake, "last"), vec![phones(&["A", "B"])]);
+
+        // The If's block, checked as usual.
+        let mut fake = Fake {
+            shows: vec![("Claim", vec!["A"])],
+            ..Default::default()
+        };
+        run_steps(
+            &mut fake,
+            steps.clone(),
+            &["A", "B"],
+            Some(part_to_run(&steps, 1)),
+        );
+        assert_eq!(ran_on(&fake, "yes"), vec![phones(&["A"])]);
+        assert_eq!(ran_on(&fake, "no"), vec![phones(&["B"])]);
+        assert!(ran_on(&fake, "first").is_empty() && ran_on(&fake, "last").is_empty());
+    }
+
+    #[test]
+    fn part_problems_count_only_the_steps_run_and_not_steps_turned_off() {
+        let mut a = named("p", "Parts");
+        a.steps = vec![
+            type_step("").into(),
+            type_step("fine").into(),
+            off(AutomationStep::TapImage {
+                image: String::new(),
+                timeout_secs: 5,
+                optional: false,
+                matching: Default::default(),
+            }),
+        ];
+        assert_eq!(problems(&a).len(), 1, "{:?}", problems(&a));
+        assert!(part_problems(&a, 1..3).is_empty());
+        a.steps.push(AutomationStep::EndIf.into());
+        assert_eq!(
+            part_problems(&a, 1..2).len(),
+            1,
+            "an End if without an If counts anywhere"
+        );
+    }
+
+    #[test]
+    fn enabled_is_saved_only_when_off_and_older_versions_ignore_it() {
+        let mut a = named("j", "Json");
+        a.steps = vec![
+            Step::from(AutomationStep::Screenshot),
+            off(AutomationStep::TapImage {
+                image: "Reward".into(),
+                timeout_secs: 5,
+                optional: true,
+                matching: Default::default(),
+            }),
+            off(AutomationStep::Else),
+        ];
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(
+            json["steps"][0],
+            serde_json::json!({ "kind": "screenshot" })
+        );
+        assert_eq!(
+            json["steps"][1],
+            serde_json::json!({ "kind": "tap_image", "image": "Reward", "timeout_secs": 5, "optional": true, "enabled": false })
+        );
+        let back: Automation = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back, a);
+        // A step as an older version reads it: the field is ignored (so 0.8 runs the step).
+        let old: AutomationStep = serde_json::from_value(json["steps"][1].clone()).unwrap();
+        assert_eq!(old, a.steps[1].action);
+        // A file from before has no "enabled": every step is on.
+        let old_file: Automation = serde_json::from_str(
+            r#"{"id":"x","name":"X","steps":[{"kind":"wait","ms":5},{"kind":"else"}]}"#,
+        )
+        .unwrap();
+        assert!(old_file.steps.iter().all(|s| s.enabled));
+    }
+
+    #[test]
+    fn the_copy_for_07_leaves_out_steps_turned_off() {
+        let mut a = named("s", "Seven");
+        a.steps = vec![type_step("keep").into(), off(type_step("gone"))];
+        let old = readable_by_07(std::slice::from_ref(&a)).expect("a copy is needed");
+        assert_eq!(old[0].steps, vec![Step::from(type_step("keep"))]);
+        assert!(
+            old[0]
+                .description
+                .contains("1 step(s) left out for version 0.7: steps turned off"),
+            "{}",
+            old[0].description
+        );
+        a.steps[1].enabled = true;
+        assert!(readable_by_07(&[a]).is_none());
     }
 }
