@@ -150,6 +150,11 @@ pub struct MirrorOptions {
     /// `h264_phones`) instead of only offering it.
     #[serde(default = "default_true")]
     pub h265_fallback: bool,
+    /// Devices (serials) that couldn't make scrcpy's virtual keyboard: they are mirrored
+    /// without `--keyboard=uhid` even when `keyboard_uhid` is on. Added by itself when that
+    /// start fails; Settings › Mirroring can clear the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plain_keyboard_phones: Vec<String>,
     /// Which camera a camera view uses (scrcpy 2.2+). `None` lets scrcpy pick (the first one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_facing: Option<CameraFacing>,
@@ -513,6 +518,7 @@ impl Default for MirrorOptions {
             lock_on_close: false,
             h264_phones: Vec::new(),
             h265_fallback: true,
+            plain_keyboard_phones: Vec::new(),
             camera_facing: None,
             display_size: None,
             dismissed_set_aside: Vec::new(),
@@ -2087,6 +2093,24 @@ pub fn remember_h264_phone(serial: &str) -> Result<(), String> {
     save_config(&cfg)
 }
 
+/// Whether `serial`'s mirror asks for the virtual keyboard: "Type with your PC keyboard" is
+/// on and the device isn't on the list of those that couldn't make one.
+fn uhid_keyboard_for(opts: &MirrorOptions, serial: &str) -> bool {
+    opts.keyboard_uhid && !opts.plain_keyboard_phones.iter().any(|s| s == serial)
+}
+
+/// Remembers that `serial` can't make the virtual keyboard (saved in Settings), so its next
+/// mirror types the normal way.
+pub fn remember_plain_keyboard_phone(serial: &str) -> Result<(), String> {
+    let mut cfg = load_config();
+    if cfg.plain_keyboard_phones.iter().any(|s| s == serial) {
+        return Ok(());
+    }
+    cfg.plain_keyboard_phones.push(serial.to_string());
+    cfg.plain_keyboard_phones.sort();
+    save_config(&cfg)
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2238,7 +2262,7 @@ fn start_mirror_inner(
     if opts.borderless {
         args.push("--window-borderless".to_string());
     }
-    if opts.keyboard_uhid && !camera && accepts("--keyboard=uhid") {
+    if uhid_keyboard_for(opts, serial) && !camera && accepts("--keyboard=uhid") {
         args.push("--keyboard=uhid".to_string());
     }
     args.extend(optional_feature_args(opts, version));
@@ -2442,8 +2466,9 @@ fn stopped_start(serial: &str, failure: Option<mirrorlog::MirrorFailure>) -> Sta
 /// (seen on the Android 11 emulator right after an H.265 failure).
 const SECOND_TRY_PAUSE: Duration = Duration::from_millis(800);
 
-/// What to do after a checked start failed: try once more (a real drop, a busy port) or
-/// switch the phone to H.264 (when Settings allow it), with the note for the message.
+/// What to do after a checked start failed: try once more (a real drop, a busy port),
+/// switch the phone to H.264 (when Settings allow it), or type the normal way when it
+/// can't make the virtual keyboard, with the note for the message.
 fn second_try(res: &StartResult, opts: &MirrorOptions) -> Option<(MirrorOptions, &'static str)> {
     use mirrorlog::FailureCode::*;
     match res.error_code? {
@@ -2453,6 +2478,15 @@ fn second_try(res: &StartResult, opts: &MirrorOptions) -> Option<(MirrorOptions,
             o.h264_phones.push(res.serial.clone());
             Some((o, "This phone can't do H.265, so it now uses H.264 (Settings › Mirroring can reset this). "))
         }
+        KeyboardUnsupported
+            if res.fix == Some(mirrorlog::FailureFix::PlainKeyboard)
+                && !opts.plain_keyboard_phones.contains(&res.serial) =>
+        {
+            let _ = remember_plain_keyboard_phone(&res.serial);
+            let mut o = opts.clone();
+            o.plain_keyboard_phones.push(res.serial.clone());
+            Some((o, "This device can't use the PC-keyboard typing mode, so it now types the normal way (Settings › Mirroring can reset this). "))
+        }
         Disconnected | PhoneOffline | PhoneNotFound | PortInUse => Some((opts.clone(), "")),
         _ => None,
     }
@@ -2461,7 +2495,8 @@ fn second_try(res: &StartResult, opts: &MirrorOptions) -> Option<(MirrorOptions,
 /// Starts a mirror and waits briefly to see it running, as the command line and agents
 /// need: a failure comes back with its reason (`error_code`, plain message, `fix`). A real
 /// drop or busy port is tried once more; a phone that can't do H.265 is switched to H.264
-/// when `h265_fallback` is on.
+/// when `h265_fallback` is on; a device that can't make the virtual keyboard is switched to
+/// normal typing.
 pub fn start_mirror_checked(
     serial: &str,
     label: Option<&str>,
@@ -5111,6 +5146,36 @@ mod tests {
         assert_eq!(parse_scrcpy_version("scrcpy 3.3-rc1"), Some((3, 3)));
         assert_eq!(parse_scrcpy_version("scrcpy 2 <x>"), Some((2, 0)));
         assert_eq!(parse_scrcpy_version("garbage"), None);
+    }
+
+    #[test]
+    fn a_device_on_the_normal_typing_list_gets_no_virtual_keyboard() {
+        let mut o = MirrorOptions::default();
+        assert!(!uhid_keyboard_for(&o, "127.0.0.1:5555"), "off by default");
+        o.keyboard_uhid = true;
+        assert!(uhid_keyboard_for(&o, "127.0.0.1:5555"));
+        o.plain_keyboard_phones.push("127.0.0.1:5555".to_string());
+        assert!(!uhid_keyboard_for(&o, "127.0.0.1:5555"));
+        assert!(uhid_keyboard_for(&o, "R58M123ABC"), "other phones keep it");
+    }
+
+    #[test]
+    fn a_keyboard_failure_is_tried_again_only_once_and_only_with_the_fix() {
+        let failed = |fix| StartResult {
+            serial: "127.0.0.1:5555".to_string(),
+            error_code: Some(mirrorlog::FailureCode::KeyboardUnsupported),
+            fix,
+            ..Default::default()
+        };
+        let mut o = MirrorOptions {
+            keyboard_uhid: true,
+            ..Default::default()
+        };
+        // No fix (the error came from --mouse=uhid or similar): typing normally won't help.
+        assert!(second_try(&failed(None), &o).is_none());
+        // Already typing normally and still failing: don't loop.
+        o.plain_keyboard_phones.push("127.0.0.1:5555".to_string());
+        assert!(second_try(&failed(Some(mirrorlog::FailureFix::PlainKeyboard)), &o).is_none());
     }
 
     #[test]

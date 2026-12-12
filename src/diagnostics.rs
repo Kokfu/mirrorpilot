@@ -351,6 +351,7 @@ fn private_replacements() -> Vec<(String, String)> {
     let mut serials: Vec<String> = cfg.device_aliases.keys().cloned().collect();
     serials.extend(cfg.device_notes.keys().cloned());
     serials.extend(cfg.h264_phones.iter().cloned());
+    serials.extend(cfg.plain_keyboard_phones.iter().cloned());
     serials.extend(crate::active_sessions().into_iter().map(|s| s.serial));
     if let Ok(devices) = crate::list_devices() {
         serials.extend(devices.into_iter().map(|d| d.serial));

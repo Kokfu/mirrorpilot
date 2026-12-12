@@ -29,6 +29,7 @@ pub(super) fn fix_label(fix: FailureFix) -> &'static str {
         FailureFix::UseH264 => "Try H.264",
         FailureFix::ShowScreen => "Show screen instead",
         FailureFix::UpdateScrcpy => "Update scrcpy",
+        FailureFix::PlainKeyboard => "Type normally",
     }
 }
 
@@ -37,6 +38,9 @@ fn fix_tip(fix: FailureFix) -> &'static str {
         FailureFix::UseH264 => "Mirror this phone with H.264 from now on (other phones keep H.265)",
         FailureFix::ShowScreen => "Mirror the phone screen this time (Settings stay as they are)",
         FailureFix::UpdateScrcpy => "Opens a window that updates scrcpy with WinGet",
+        FailureFix::PlainKeyboard => {
+            "Mirror this device without the virtual keyboard from now on (other phones keep it)"
+        }
     }
 }
 
@@ -133,6 +137,25 @@ impl MirrorApp {
             });
             return;
         }
+        // Typing the normal way always works, so switch by itself (no setting needed).
+        if failure.fix == Some(FailureFix::PlainKeyboard)
+            && !self.options.plain_keyboard_phones.contains(&serial)
+        {
+            self.use_plain_keyboard(&serial);
+            self.set_toast(
+                true,
+                format!(
+                    "{label} can't use the PC-keyboard typing mode, so it now types the normal way."
+                ),
+            );
+            let opts = self.options.clone();
+            self.send(WorkerCmd::Start {
+                serial,
+                label,
+                opts,
+            });
+            return;
+        }
         let message = format!("{label}: {}", failure.message);
         self.set_toast(false, message);
         if let Some(t) = self.toast.as_mut() {
@@ -149,6 +172,14 @@ impl MirrorApp {
         if !self.options.h264_phones.iter().any(|s| s == serial) {
             self.options.h264_phones.push(serial.to_string());
             self.options.h264_phones.sort();
+            self.persist_options();
+        }
+    }
+
+    fn use_plain_keyboard(&mut self, serial: &str) {
+        if !self.options.plain_keyboard_phones.iter().any(|s| s == serial) {
+            self.options.plain_keyboard_phones.push(serial.to_string());
+            self.options.plain_keyboard_phones.sort();
             self.persist_options();
         }
     }
@@ -179,6 +210,15 @@ impl MirrorApp {
                 match fix {
                     FailureFix::UseH264 => {
                         self.use_h264(&serial);
+                        let opts = self.options.clone();
+                        self.send(WorkerCmd::Start {
+                            serial,
+                            label,
+                            opts,
+                        });
+                    }
+                    FailureFix::PlainKeyboard => {
+                        self.use_plain_keyboard(&serial);
                         let opts = self.options.clone();
                         self.send(WorkerCmd::Start {
                             serial,

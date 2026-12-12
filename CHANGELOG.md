@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **A device that can't make the virtual keyboard no longer loses its mirror.** With **Type with your PC keyboard** on, scrcpy's virtual keyboard (`--keyboard=uhid`) fails on devices without a usable `/dev/uhid` (redroid and some emulators), and the whole mirror stopped. MirrorPilot now recognises this (new `error_code` `keyboard_unsupported`, fix `plain_keyboard`), remembers the device and opens its mirror again with normal typing: in the app, on the command line and for AI agents. **Settings › Mirroring › Devices typing the normal way › Use the PC keyboard again** clears the list. Settings files get a new `plain_keyboard_phones` key, left out while empty.
+
 ## [0.9.0] - 2026-12-13
 
 ### Highlights

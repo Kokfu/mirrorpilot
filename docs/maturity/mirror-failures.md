@@ -15,8 +15,8 @@ three times before giving up silently. Each start also overwrote the phone's onl
   close. Codes: `h265_unsupported`, `encoder_unavailable`, `camera_unsupported`,
   `camera_unavailable`, `new_display_unsupported`, `new_display_refused`,
   `option_unsupported`, `scrcpy_mismatch`, `unauthorized`, `phone_offline`,
-  `phone_not_found`, `port_in_use`, `input_blocked`, `disconnected`, `scrcpy_error`.
-  Fixes: `use_h264`, `show_screen`, `update_scrcpy`. `retry_helps()` is true only for
+  `phone_not_found`, `port_in_use`, `input_blocked`, `keyboard_unsupported`, `disconnected`,
+  `scrcpy_error`. Fixes: `use_h264`, `show_screen`, `update_scrcpy`, `plain_keyboard`. `retry_helps()` is true only for
   `disconnected`, `phone_offline`, `phone_not_found` and `port_in_use`.
   - Specific causes are checked before the generic drop lines, because a failed start also
     ends with `ERROR: Demuxer error`.

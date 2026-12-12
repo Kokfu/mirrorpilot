@@ -1,0 +1,24 @@
+MirrorPilot started scrcpy with: -s 127.0.0.1:5555 --port 27183:27199 --window-title "Android [127.0.0.1:5555]" --window-x 40 --window-y 40 --keyboard=uhid
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (tcpip)  127.0.0.1:5555                  device  redroid12_x86_64
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 8.0 MB/s (733706 bytes in 0.088s)
+[server] INFO: Device: [redroid] redroid redroid12_x86_64 (Android 12)
+[server] ERROR: Controller error
+java.io.IOException: android.system.ErrnoException: open failed: EACCES (Permission denied)
+	at com.genymobile.scrcpy.control.UhidManager.open(UhidManager.java:84)
+	at com.genymobile.scrcpy.control.Controller.handleEvent(Controller.java:399)
+	at com.genymobile.scrcpy.control.Controller.control(Controller.java:246)
+	at com.genymobile.scrcpy.control.Controller.lambda$start$2$com-genymobile-scrcpy-control-Controller(Controller.java:281)
+	at com.genymobile.scrcpy.control.Controller$$ExternalSyntheticLambda1.run(D8$$SyntheticClass:0)
+	at java.lang.Thread.run(Thread.java:920)
+Caused by: android.system.ErrnoException: open failed: EACCES (Permission denied)
+	at libcore.io.Linux.open(Native Method)
+	at libcore.io.ForwardingOs.open(ForwardingOs.java:567)
+	at libcore.io.BlockGuardOs.open(BlockGuardOs.java:273)
+	at android.system.Os.open(Os.java:501)
+	at com.genymobile.scrcpy.control.UhidManager.open(UhidManager.java:60)
+	... 5 more
+INFO: Renderer: direct3d11
+WARN: Device disconnected
+ERROR: Demuxer 'video': stream disabled due to connection error

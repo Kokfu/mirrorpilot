@@ -125,6 +125,8 @@ enum WorkerEvent {
         device_notes: HashMap<String, String>,
         /// Phones switched to H.264 (also by the command line or an agent).
         h264_phones: Vec<String>,
+        /// Devices switched to normal typing (also by the command line or an agent).
+        plain_keyboard_phones: Vec<String>,
         adb_ready: bool,
         scrcpy_ready: bool,
         scrcpy_version: Option<(u32, u32)>,
@@ -314,6 +316,7 @@ impl MirrorApp {
                         &devices,
                         &cfg.saved_wifi_hosts,
                         &cfg.h264_phones,
+                        &cfg.plain_keyboard_phones,
                         cfg.device_aliases.iter().collect::<BTreeMap<_, _>>(),
                         cfg.device_notes.iter().collect::<BTreeMap<_, _>>(),
                         adb_ready,
@@ -329,6 +332,7 @@ impl MirrorApp {
                     devices,
                     saved_wifi_hosts: cfg.saved_wifi_hosts,
                     h264_phones: cfg.h264_phones,
+                    plain_keyboard_phones: cfg.plain_keyboard_phones,
                     device_aliases: cfg.device_aliases,
                     device_notes: cfg.device_notes,
                     adb_ready,
@@ -1026,15 +1030,22 @@ impl MirrorApp {
                     device_aliases,
                     device_notes,
                     h264_phones,
+                    plain_keyboard_phones,
                     adb_ready,
                     scrcpy_ready,
                     scrcpy_version,
                     adb_version,
                 } => {
-                    // The command line or an agent may have switched a phone to H.264.
+                    // The command line or an agent may have switched a phone to H.264, or
+                    // a device to normal typing.
                     for serial in h264_phones {
                         if !self.options.h264_phones.contains(&serial) {
                             self.options.h264_phones.push(serial);
+                        }
+                    }
+                    for serial in plain_keyboard_phones {
+                        if !self.options.plain_keyboard_phones.contains(&serial) {
+                            self.options.plain_keyboard_phones.push(serial);
                         }
                     }
                     self.scrcpy_version = scrcpy_version;

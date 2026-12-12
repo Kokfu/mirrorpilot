@@ -46,6 +46,9 @@ pub enum FailureCode {
     PortInUse,
     /// The phone blocks input from the PC (Xiaomi "USB debugging (Security settings)").
     InputBlocked,
+    /// The device can't make scrcpy's virtual keyboard (`--keyboard=uhid`): `/dev/uhid` is
+    /// missing or locked, as on redroid and some emulators.
+    KeyboardUnsupported,
     /// The connection dropped (unplugged, Wi-Fi drop, HyperOS unlock reset).
     Disconnected,
     /// scrcpy stopped with an error this list doesn't know.
@@ -68,6 +71,7 @@ impl FailureCode {
             FailureCode::PhoneNotFound => "phone_not_found",
             FailureCode::PortInUse => "port_in_use",
             FailureCode::InputBlocked => "input_blocked",
+            FailureCode::KeyboardUnsupported => "keyboard_unsupported",
             FailureCode::Disconnected => "disconnected",
             FailureCode::ScrcpyError => "scrcpy_error",
         }
@@ -84,6 +88,8 @@ pub enum FailureFix {
     ShowScreen,
     /// Install a newer scrcpy.
     UpdateScrcpy,
+    /// Mirror this device without the virtual keyboard (remembered per device).
+    PlainKeyboard,
 }
 
 /// A failure read from a scrcpy log.
@@ -433,6 +439,33 @@ pub fn classify(log: &str) -> Option<MirrorFailure> {
         ));
     }
 
+    // "Type with your PC keyboard": scrcpy's controller couldn't open /dev/uhid (redroid
+    // and some emulators: EACCES when it is root-only, ENODEV without the host's uhid
+    // module), which ends the whole mirror. Typing the normal way works there.
+    if let Some(line) = log
+        .lines()
+        .position(|l| l.contains("UhidManager"))
+        .and_then(|i| {
+            // The exception line just above the stack frame, else the frame itself.
+            log.lines()
+                .take(i)
+                .filter(|l| l.contains("Exception"))
+                .last()
+                .or_else(|| log.lines().nth(i))
+        })
+    {
+        let failure = MirrorFailure::new(
+            KeyboardUnsupported,
+            "This device can't make the virtual keyboard that \"Type with your PC keyboard\" uses (common on emulators). Mirror it with normal typing instead (MirrorPilot remembers this per device).",
+            Some(line),
+        );
+        return Some(if header.contains("--keyboard=uhid") {
+            failure.with_fix(FailureFix::PlainKeyboard)
+        } else {
+            failure
+        });
+    }
+
     // A real drop: auto-reconnect handles these.
     if let Some(line) = first_line_with(
         log,
@@ -593,6 +626,31 @@ mod tests {
             code("h265_codec_exception.log"),
             Some(FailureCode::H265Unsupported)
         );
+    }
+
+    #[test]
+    fn a_device_without_the_virtual_keyboard_offers_normal_typing() {
+        for name in ["uhid_permission_denied.log", "uhid_no_device.log"] {
+            let f = classify(&fixture(name)).unwrap();
+            assert_eq!(f.error_code, FailureCode::KeyboardUnsupported, "{name}");
+            assert_eq!(f.fix, Some(FailureFix::PlainKeyboard), "{name}");
+            assert!(!f.retry_helps(), "{name}: the same settings fail the same way");
+        }
+        let f = classify(&fixture("uhid_permission_denied.log")).unwrap();
+        assert_eq!(
+            f.detail.as_deref(),
+            Some("java.io.IOException: android.system.ErrnoException: open failed: EACCES (Permission denied)")
+        );
+        assert_eq!(f.error_code.as_str(), "keyboard_unsupported");
+    }
+
+    #[test]
+    fn a_uhid_error_without_the_keyboard_option_has_no_typing_fix() {
+        // e.g. --mouse=uhid from Extra options: dropping --keyboard=uhid wouldn't help.
+        let log = fixture("uhid_no_device.log").replace(" --keyboard=uhid", " --mouse=uhid");
+        let f = classify(&log).unwrap();
+        assert_eq!(f.error_code, FailureCode::KeyboardUnsupported);
+        assert_eq!(f.fix, None);
     }
 
     #[test]

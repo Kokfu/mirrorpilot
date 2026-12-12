@@ -354,13 +354,14 @@ MirrorPilot reads what scrcpy wrote during the start and says why in plain words
 | scrcpy is too old for an option (the message says which version is needed), or its files don't match | **Update scrcpy** (opens a WinGet window) | `option_unsupported`, `scrcpy_mismatch` |
 | USB debugging isn't allowed yet, or the phone is offline or not found | Unlock the phone, tap Allow, or plug it in again | `unauthorized`, `phone_offline`, `phone_not_found` |
 | A Xiaomi phone blocks taps and typing from the PC | Turn on **USB debugging (Security settings)** in Developer options and restart the phone | `input_blocked` |
+| The device can't make the virtual keyboard that **Type with your PC keyboard** uses (common on emulators such as redroid) | **Type normally** (done by itself: that device is mirrored without the virtual keyboard from then on) | `keyboard_unsupported` |
 | The named encoder in Extra options isn't on the phone | Remove `--video-encoder` | `encoder_unavailable` |
 | The PC port was taken, or the connection dropped | Started again by itself (auto-reconnect) | `port_in_use`, `disconnected` |
 | Anything else scrcpy reports | The scrcpy line is shown | `scrcpy_error` |
 
 **Show screen instead** opens the phone screen this once; Settings stay as they are. **Open log** opens the start's scrcpy log in Notepad. The latest start is `logs\<serial>.log` and the one before `logs\<serial>.prev.log`; the first line lists the scrcpy options MirrorPilot used. **Settings › Diagnostics › Mirror logs** shows the end of each phone's latest log and its reason (read only when you open it).
 
-On the command line, `mirrorpilot start <serial>` waits until the first picture arrives (at most about 8 s, a little longer while a busy phone hasn't answered yet). If scrcpy stopped, it exits with code 1, and `--json` gives `error_code`, `message`, `fix` and `log_path` for each phone. AI agents' `start_mirror` answers a failed start with an error whose text is the same JSON. A phone that can't do H.265 is switched to H.264 there too (when the setting is on), and the start is tried again.
+On the command line, `mirrorpilot start <serial>` waits until the first picture arrives (at most about 8 s, a little longer while a busy phone hasn't answered yet). If scrcpy stopped, it exits with code 1, and `--json` gives `error_code`, `message`, `fix` and `log_path` for each phone. AI agents' `start_mirror` answers a failed start with an error whose text is the same JSON. A phone that can't do H.265 is switched to H.264 there too (when the setting is on), and a device that can't make the virtual keyboard is switched to normal typing; the start is then tried again. **Settings › Mirroring › Devices typing the normal way › Use the PC keyboard again** clears that list.
 
 ### Logs, crash reports and Diagnostics
 

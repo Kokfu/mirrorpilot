@@ -694,6 +694,25 @@ impl MirrorApp {
             });
             ui.add_space(2.0);
         }
+        if !o.plain_keyboard_phones.is_empty() {
+            let n = o.plain_keyboard_phones.len();
+            let desc = format!(
+                "{n} device{} couldn't make the virtual keyboard for Type with your PC keyboard, so {} the normal way. Try again after an update.",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "it types" } else { "they type" },
+            );
+            changed |= widgets::setting_row(ui, "Devices typing the normal way", &desc, |ui| {
+                let reset = Btn::secondary("Use the PC keyboard again")
+                    .small()
+                    .show(ui)
+                    .clicked();
+                if reset {
+                    o.plain_keyboard_phones.clear();
+                }
+                reset
+            });
+            ui.add_space(2.0);
+        }
         changed
     }
 }
