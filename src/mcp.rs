@@ -8,6 +8,7 @@
 //! check `is_agent_paused()` and return a structured `PAUSED_BY_HUMAN` response when the user
 //! has toggled Human Takeover in the ADB Mirror GUI.
 
+use crate::agents::approvals::{self, Outcome};
 use crate::agents::{self, ActivityEntry, AgentPermissions, ToolClass};
 use crate::automation::{detect_foreground_app, load_automations, run_automation};
 use crate::display::DisplayTarget;
@@ -560,7 +561,8 @@ fn display_arg(args: &Value) -> Result<DisplayTarget, String> {
     }
 }
 
-fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
+/// Pause and permission switches, in that order: the refusal for `name`, if any.
+fn refusal_now(name: &str) -> Result<AgentPermissions, String> {
     if is_mutating_tool(name) && is_agent_paused() {
         return Err(PAUSED_MSG.to_string());
     }
@@ -568,14 +570,114 @@ fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
     if let Some(refusal) = perms.refusal_for_tool(name) {
         return Err(refusal.to_string());
     }
-    let display = display_arg(args)?;
+    Ok(perms)
+}
+
+/// Runs one tool call. The second value is how "Ask me first" was answered, for the
+/// activity log (empty when nobody was asked).
+fn call_tool(name: &str, args: &Value) -> (Result<ToolOutcome, String>, &'static str) {
+    let perms = match refusal_now(name) {
+        Ok(p) => p,
+        Err(e) => return (Err(e), ""),
+    };
+    let display = match display_arg(args) {
+        Ok(d) => d,
+        Err(e) => return (Err(e), ""),
+    };
     // Every phone this call touches acts on that screen until the call ends.
     let _display = crate::display::choose(None, display);
     let scope = (!perms.only_serials.is_empty()).then(|| perms.only_serials.clone());
     SCOPE.with(|s| *s.borrow_mut() = scope);
-    let result = call_tool_scoped(name, args, &perms);
+    let mut approval = "";
+    let result = ask_first(name, args, &perms).and_then(|answer| {
+        approval = answer;
+        call_tool_scoped(name, args, &perms)
+    });
     SCOPE.with(|s| *s.borrow_mut() = None);
-    result
+    (result, approval)
+}
+
+const DENIED_MSG: &str = "DENIED_BY_HUMAN: The user said no to this action in MirrorPilot. Don't try it again unless the user asks you to.";
+
+const UNAVAILABLE_MSG: &str = "APPROVAL_UNAVAILABLE: The user wants MirrorPilot to ask them before agents act, but the MirrorPilot window isn't open to ask. Ask the user to open MirrorPilot, then try again.";
+
+fn timeout_msg(secs: u64) -> String {
+    format!("APPROVAL_TIMEOUT: The user didn't answer MirrorPilot's question about this action within {secs} seconds, so it wasn't done. Ask the user whether to try again.")
+}
+
+/// "Ask me before acting": when the settings say `name` asks first, shows the request in
+/// MirrorPilot and waits for the answer. `Ok` carries the activity-log word for the
+/// answer ("" when nobody was asked). Refusals that need no question (a phone that isn't
+/// allowed, a bad APK path, an unknown automation) come first, so the person is never
+/// asked about something that would fail anyway.
+fn ask_first(name: &str, args: &Value, perms: &AgentPermissions) -> Result<&'static str, String> {
+    let Some(group) = perms.ask.asks_for_tool(name) else {
+        return Ok("");
+    };
+    let mut phones: Vec<String> = Vec::new();
+    if let Some(arr) = args.get("serials").and_then(|v| v.as_array()) {
+        phones.extend(arr.iter().filter_map(|v| v.as_str()).map(str::to_string));
+    }
+    if let Some(s) = args.get("serial").and_then(|v| v.as_str()) {
+        phones.push(s.to_string());
+    }
+    phones.retain(|s| !s.trim().is_empty());
+    check_scope(&phones)?;
+    let mut detail = call_detail(name, args).unwrap_or_default();
+    match name {
+        "tap_position" => {
+            let pct = |k: &str| args.get(k).and_then(|v| v.as_f64()).map(|v| (v * 100.0).round());
+            if let (Some(x), Some(y)) = (pct("nx"), pct("ny")) {
+                detail = format!("{x}% across, {y}% down");
+            }
+        }
+        "install_apk" => {
+            let raw = args
+                .get("apk_path")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'apk_path'")?;
+            let apk = check_apk_path(raw)?;
+            detail = apk
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        "run_automation" => {
+            let raw = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'name'")?;
+            let list = load_automations();
+            let auto = find_automation(&list, raw)?;
+            detail = format!("\u{201c}{}\u{201d}", auto.name.trim());
+            if let Some(n) = agent_repeat(args).filter(|n| *n > 1) {
+                detail.push_str(&format!(", {n} times"));
+            }
+        }
+        _ => {}
+    }
+    let client = CLIENT_NAME.lock().map(|c| c.clone()).unwrap_or_default();
+    let ask = approvals::Ask {
+        client,
+        tool: name.to_string(),
+        detail,
+        all_phones: phones.is_empty(),
+        phones,
+    };
+    let timeout = perms.ask.timeout();
+    let answer = match approvals::ask(group, ask, timeout) {
+        Outcome::Allowed => "allowed",
+        Outcome::AllowedForAWhile => "allowed_for_a_while",
+        Outcome::Denied => return Err(DENIED_MSG.to_string()),
+        Outcome::TimedOut => return Err(timeout_msg(timeout.as_secs())),
+        Outcome::Unavailable => return Err(UNAVAILABLE_MSG.to_string()),
+    };
+    // The person may have paused agents or changed the switches while deciding.
+    let now = refusal_now(name)?;
+    if now.only_serials != perms.only_serials {
+        return Err("PHONE_NOT_ALLOWED: The user changed which phones AI agents may use in MirrorPilot while deciding. Try again.".to_string());
+    }
+    Ok(answer)
 }
 
 fn call_tool_scoped(
@@ -903,8 +1005,8 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
             let params = req.get("params").cloned().unwrap_or(json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let outcome = call_tool(tool_name, &args);
-            log_activity(tool_name, &args, &outcome);
+            let (outcome, approval) = call_tool(tool_name, &args);
+            log_activity(tool_name, &args, &outcome, approval);
             match outcome {
                 Ok(outcome) => {
                     let mut content = vec![json!({
@@ -951,17 +1053,9 @@ pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {
     }))
 }
 
-/// Short, non-sensitive summary of a call's target for the activity log. Typed text is
-/// never logged, only its length.
-fn activity_target(tool: &str, args: &Value) -> String {
-    let phones = if let Some(s) = args.get("serial").and_then(|v| v.as_str()) {
-        s.to_string()
-    } else if let Some(a) = args.get("serials").and_then(|v| v.as_array()) {
-        format!("{} phones", a.len())
-    } else {
-        String::new()
-    };
-    let detail = match tool {
+/// What a call targets, safe to log and to show: typed text only as its length.
+fn call_detail(tool: &str, args: &Value) -> Option<String> {
+    match tool {
         "tap_text" => args.get("query").and_then(|v| v.as_str()).map(|q| format!("\u{201c}{q}\u{201d}")),
         "type_text" => args
             .get("text")
@@ -973,7 +1067,20 @@ fn activity_target(tool: &str, args: &Value) -> String {
         "scroll" => args.get("direction").and_then(|v| v.as_str()).map(str::to_string),
         "run_automation" => args.get("name").and_then(|v| v.as_str()).map(str::to_string),
         _ => None,
+    }
+}
+
+/// Short, non-sensitive summary of a call's target for the activity log. Typed text is
+/// never logged, only its length.
+fn activity_target(tool: &str, args: &Value) -> String {
+    let phones = if let Some(s) = args.get("serial").and_then(|v| v.as_str()) {
+        s.to_string()
+    } else if let Some(a) = args.get("serials").and_then(|v| v.as_array()) {
+        format!("{} phones", a.len())
+    } else {
+        String::new()
     };
+    let detail = call_detail(tool, args);
     let mut parts: Vec<String> = detail.into_iter().collect();
     if !phones.is_empty() {
         parts.push(phones);
@@ -985,9 +1092,11 @@ fn activity_target(tool: &str, args: &Value) -> String {
     out
 }
 
-fn log_activity(tool: &str, args: &Value, outcome: &Result<ToolOutcome, String>) {
+fn log_activity(tool: &str, args: &Value, outcome: &Result<ToolOutcome, String>, approval: &str) {
     let client = CLIENT_NAME.lock().map(|c| c.clone()).unwrap_or_default();
-    agents::record_activity(&activity_entry(&client, tool, args, outcome));
+    let mut entry = activity_entry(&client, tool, args, outcome);
+    entry.approval = approval.to_string();
+    agents::record_activity(&entry);
 }
 
 fn cap_chars(s: &str, max: usize) -> String {
@@ -1018,6 +1127,7 @@ fn activity_entry(
         target: activity_target(tool, args),
         ok: outcome.is_ok(),
         note,
+        approval: String::new(),
     }
 }
 
@@ -1279,6 +1389,53 @@ mod tests {
         assert_eq!(e.client.chars().count(), ACTIVITY_FIELD_MAX);
         assert_eq!(e.tool.chars().count(), ACTIVITY_FIELD_MAX);
         assert_eq!(e.note, "PAUSED_BY_HUMAN");
+    }
+
+    #[test]
+    fn ask_first_off_keeps_replies_the_same() {
+        // With "Ask me first" off nothing asks, so the call goes straight on.
+        let p = AgentPermissions::default();
+        for t in [
+            "tap_text",
+            "type_text",
+            "install_apk",
+            "open_url",
+            "start_mirror",
+        ] {
+            assert_eq!(p.ask.asks_for_tool(t), None);
+            assert_eq!(ask_first(t, &json!({}), &p), Ok(""));
+        }
+    }
+
+    #[test]
+    fn ask_first_refuses_what_would_fail_before_asking() {
+        let mut p = AgentPermissions::default();
+        p.ask.every = true;
+        // A bad APK path is refused without a question (no GUI is needed to see that).
+        let err =
+            ask_first("install_apk", &json!({ "apk_path": r"\\server\a.apk" }), &p).unwrap_err();
+        assert!(err.starts_with("APK_PATH_NOT_ALLOWED"), "{err}");
+        // Read-only tools never ask, even with "Before every action".
+        assert_eq!(ask_first("list_devices", &json!({}), &p), Ok(""));
+        // New refusal codes are logged by code, like the old ones.
+        for msg in [
+            DENIED_MSG.to_string(),
+            UNAVAILABLE_MSG.to_string(),
+            timeout_msg(45),
+        ] {
+            let err: Result<ToolOutcome, String> = Err(msg);
+            let e = activity_entry("c", "tap_text", &json!({}), &err);
+            assert!(
+                [
+                    "DENIED_BY_HUMAN",
+                    "APPROVAL_UNAVAILABLE",
+                    "APPROVAL_TIMEOUT"
+                ]
+                .contains(&e.note.as_str()),
+                "{}",
+                e.note
+            );
+        }
     }
 
     #[test]

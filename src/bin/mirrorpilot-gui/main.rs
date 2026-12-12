@@ -804,7 +804,7 @@ impl MirrorApp {
             add_tab: devices::AddTab::Usb,
             onboarding: onboarding::Onboarding::new(onboarding::should_start(onboarded, &options)),
             onboarded,
-            agents_ui: agents_page::AgentsUi::new(),
+            agents_ui: agents_page::AgentsUi::new(&cc.egui_ctx),
             sync_ctrl: SyncController::new(),
             sync_excluded: HashSet::new(),
             wanted_mirrors: HashSet::new(),
@@ -1528,6 +1528,7 @@ impl eframe::App for MirrorApp {
                 Page::Settings => self.settings_page(ui),
             });
         self.add_device_dialog(ctx);
+        self.approvals_frame(ctx);
         self.toasts(ctx, &p);
         self.save_automations_when_idle(ctx);
     }

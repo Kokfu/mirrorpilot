@@ -1480,6 +1480,11 @@ pub fn is_mirror_cli_pid_alive(pid: u32) -> bool {
     is_pid_alive_with_image(pid, "mirror")
 }
 
+/// True when `pid` is a running MirrorPilot (or ADB Mirror) desktop app.
+pub fn is_mirror_gui_pid_alive(pid: u32) -> bool {
+    is_pid_alive_with_image(pid, "mirror") && is_pid_alive_with_image(pid, "-gui")
+}
+
 /// Process is running and its image path contains `needle`, which guards against PID reuse.
 /// False when the path can't be read.
 #[cfg(windows)]

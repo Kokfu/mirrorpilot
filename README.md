@@ -445,7 +445,13 @@ Any other MCP app: the command is `mirrorpilot` with the single argument `mcp`. 
 
 - **Paused by default.** On a new install agents start paused: they can look (list phones, screenshots, screen contents, logs), but every other tool answers `PAUSED_BY_HUMAN` until you click **Let agents continue**. **Take over** (always visible in the left rail) pauses them again instantly. If the pause setting can't be read, agents count as paused.
 - **Permissions.** Switches for *Control phones* and *Install apps & run automations*, and an optional list of the only phones agents may touch. Blocked calls answer `NOT_PERMITTED` or `PHONE_NOT_ALLOWED`.
-- **Activity log.** The connected app and every call it made, with phone and result. Typed text is logged only as its length.
+- **Ask me first** (off by default). MirrorPilot shows each action before it happens, with **Allow**, **Deny** and **Allow for 5 minutes**: before every action, or only to control phones, to install apps and run automations, or to open links and apps. Looking is never asked. The prompt shows above every page and the taskbar button flashes when MirrorPilot isn't in front. The agent waits for your answer and then goes on, or gets one of these:
+  - `DENIED_BY_HUMAN`: you clicked **Deny**.
+  - `APPROVAL_TIMEOUT`: no answer in time (45 s unless you pick another wait, 15 s to 5 min).
+  - `APPROVAL_UNAVAILABLE`: MirrorPilot isn't open, so nobody can be asked. The message tells the agent to ask you to open it. It comes back at once.
+
+  Only you can answer, in the MirrorPilot window: no agent tool can approve a request. With the setting off, tools and replies are exactly as before.
+- **Activity log.** The connected app and every call it made, with phone and result, and how you answered when you were asked. Typed text is logged only as its length.
 
 ### Example agent session
 
@@ -500,6 +506,7 @@ Everything stays on your PC. The data folder keeps its ADB Mirror name so upgrad
 | Copy of automations that 0.7 can read (only while you use Tap picture) | `…\adb-mirror\automations.for-0.7.json` |
 | Tap picture images / game key sets | `…\adb-mirror\pictures\`, `…\adb-mirror\keymaps.json` |
 | Agent pause, permissions, activity log | `…\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
+| Ask me first requests and answers (removed once answered) | `…\adb-mirror\agent_approvals\` |
 | Mirror sessions and per-phone scrcpy logs | `…\adb-mirror\sessions.json`, `…\adb-mirror\logs\<serial>.log` |
 | App log (errors, failed starts, finished automation runs; 1 MB, one older copy) | `…\adb-mirror\logs\app.log`, `app.log.1` |
 | Crash reports | `…\adb-mirror\logs\crash-<date>-<time>.txt` |
