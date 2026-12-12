@@ -1,0 +1,27 @@
+{
+  "measured_on": "2026-12-13",
+  "commit": "9406660 (v0.9.0 launch material merged; version 0.9.0)",
+  "build": "cargo build --release, packaged like .github/workflows/ci.yml (4 programs, install/uninstall scripts, docs, examples)",
+  "machine": "Windows 11 Pro 10.0.26300, x64",
+  "method": "scripts/Measure-Desktop.ps1 -Samples 7 (isolated empty profile, no phones, PATH limited to System32), 3 rounds alternating v0.8.0 (the installed release) and v0.9.0; values are medians per round",
+  "conditions": "Other Claude sessions were running on the PC. A first, busier set of 2 rounds (start-up 311-936 ms for v0.8.0, 432-709 ms for v0.9.0) is left out as noise; the CPU read 0% before the 3 rounds below.",
+  "program_bytes": {
+    "v0.9.0": {
+      "mirrorpilot.exe": 2396672,
+      "mirrorpilot-gui.exe": 4548096,
+      "adb-mirror.exe": 385024,
+      "adb-mirror-gui.exe": 375296,
+      "total": 7705088
+    }
+  },
+  "release_zip_bytes": { "v0.9.0_local_build": 3763443 },
+  "rounds": [
+    { "round": 1, "build": "v0.8.0", "gui_ready_ms": 514.84, "gui_ready_min_ms": 251.04, "idle_private_mib": 42.62, "idle_working_set_mib": 97.28 },
+    { "round": 1, "build": "v0.9.0", "gui_ready_ms": 367.11, "gui_ready_min_ms": 317.94, "idle_private_mib": 46.55, "idle_working_set_mib": 101.19 },
+    { "round": 2, "build": "v0.8.0", "gui_ready_ms": 344.19, "gui_ready_min_ms": 297.84, "idle_private_mib": 43.00, "idle_working_set_mib": 97.72 },
+    { "round": 2, "build": "v0.9.0", "gui_ready_ms": 284.38, "gui_ready_min_ms": 268.90, "idle_private_mib": 42.22, "idle_working_set_mib": 96.89 },
+    { "round": 3, "build": "v0.8.0", "gui_ready_ms": 344.88, "gui_ready_min_ms": 291.48, "idle_private_mib": 46.35, "idle_working_set_mib": 101.11 },
+    { "round": 3, "build": "v0.9.0", "gui_ready_ms": 333.00, "gui_ready_min_ms": 292.05, "idle_private_mib": 46.29, "idle_working_set_mib": 101.04 }
+  ],
+  "single_run_v0.9.0": { "cli_version_ms": 30.91, "gui_ready_ms": 405.72, "idle_private_mib": 41.68, "idle_working_set_mib": 96.36, "note": "first run on its own, PC busier" }
+}
