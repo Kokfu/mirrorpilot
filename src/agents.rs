@@ -9,6 +9,9 @@
 //!   "read-only" (fail closed).
 //! * `mcp_clients/<pid>.json` — one file per running MCP server, naming the AI app.
 //! * `agent_activity.jsonl` — the last ~100 tool calls, newest last.
+//! * `agent_approvals/` — "Ask me before acting" requests and answers (see [`approvals`]).
+
+pub mod approvals;
 
 use crate::{app_data_dir, atomic_write};
 use serde::{Deserialize, Serialize};
@@ -47,6 +50,117 @@ pub fn tool_class(name: &str) -> ToolClass {
     }
 }
 
+/// Which "Ask me first" choice covers a tool. Read-only tools have none: they never ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskGroup {
+    /// Tap, type, swipe, keys, unlock.
+    Control,
+    /// Install APKs, run saved automations.
+    InstallOrAutomation,
+    /// Open a link, open an app.
+    OpenOrLaunch,
+    /// Everything else that changes something (mirror windows, tools added later):
+    /// asked only with "Before every action".
+    Other,
+}
+
+impl AskGroup {
+    /// Plain words for the AI Agents page and the prompt.
+    pub fn label(self) -> &'static str {
+        match self {
+            AskGroup::Control => "Control phones",
+            AskGroup::InstallOrAutomation => "Install apps & run automations",
+            AskGroup::OpenOrLaunch => "Open links & apps",
+            AskGroup::Other => "Other actions",
+        }
+    }
+}
+
+/// The one place that says which tools ask first. A new tool is read-only only when
+/// [`tool_class`] lists it as such; any other new tool asks with "Before every action".
+pub fn ask_group(tool: &str) -> Option<AskGroup> {
+    if tool_class(tool) == ToolClass::Read {
+        return None;
+    }
+    Some(match tool {
+        "tap_text" | "tap_position" | "scroll" | "type_text" | "press_key" | "unlock_devices" => {
+            AskGroup::Control
+        }
+        "install_apk" | "run_automation" => AskGroup::InstallOrAutomation,
+        "open_url" | "launch_app" => AskGroup::OpenOrLaunch,
+        _ => AskGroup::Other,
+    })
+}
+
+/// Shortest and longest wait for an answer, and the default.
+pub const ASK_TIMEOUT_MIN_SECS: u32 = 10;
+pub const ASK_TIMEOUT_MAX_SECS: u32 = 600;
+/// Under 60 s on purpose: many AI apps give up on a tool call after 60 s.
+pub const ASK_TIMEOUT_DEFAULT_SECS: u32 = 45;
+
+fn default_ask_timeout() -> u32 {
+    ASK_TIMEOUT_DEFAULT_SECS
+}
+
+/// "Ask me before acting". All off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskFirst {
+    /// Ask before every tool that changes something.
+    #[serde(default)]
+    pub every: bool,
+    #[serde(default)]
+    pub control: bool,
+    #[serde(default)]
+    pub install_and_automations: bool,
+    #[serde(default)]
+    pub open_and_launch: bool,
+    /// How long to wait for an answer before refusing with APPROVAL_TIMEOUT.
+    #[serde(default = "default_ask_timeout")]
+    pub timeout_secs: u32,
+}
+
+impl Default for AskFirst {
+    fn default() -> Self {
+        Self {
+            every: false,
+            control: false,
+            install_and_automations: false,
+            open_and_launch: false,
+            timeout_secs: ASK_TIMEOUT_DEFAULT_SECS,
+        }
+    }
+}
+
+impl AskFirst {
+    /// True when any tool asks first (the GUI then gets ready to answer).
+    pub fn enabled(&self) -> bool {
+        self.every || self.control || self.install_and_automations || self.open_and_launch
+    }
+
+    pub fn asks(&self, group: AskGroup) -> bool {
+        self.every
+            || match group {
+                AskGroup::Control => self.control,
+                AskGroup::InstallOrAutomation => self.install_and_automations,
+                AskGroup::OpenOrLaunch => self.open_and_launch,
+                AskGroup::Other => false,
+            }
+    }
+
+    /// Whether `tool` asks first with these settings.
+    pub fn asks_for_tool(&self, tool: &str) -> Option<AskGroup> {
+        ask_group(tool).filter(|g| self.asks(*g))
+    }
+
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.timeout_secs
+                .clamp(ASK_TIMEOUT_MIN_SECS, ASK_TIMEOUT_MAX_SECS) as u64,
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentPermissions {
     /// Tap, type, swipe, press keys, open apps and links, unlock, start/stop mirrors.
@@ -56,6 +170,9 @@ pub struct AgentPermissions {
     /// When not empty, agents may only see and act on these phones (by serial).
     #[serde(default)]
     pub only_serials: Vec<String>,
+    /// "Ask me before acting" (added in 0.9; older versions ignore it).
+    #[serde(default)]
+    pub ask: AskFirst,
 }
 
 impl Default for AgentPermissions {
@@ -64,6 +181,7 @@ impl Default for AgentPermissions {
             control: true,
             install_and_automations: true,
             only_serials: Vec::new(),
+            ask: AskFirst::default(),
         }
     }
 }
@@ -75,6 +193,7 @@ impl AgentPermissions {
             control: false,
             install_and_automations: false,
             only_serials: Vec::new(),
+            ask: AskFirst::default(),
         }
     }
 
@@ -159,6 +278,10 @@ pub struct ActivityEntry {
     /// Refusal code or short error when `ok` is false.
     #[serde(default)]
     pub note: String,
+    /// How the person answered "Ask me first": `allowed` or `allowed_for_a_while`.
+    /// Empty when nobody was asked. Refusals are in `note` (DENIED_BY_HUMAN, …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approval: String,
 }
 
 pub fn now_ms() -> u64 {
@@ -363,12 +486,82 @@ mod tests {
             control: true,
             install_and_automations: false,
             only_serials: vec!["A".into()],
+            ask: AskFirst {
+                control: true,
+                ..AskFirst::default()
+            },
         };
         save_permissions_in(&d, &saved).unwrap();
         assert_eq!(load_permissions_in(&d), (saved.clone(), false));
         assert!(saved.allows_serial("A"));
         assert!(!saved.allows_serial("B"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ask_first_is_off_by_default_and_never_for_read_only_tools() {
+        let old = r#"{"control":true,"install_and_automations":true,"only_serials":[]}"#;
+        let p: AgentPermissions = serde_json::from_str(old).unwrap();
+        assert_eq!(p.ask, AskFirst::default());
+        assert!(!p.ask.enabled());
+        assert_eq!(p.ask.timeout().as_secs(), ASK_TIMEOUT_DEFAULT_SECS as u64);
+
+        let every = AskFirst {
+            every: true,
+            ..AskFirst::default()
+        };
+        for read in [
+            "list_devices",
+            "get_ui_tree",
+            "capture_screenshot",
+            "list_automations",
+        ] {
+            assert_eq!(every.asks_for_tool(read), None, "{read}");
+        }
+        assert_eq!(every.asks_for_tool("start_mirror"), Some(AskGroup::Other));
+        assert_eq!(every.asks_for_tool("something_new"), Some(AskGroup::Other));
+
+        let some = AskFirst {
+            open_and_launch: true,
+            ..AskFirst::default()
+        };
+        assert!(some.enabled());
+        assert_eq!(some.asks_for_tool("open_url"), Some(AskGroup::OpenOrLaunch));
+        assert_eq!(
+            some.asks_for_tool("launch_app"),
+            Some(AskGroup::OpenOrLaunch)
+        );
+        assert_eq!(some.asks_for_tool("tap_text"), None);
+        assert_eq!(some.asks_for_tool("start_mirror"), None);
+        let some = AskFirst {
+            control: true,
+            install_and_automations: true,
+            ..AskFirst::default()
+        };
+        for t in [
+            "tap_text",
+            "tap_position",
+            "scroll",
+            "type_text",
+            "press_key",
+            "unlock_devices",
+        ] {
+            assert_eq!(some.asks_for_tool(t), Some(AskGroup::Control), "{t}");
+        }
+        assert_eq!(
+            some.asks_for_tool("install_apk"),
+            Some(AskGroup::InstallOrAutomation)
+        );
+        assert_eq!(
+            some.asks_for_tool("run_automation"),
+            Some(AskGroup::InstallOrAutomation)
+        );
+
+        let odd = AskFirst {
+            timeout_secs: 1,
+            ..AskFirst::default()
+        };
+        assert_eq!(odd.timeout().as_secs(), ASK_TIMEOUT_MIN_SECS as u64);
     }
 
     #[test]
@@ -384,6 +577,7 @@ mod tests {
                     target: "Settings".into(),
                     ok: i % 2 == 0,
                     note: String::new(),
+                    approval: String::new(),
                 },
             );
         }

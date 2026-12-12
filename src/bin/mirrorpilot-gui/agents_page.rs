@@ -2,14 +2,16 @@
 //!
 //! Copy-ready settings per AI app (with the absolute path of the installed CLI, so they
 //! work even when PATH isn't refreshed), a connection test, permission switches that the
-//! MCP server enforces, and the recent activity it records.
+//! MCP server enforces, "Ask me first" with its Allow/Deny prompt, and the recent
+//! activity it records.
 
 use super::*;
 use crate::icons::{self, Icon};
 use crate::shell;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Btn, Kind, Tone};
-use adb_mirror::agents::{self, ActivityEntry, AgentPermissions, ClientSession};
+use adb_mirror::agents::approvals::{self, Decision, Grant, Request};
+use adb_mirror::agents::{self, ActivityEntry, AgentPermissions, AskFirst, ClientSession};
 use eframe::egui::{CornerRadius, Margin, Rect, Sense, Stroke, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +52,22 @@ pub(super) struct AgentsUi {
     pub cli_exists: bool,
     /// Size and modified time of the activity file when it was last read.
     activity_stamp: Option<(u64, SystemTime)>,
+    /// "Ask me first" requests waiting for an answer, oldest first.
+    pub approvals: Vec<Request>,
+    /// "Allow for 5 minutes" answers that still apply.
+    pub grants: Vec<Grant>,
+    /// Ready to answer requests: exists only while "Ask me first" is on.
+    watcher: Option<approvals::Watcher>,
+    /// Set by the watcher thread when the approvals folder changed.
+    approvals_changed: Arc<AtomicBool>,
+    /// When each request was first shown; its buttons work only after a short moment,
+    /// so a click meant for something else can't answer a prompt that just appeared.
+    shown_at: HashMap<String, Instant>,
+    ctx: egui::Context,
 }
+
+/// How long a new prompt's buttons stay disabled.
+const ARM_DELAY: Duration = Duration::from_millis(700);
 
 /// Size and modified time of a file; `None` when it is missing or can't be inspected.
 fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
@@ -59,7 +76,7 @@ fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
 }
 
 impl AgentsUi {
-    pub fn new() -> Self {
+    pub fn new(ctx: &egui::Context) -> Self {
         let mut s = Self {
             tab: ClientTab::ClaudeDesktop,
             perms: AgentPermissions::default(),
@@ -71,9 +88,65 @@ impl AgentsUi {
             cli: PathBuf::new(),
             cli_exists: false,
             activity_stamp: None,
+            approvals: Vec::new(),
+            grants: Vec::new(),
+            watcher: None,
+            approvals_changed: Arc::new(AtomicBool::new(false)),
+            shown_at: HashMap::new(),
+            ctx: ctx.clone(),
         };
         s.refresh();
         s
+    }
+
+    /// Starts or stops answering requests to match the "Ask me first" setting. Nothing
+    /// runs while it is off.
+    fn sync_watcher(&mut self) {
+        let want = self.perms.ask.enabled() && !self.perms_unreadable;
+        if want && self.watcher.is_none() {
+            let changed = self.approvals_changed.clone();
+            let ctx = self.ctx.clone();
+            match approvals::Watcher::start(move || {
+                changed.store(true, Ordering::Relaxed);
+                ctx.request_repaint();
+            }) {
+                Ok(w) => {
+                    self.watcher = Some(w);
+                    self.approvals_changed.store(true, Ordering::Relaxed);
+                }
+                Err(e) => adb_mirror::applog::log(
+                    adb_mirror::applog::Level::Warn,
+                    &format!("Ask me first: couldn't get ready to answer: {e}"),
+                ),
+            }
+        } else if !want && self.watcher.is_some() {
+            self.watcher = None;
+            self.approvals.clear();
+            self.shown_at.clear();
+        }
+    }
+
+    /// Re-reads waiting requests and grants. True when a request appeared that wasn't
+    /// shown before.
+    fn scan_approvals(&mut self) -> bool {
+        if self.watcher.is_none() {
+            self.approvals.clear();
+            self.grants.clear();
+            return false;
+        }
+        self.approvals = approvals::pending();
+        self.grants = approvals::active_grants();
+        let now = Instant::now();
+        let mut new = false;
+        self.shown_at
+            .retain(|id, _| self.approvals.iter().any(|r| &r.id == id));
+        for r in &self.approvals {
+            self.shown_at.entry(r.id.clone()).or_insert_with(|| {
+                new = true;
+                now
+            });
+        }
+        new
     }
 
     /// Re-read permissions, connected apps and activity (small files; every 2 s).
@@ -81,6 +154,11 @@ impl AgentsUi {
         let (perms, bad) = agents::load_permissions();
         self.perms = perms;
         self.perms_unreadable = bad;
+        self.sync_watcher();
+        if self.watcher.is_some() {
+            // A safety net beside the watcher; a tiny folder, read only while asking is on.
+            self.approvals_changed.store(true, Ordering::Relaxed);
+        }
         self.clients = agents::connected_clients();
         // The activity log (up to 64 KB) is read again only when its size or time
         // changed. A read that found nothing (missing file, failed read) is always
@@ -234,6 +312,7 @@ impl MirrorApp {
             Ok(()) => {
                 self.agents_ui.perms = perms;
                 self.agents_ui.perms_unreadable = false;
+                self.agents_ui.sync_watcher();
             }
             Err(e) => self.set_toast(false, format!("Couldn't save agent permissions: {e}")),
         }
@@ -573,6 +652,7 @@ impl MirrorApp {
                     widgets::caption(ui, LAST_PHONE_HINT);
                 }
             }
+            changed |= self.ask_first_section(ui, p, &mut perms);
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 widgets::heading(ui, "Recent activity");
@@ -611,14 +691,11 @@ impl MirrorApp {
                     if !target.is_empty() {
                         text.push_str(&format!(" · {target}"));
                     }
+                    if let Some(how) = approval_words(&a.approval) {
+                        text.push_str(&format!(" · {how}"));
+                    }
                     if !a.ok {
-                        let why = match a.note.as_str() {
-                            "PAUSED_BY_HUMAN" => "refused, paused",
-                            "NOT_PERMITTED" => "blocked, switched off",
-                            "PHONE_NOT_ALLOWED" => "blocked, phone not allowed",
-                            _ => "failed",
-                        };
-                        text.push_str(&format!(" · {why}"));
+                        text.push_str(&format!(" · {}", refusal_words(&a.note)));
                     }
                     ui.add(
                         egui::Label::new(
@@ -665,4 +742,404 @@ fn perm_row(
             false
         }
     })
+}
+
+/// "type text", "open a link": what a tool does, to finish "<App> wants to …".
+fn action_words(tool: &str) -> String {
+    match tool {
+        "tap_text" => "tap".into(),
+        "tap_position" => "tap the screen".into(),
+        "scroll" => "scroll".into(),
+        "type_text" => "type text".into(),
+        "press_key" => "press a key".into(),
+        "unlock_devices" => "unlock phones".into(),
+        "install_apk" => "install an app".into(),
+        "run_automation" => "run an automation".into(),
+        "open_url" => "open a link".into(),
+        "launch_app" => "open an app".into(),
+        "start_mirror" => "open a mirror window".into(),
+        "stop_mirror" => "close a mirror window".into(),
+        other => format!("use {other}"),
+    }
+}
+
+/// Why a call was refused, in plain words, for Recent activity.
+fn refusal_words(note: &str) -> &'static str {
+    match note {
+        "PAUSED_BY_HUMAN" => "refused, paused",
+        "NOT_PERMITTED" => "blocked, switched off",
+        "PHONE_NOT_ALLOWED" => "blocked, phone not allowed",
+        "DENIED_BY_HUMAN" => "you said no",
+        "APPROVAL_TIMEOUT" => "no answer in time",
+        "APPROVAL_UNAVAILABLE" => "not asked, MirrorPilot was closed",
+        _ => "failed",
+    }
+}
+
+fn approval_words(approval: &str) -> Option<&'static str> {
+    match approval {
+        "allowed" => Some("you allowed"),
+        "allowed_for_a_while" => Some("allowed for 5 min"),
+        _ => None,
+    }
+}
+
+const TIMEOUT_CHOICES: [(u32, &str); 6] = [
+    (15, "15 s"),
+    (30, "30 s"),
+    (45, "45 s"),
+    (60, "1 min"),
+    (120, "2 min"),
+    (300, "5 min"),
+];
+
+impl MirrorApp {
+    /// Each frame: pick up new "Ask me first" requests, get the person's attention when
+    /// the window isn't in front, and draw the prompt above every page.
+    pub(super) fn approvals_frame(&mut self, ctx: &egui::Context) {
+        if self
+            .agents_ui
+            .approvals_changed
+            .swap(false, Ordering::Relaxed)
+            && self.agents_ui.scan_approvals()
+            && !ctx.input(|i| i.focused)
+        {
+            // Flashes the taskbar button until the window is brought to the front.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Critical,
+            ));
+        }
+        let now = agents::now_ms();
+        self.agents_ui.approvals.retain(|r| r.expires_ms > now);
+        let Some(req) = self.agents_ui.approvals.first().cloned() else {
+            return;
+        };
+        let p = theme::pal(ctx);
+        let more = self.agents_ui.approvals.len() - 1;
+        let shown = self
+            .agents_ui
+            .shown_at
+            .get(&req.id)
+            .map(|t| t.elapsed())
+            .unwrap_or_default();
+        let armed = shown >= ARM_DELAY;
+        let mut decision = None;
+        egui::Area::new(egui::Id::new("agent-approval"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 18.0))
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.5_f32, p.sky))
+                    .corner_radius(CornerRadius::same(theme::R_LG))
+                    .inner_margin(Margin::symmetric(16, 14))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 28,
+                        spread: 0,
+                        color: p.shadow,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(440.0);
+                        decision = self.approval_card(ui, &p, &req, armed, more);
+                    });
+            });
+        if let Some(d) = decision {
+            self.answer_approval(&req, d);
+        }
+        // Count down, and arm the buttons, without waiting for the next heartbeat.
+        ctx.request_repaint_after(if armed {
+            Duration::from_secs(1)
+        } else {
+            ARM_DELAY.saturating_sub(shown) + Duration::from_millis(20)
+        });
+    }
+
+    fn answer_approval(&mut self, req: &Request, decision: Decision) {
+        match approvals::answer(req, decision) {
+            Ok(()) => {
+                self.agents_ui.approvals.retain(|r| r.id != req.id);
+                self.agents_ui.shown_at.remove(&req.id);
+                if decision == Decision::AllowFor5Minutes {
+                    self.agents_ui.grants = approvals::active_grants();
+                }
+            }
+            Err(e) => self.set_toast(false, format!("Couldn't send your answer: {e}")),
+        }
+    }
+
+    /// One request with its three answers. Returns the answer clicked, if any.
+    fn approval_card(
+        &self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        req: &Request,
+        armed: bool,
+        more: usize,
+    ) -> Option<Decision> {
+        let app = agents::client_display_name(&req.client);
+        let mut decision = None;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal(|ui| {
+            icons::show(ui, Icon::Agent, 18.0, p.sky);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("{app} wants to {}", action_words(&req.tool)))
+                        .font(theme::strong(14.0))
+                        .color(p.text),
+                )
+                .wrap(),
+            );
+        });
+        if !req.detail.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(self.pretty_target(&req.detail))
+                        .font(egui::FontId::monospace(12.0))
+                        .color(p.text),
+                )
+                .wrap(),
+            );
+        }
+        let phones = if req.all_phones {
+            "On every phone it may use".to_string()
+        } else {
+            let mut names: Vec<String> = req.phones.iter().map(|s| self.phone_name(s)).collect();
+            if req.more_phones > 0 {
+                names.push(format!("{} more", req.more_phones));
+            }
+            format!("On {}", names.join(", "))
+        };
+        ui.add(egui::Label::new(egui::RichText::new(phones).size(12.5).color(p.muted)).wrap());
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if Btn::primary("Allow").enabled(armed).show(ui).clicked() {
+                decision = Some(Decision::Allow);
+            }
+            if Btn::secondary("Allow for 5 minutes")
+                .enabled(armed)
+                .show(ui)
+                .on_hover_text(format!(
+                    "Also allow \u{201c}{}\u{201d} from {app} without asking, for {} minutes",
+                    req.group.label(),
+                    approvals::GRANT_MINUTES
+                ))
+                .clicked()
+            {
+                decision = Some(Decision::AllowFor5Minutes);
+            }
+            if Btn::new(Kind::Danger, "Deny")
+                .enabled(armed)
+                .show(ui)
+                .clicked()
+            {
+                decision = Some(Decision::Deny);
+            }
+        });
+        let left = req
+            .expires_ms
+            .saturating_sub(agents::now_ms())
+            .div_ceil(1000);
+        let mut note = format!("No answer in {left} s means no.");
+        if more > 0 {
+            note.push_str(&format!(" {more} more waiting."));
+        }
+        widgets::caption(ui, &note);
+        decision
+    }
+
+    /// "Ask me first" settings, requests waiting and "Allow for 5 minutes" in force.
+    /// Returns true when `perms` changed.
+    fn ask_first_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        perms: &mut AgentPermissions,
+    ) -> bool {
+        let mut changed = false;
+        let mut on = perms.ask.enabled();
+        widgets::hdivider(ui);
+        if perm_row(
+            ui,
+            p,
+            "Ask me first",
+            "Show each action and wait for Allow or Deny. Looking is never asked.",
+            Some(&mut on),
+        ) {
+            perms.ask = AskFirst {
+                every: on,
+                timeout_secs: perms.ask.timeout_secs,
+                ..AskFirst::default()
+            };
+            changed = true;
+        }
+        if !perms.ask.enabled() {
+            return changed;
+        }
+        let ask = &mut perms.ask;
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if ui.radio(ask.every, "Before every action").clicked() && !ask.every {
+                ask.every = true;
+                changed = true;
+            }
+            if ui.radio(!ask.every, "Only for:").clicked() && ask.every {
+                ask.every = false;
+                if !(ask.control || ask.install_and_automations || ask.open_and_launch) {
+                    ask.control = true;
+                }
+                changed = true;
+            }
+        });
+        if !ask.every {
+            ui.indent("ask-groups", |ui| {
+                let picked = [
+                    ask.control,
+                    ask.install_and_automations,
+                    ask.open_and_launch,
+                ];
+                let last = picked.iter().filter(|b| **b).count() == 1;
+                for (value, label, hint) in [
+                    (
+                        &mut ask.control,
+                        "Control phones",
+                        "Tap, type, swipe, keys, unlock",
+                    ),
+                    (
+                        &mut ask.install_and_automations,
+                        "Install apps & run automations",
+                        "Install APK files, run saved automations",
+                    ),
+                    (
+                        &mut ask.open_and_launch,
+                        "Open links & apps",
+                        "Open a web link, open an app",
+                    ),
+                ] {
+                    let lone = last && *value;
+                    if ui
+                        .add_enabled(!lone, egui::Checkbox::new(value, label))
+                        .on_hover_text(hint)
+                        .on_disabled_hover_text("To stop asking, turn off Ask me first.")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            widgets::muted(ui, "Wait for an answer");
+            let current = TIMEOUT_CHOICES
+                .iter()
+                .find(|(s, _)| *s == ask.timeout_secs)
+                .map(|(_, l)| l.to_string())
+                .unwrap_or_else(|| format!("{} s", ask.timeout().as_secs()));
+            egui::ComboBox::from_id_salt("ask-timeout")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (secs, label) in TIMEOUT_CHOICES {
+                        if ui
+                            .selectable_value(&mut ask.timeout_secs, secs, label)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+        })
+        .response
+        .on_hover_text("Then the agent is told you didn't answer. Many AI apps give up on their own after 1 minute.");
+        widgets::caption(
+            ui,
+            "Keep MirrorPilot open: while it's closed, agents are told to ask you to open it.",
+        );
+
+        // Requests waiting (the same ones the prompt shows, one at a time).
+        let waiting = self.agents_ui.approvals.clone();
+        let mut answer: Option<(Request, Decision)> = None;
+        if !waiting.is_empty() {
+            ui.add_space(6.0);
+            widgets::pill(
+                ui,
+                Tone::Agent,
+                &format!("{} waiting for you", waiting.len()),
+            );
+            for req in &waiting {
+                let armed = self
+                    .agents_ui
+                    .shown_at
+                    .get(&req.id)
+                    .is_some_and(|t| t.elapsed() >= ARM_DELAY);
+                ui.horizontal(|ui| {
+                    let mut text = format!(
+                        "{}: {}",
+                        agents::client_display_name(&req.client),
+                        action_words(&req.tool)
+                    );
+                    if !req.detail.is_empty() {
+                        text.push_str(&format!(" \u{b7} {}", self.pretty_target(&req.detail)));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if Btn::new(Kind::Danger, "Deny")
+                            .small()
+                            .enabled(armed)
+                            .show(ui)
+                            .clicked()
+                        {
+                            answer = Some((req.clone(), Decision::Deny));
+                        }
+                        if Btn::primary("Allow")
+                            .small()
+                            .enabled(armed)
+                            .show(ui)
+                            .clicked()
+                        {
+                            answer = Some((req.clone(), Decision::Allow));
+                        }
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(text).size(12.0).color(p.text))
+                                .truncate(),
+                        );
+                    });
+                });
+            }
+        }
+        // "Allow for 5 minutes" still in force.
+        let now = agents::now_ms();
+        let grants: Vec<Grant> = self
+            .agents_ui
+            .grants
+            .iter()
+            .filter(|g| g.until_ms > now)
+            .cloned()
+            .collect();
+        let mut end = false;
+        if !grants.is_empty() {
+            ui.add_space(4.0);
+            for g in &grants {
+                let mins = g.until_ms.saturating_sub(now).div_ceil(60_000);
+                widgets::caption(
+                    ui,
+                    &format!(
+                        "Not asking {} about {} for {mins} more min.",
+                        agents::client_display_name(&g.client),
+                        g.group.label().to_lowercase()
+                    ),
+                );
+            }
+            end = Btn::secondary("Ask again now").small().show(ui).clicked();
+        }
+        if let Some((req, d)) = answer {
+            self.answer_approval(&req, d);
+        }
+        if end {
+            match approvals::end_grants() {
+                Ok(()) => self.agents_ui.grants.clear(),
+                Err(e) => self.set_toast(false, format!("Couldn't end the 5 minutes: {e}")),
+            }
+        }
+        changed
+    }
 }
