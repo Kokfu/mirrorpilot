@@ -670,7 +670,7 @@ mod tests {
             repeat: 1,
             schedule_mins: 0,
             excluded_serials: Vec::new(),
-            steps,
+            steps: crate::automation::Step::list(steps),
             display: Default::default(),
         }
     }

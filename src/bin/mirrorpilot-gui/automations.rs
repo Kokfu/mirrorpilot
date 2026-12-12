@@ -27,6 +27,28 @@ impl MirrorApp {
         }
         let targets = self.selected_automation_targets();
 
+        // Undo / Redo: catch changes made outside the editor (recording, "Use Open App",
+        // a picture cut out) first, then the keyboard shortcuts.
+        let edit_group = self.edit_group(ctx, is_recording);
+        self.auto_history
+            .observe(&self.automations[self.selected_auto_idx], edit_group);
+        let mut want_undo = false;
+        let mut want_redo = false;
+        // Only while no field has the keyboard (there egui's own undo works on the text)
+        // and the editor isn't busy or behind the picture cut-out window.
+        if !self.auto_running
+            && !is_recording
+            && self.picture_cap.is_none()
+            && !ctx.wants_keyboard_input()
+        {
+            ctx.input_mut(|i| {
+                let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+                want_redo = i.consume_key(shift, egui::Key::Z)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                want_undo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
+            });
+        }
+
         // Row 1: Automation selector + New / Duplicate / Delete
         ui.horizontal(|ui| {
             ui.label(
@@ -52,6 +74,27 @@ impl MirrorApp {
             if self.selected_auto_idx != shown_idx {
                 // Switching automations: save the one just edited first.
                 self.flush_automations();
+            }
+
+            let id = &self.automations[self.selected_auto_idx].id;
+            let editable = !self.auto_running && !is_recording;
+            if Btn::new(Kind::Ghost, "Undo")
+                .small()
+                .enabled(editable && self.auto_history.can_undo(id))
+                .show(ui)
+                .on_hover_text("Undo the last change to this automation (Ctrl+Z)")
+                .clicked()
+            {
+                want_undo = true;
+            }
+            if Btn::new(Kind::Ghost, "Redo")
+                .small()
+                .enabled(editable && self.auto_history.can_redo(id))
+                .show(ui)
+                .on_hover_text("Do the undone change again (Ctrl+Y or Ctrl+Shift+Z)")
+                .clicked()
+            {
+                want_redo = true;
             }
 
             if Btn::secondary("New")
@@ -168,7 +211,9 @@ impl MirrorApp {
                 if let Some(delete) = answer {
                     ctx.data_mut(|d| d.remove::<String>(confirm_delete_id()));
                     if delete {
-                        let name = self.automations.remove(self.selected_auto_idx).name;
+                        let gone = self.automations.remove(self.selected_auto_idx);
+                        self.auto_history.forget(&gone.id);
+                        let name = gone.name;
                         if self.selected_auto_idx >= self.automations.len() {
                             self.selected_auto_idx = self.automations.len() - 1;
                         }
@@ -410,7 +455,7 @@ impl MirrorApp {
                 if !remaining.is_empty() {
                     self.automations[self.selected_auto_idx]
                         .steps
-                        .extend(remaining);
+                        .extend(remaining.into_iter().map(Step::from));
                     modified = true;
                 }
                 self.set_toast(true, "Recording stopped and saved.");
@@ -686,9 +731,9 @@ impl MirrorApp {
                 let steps = &mut self.automations[self.selected_auto_idx].steps;
                 // An If comes with its End if; move steps in between them with the arrows.
                 let opens_block = step.starts_block();
-                steps.push(step);
+                steps.push(step.into());
                 if opens_block {
-                    steps.push(AutomationStep::EndIf);
+                    steps.push(AutomationStep::EndIf.into());
                 }
                 modified = true;
             }
@@ -704,6 +749,14 @@ impl MirrorApp {
         let mut duplicate_idx: Option<usize> = None;
         let mut detect_app_for_step: Option<usize> = None;
         let mut capture_for_step: Option<usize> = None;
+        let mut run_part: Option<std::ops::Range<usize>> = None;
+        let mut run_this: Option<usize> = None;
+        let mut drop_move: Option<(usize, usize)> = None;
+        let can_run = !self.auto_running && !is_recording && !targets.is_empty();
+        let on_phones = match targets.len() {
+            1 => "on 1 phone".to_string(),
+            n => format!("on {n} phones"),
+        };
         let pkgs = self.installed_packages.clone();
         let pictures = self.pictures.clone();
 
@@ -733,8 +786,13 @@ impl MirrorApp {
                 } else {
                     let depths = adb_mirror::automation::block_depths(&self.automations[self.selected_auto_idx].steps);
                     let block_issues = adb_mirror::automation::block_problems(&self.automations[self.selected_auto_idx].steps);
+                    let steps_off = adb_mirror::automation::steps_off(&self.automations[self.selected_auto_idx].steps);
+                    let dragging = egui::DragAndDrop::payload::<StepDrag>(ctx).map(|d| d.0);
+                    let mut card_rects: Vec<egui::Rect> = Vec::with_capacity(step_count);
                     let steps = &mut self.automations[self.selected_auto_idx].steps;
                     for (idx, step) in steps.iter_mut().enumerate() {
+                        let is_off = steps_off.get(idx).copied().unwrap_or(false);
+                        let is_marker = matches!(step.action, AutomationStep::Else | AutomationStep::EndIf);
                         let depth = depths.get(idx).copied().unwrap_or(0).min(MAX_SHOWN_DEPTH);
                         let is_active = active_step_idx == Some(idx);
                         let border = if is_active {
@@ -756,7 +814,37 @@ impl MirrorApp {
                             .outer_margin(egui::Margin { left: (depth as f32 * BLOCK_INDENT) as i8, ..Default::default() })
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                if dragging == Some(idx) {
+                                    ui.multiply_opacity(0.35);
+                                } else if is_off {
+                                    ui.multiply_opacity(0.5);
+                                }
                                 ui.horizontal(|ui| {
+                                    let grip = grip_handle(ui, !self.auto_running);
+                                    if grip.drag_started() {
+                                        egui::DragAndDrop::set_payload(ui.ctx(), StepDrag(idx));
+                                    }
+                                    if is_marker {
+                                        // Else and End if go with their If.
+                                        ui.add_space(ui.spacing().icon_width);
+                                    } else {
+                                        let mut on = step.enabled;
+                                        let tip = if step.enabled {
+                                            "On. Untick to turn this step off: it stays here but runs skip it."
+                                        } else if step.starts_block() {
+                                            "Off: runs skip this If and every step up to its End if. Tick to turn it on."
+                                        } else {
+                                            "Off: runs skip this step. Tick to turn it on."
+                                        };
+                                        if ui
+                                            .add_enabled(!self.auto_running, egui::Checkbox::without_text(&mut on))
+                                            .on_hover_text(tip)
+                                            .changed()
+                                        {
+                                            step.enabled = on;
+                                            modified = true;
+                                        }
+                                    }
                                     ui.label(
                                         egui::RichText::new(format!("{}.", idx + 1))
                                             .strong()
@@ -768,10 +856,19 @@ impl MirrorApp {
                                         step.kind_label(),
                                         step_badge_color(step),
                                     );
+                                    if is_off {
+                                        let why = if step.is_off() {
+                                            "Turned off: runs skip it"
+                                        } else {
+                                            "Its If is turned off, so runs skip it"
+                                        };
+                                        ui.label(egui::RichText::new("Off").size(11.0).strong().color(theme::cur().faint))
+                                            .on_hover_text(why);
+                                    }
 
                                     ui.add_enabled_ui(!self.auto_running, |ui| {
                                         let (chg, want_detect, want_capture) =
-                                            render_step_editor(ui, idx, step, &pkgs, &pictures);
+                                            render_step_editor(ui, idx, &mut step.action, &pkgs, &pictures);
                                         modified |= chg;
                                         if want_detect {
                                             detect_app_for_step = Some(idx);
@@ -806,6 +903,47 @@ impl MirrorApp {
                                             {
                                                 move_up = Some(idx);
                                             }
+                                            if !is_marker {
+                                                let run = Btn::new(Kind::Ghost, "")
+                                                    .icon(Icon::Play)
+                                                    .small()
+                                                    .enabled(can_run)
+                                                    .show(ui)
+                                                    .on_hover_text("Run this step, or the steps from here on");
+                                                let popup_id = ui.make_persistent_id(("run-step", idx));
+                                                if run.clicked() {
+                                                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                                }
+                                                egui::popup::popup_below_widget(
+                                                    ui,
+                                                    popup_id,
+                                                    &run,
+                                                    egui::PopupCloseBehavior::CloseOnClick,
+                                                    |ui| {
+                                                        ui.set_min_width(220.0);
+                                                        let this = if step.starts_block() {
+                                                            format!("Run this If block {on_phones}")
+                                                        } else {
+                                                            format!("Run this step {on_phones}")
+                                                        };
+                                                        if ui
+                                                            .add_enabled(!is_off, egui::Button::new(this).frame(false))
+                                                            .on_hover_text("Runs once. A step inside an If runs as if the If had shown.")
+                                                            .on_disabled_hover_text("It's turned off. Tick it to run it.")
+                                                            .clicked()
+                                                        {
+                                                            run_this = Some(idx);
+                                                        }
+                                                        if ui
+                                                            .add(egui::Button::new(format!("Run from here {on_phones}")).frame(false))
+                                                            .on_hover_text("Runs this step and every step after it, once. Steps turned off are skipped.")
+                                                            .clicked()
+                                                        {
+                                                            run_part = Some(idx..usize::MAX);
+                                                        }
+                                                    },
+                                                );
+                                            }
                                         },
                                     );
                                 });
@@ -827,6 +965,7 @@ impl MirrorApp {
                         // Steps inside an If: a rule on the left for each block they're in,
                         // reaching up to the step above so the block reads as one piece.
                         let rect = card.response.rect;
+                        card_rects.push(rect);
                         let gap = 5.0 + ui.spacing().item_spacing.y;
                         for level in 0..depth {
                             let x = rect.left() + BLOCK_INDENT * level as f32 + BLOCK_INDENT / 2.0;
@@ -837,6 +976,9 @@ impl MirrorApp {
                             );
                         }
                         ui.add_space(5.0);
+                    }
+                    if let Some(from) = dragging {
+                        drop_move = step_drop(ui, from, &card_rects, &depths, steps);
                     }
                 }
 
@@ -903,6 +1045,20 @@ impl MirrorApp {
             }
         }
         let steps = &mut self.automations[self.selected_auto_idx].steps;
+        if let Some((from, gap)) = drop_move {
+            // `gap` is the place between steps it was let go at: before step `gap`.
+            if from < steps.len() && gap != from && gap != from + 1 {
+                let step = steps.remove(from);
+                steps.insert(
+                    if gap > from { gap - 1 } else { gap }.min(steps.len()),
+                    step,
+                );
+                modified = true;
+            }
+        }
+        if let Some(i) = run_this {
+            run_part = Some(adb_mirror::automation::part_to_run(steps, i));
+        }
         if let Some(i) = move_up {
             steps.swap(i, i - 1);
             modified = true;
@@ -924,7 +1080,154 @@ impl MirrorApp {
             // Saved when the edit ends (`save_automations_when_idle`), not every frame.
             self.automations_dirty = Some(Instant::now());
         }
+
+        let idx = self.selected_auto_idx;
+        self.auto_history
+            .observe(&self.automations[idx], self.edit_group(ctx, is_recording));
+        let editable = !self.auto_running && !is_recording;
+        let undone = if editable && want_undo {
+            self.auto_history.undo(&mut self.automations[idx])
+        } else if editable && want_redo {
+            self.auto_history.redo(&mut self.automations[idx])
+        } else {
+            false
+        };
+        if undone {
+            let auto = &self.automations[idx];
+            if auto.schedule_mins == 0 {
+                self.schedule_last_run.remove(&auto.id);
+            } else if !self.schedule_last_run.contains_key(&auto.id) {
+                self.schedule_last_run
+                    .insert(auto.id.clone(), Instant::now());
+            }
+            self.automations_dirty = Some(Instant::now());
+            ctx.request_repaint();
+        }
+
+        if let Some(part) = run_part {
+            self.start_automation_part(ctx, Some(part));
+        }
     }
+
+    /// What a change to the automation right now comes from, for Undo: the field being typed
+    /// in or dragged, or the recording. Changes from the same one make one undo step.
+    fn edit_group(&self, ctx: &egui::Context, is_recording: bool) -> Option<egui::Id> {
+        if is_recording {
+            return Some(egui::Id::new("automation-recording"));
+        }
+        ctx.memory(|m| m.focused()).or_else(|| ctx.dragged_id())
+    }
+}
+
+/// The step being dragged to a new place in the list (its index).
+#[derive(Clone, Copy)]
+struct StepDrag(usize);
+
+/// The dotted handle a step is dragged by.
+fn grip_handle(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), sense);
+    if ui.is_rect_visible(rect) {
+        let color = if enabled && (resp.hovered() || resp.dragged()) {
+            theme::cur().text
+        } else {
+            theme::cur().faint
+        };
+        for row in 0..3 {
+            for col in 0..2 {
+                let at = egui::pos2(
+                    rect.left() + 2.5 + col as f32 * 5.0,
+                    rect.center().y - 5.0 + row as f32 * 5.0,
+                );
+                ui.painter().circle_filled(at, 1.3, color);
+            }
+        }
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(
+            "Drag to move this step (into or out of an If too). The arrows move it as well.",
+        )
+    } else {
+        resp
+    }
+}
+
+/// While step `from` is dragged over the list: shows where it would go, scrolls near the
+/// edges, and when it's let go returns (from, gap): the new place, before step `gap`.
+fn step_drop(
+    ui: &mut egui::Ui,
+    from: usize,
+    cards: &[egui::Rect],
+    depths: &[usize],
+    steps: &[Step],
+) -> Option<(usize, usize)> {
+    let ctx = ui.ctx().clone();
+    let pos = ctx.pointer_latest_pos()?;
+    let (first, last) = (cards.first()?, cards.last()?);
+    let gap = cards
+        .iter()
+        .position(|r| pos.y < r.center().y)
+        .unwrap_or(cards.len());
+    // Line up the mark with the steps it would join: one level in before an Else or End if.
+    let depth = match steps.get(gap) {
+        Some(s) => {
+            let d = depths.get(gap).copied().unwrap_or(0);
+            d + matches!(s.action, AutomationStep::Else | AutomationStep::EndIf) as usize
+        }
+        None => 0,
+    }
+    .min(MAX_SHOWN_DEPTH);
+    let y = match cards.get(gap) {
+        Some(r) => r.top() - 3.0,
+        None => last.bottom() + 2.0,
+    };
+    let left = first.left() + depth as f32 * BLOCK_INDENT;
+    let accent = theme::cur().accent;
+    ui.painter()
+        .hline(left..=first.right(), y, egui::Stroke::new(2.5_f32, accent));
+    ui.painter().circle_filled(egui::pos2(left, y), 4.0, accent);
+
+    // What is being moved, next to the pointer.
+    if let Some(step) = steps.get(from) {
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("step-drag"),
+        ));
+        let text = format!("{}. {}", from + 1, step.kind_label());
+        let galley =
+            painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::cur().text);
+        let rect = egui::Rect::from_min_size(pos + egui::vec2(14.0, -10.0), galley.size())
+            .expand2(egui::vec2(8.0, 4.0));
+        painter.rect(
+            rect,
+            6.0,
+            theme::cur().card,
+            egui::Stroke::new(1.0_f32, accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.min + egui::vec2(8.0, 4.0), galley, theme::cur().text);
+    }
+
+    // Near the top or bottom of the list, scroll it (only while dragging).
+    let clip = ui.clip_rect();
+    let edge = 36.0;
+    if pos.y < clip.top() + edge {
+        ui.scroll_with_delta(egui::vec2(0.0, 10.0));
+        ctx.request_repaint();
+    } else if pos.y > clip.bottom() - edge {
+        ui.scroll_with_delta(egui::vec2(0.0, -10.0));
+        ctx.request_repaint();
+    }
+
+    if ctx.input(|i| i.pointer.any_released()) {
+        egui::DragAndDrop::clear_payload(&ctx);
+        return Some((from, gap));
+    }
+    None
 }
 
 impl MirrorApp {
