@@ -233,7 +233,8 @@ struct MirrorApp {
     auto_running: bool,
     auto_cancel: Arc<AtomicBool>,
     auto_active_step: Option<(u32, usize, String)>,
-    auto_run_logs: Vec<StepExecutionReport>,
+    /// Each automation's last run, step by step, for its "Last run" panel.
+    auto_run_logs: automations::RunLogs,
     schedule_last_run: HashMap<String, Instant>,
     /// The Automations page's History view.
     history_ui: history::HistoryUi,
@@ -840,7 +841,7 @@ impl MirrorApp {
             auto_running: false,
             auto_cancel: Arc::new(AtomicBool::new(false)),
             auto_active_step: None,
-            auto_run_logs: Vec::new(),
+            auto_run_logs: automations::RunLogs::default(),
             schedule_last_run,
             history_ui: Default::default(),
             show_import_box: false,
@@ -1328,7 +1329,7 @@ impl MirrorApp {
         }
 
         self.auto_running = true;
-        self.auto_run_logs.clear();
+        self.auto_run_logs.start(&auto.id);
         self.auto_active_step = None;
         self.auto_cancel = Arc::new(AtomicBool::new(false));
 
