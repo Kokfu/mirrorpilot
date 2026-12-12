@@ -151,7 +151,13 @@ impl AskFirst {
 
     /// Whether `tool` asks first with these settings.
     pub fn asks_for_tool(&self, tool: &str) -> Option<AskGroup> {
-        ask_group(tool).filter(|g| self.asks(*g))
+        let group = ask_group(tool)?;
+        // An automation's steps unlock, tap, type and open links and apps, so running one
+        // asks whenever any of those asks (as the "Control phones" switch also covers it).
+        if tool == "run_automation" && (self.control || self.open_and_launch) {
+            return Some(group);
+        }
+        self.asks(group).then_some(group)
     }
 
     pub fn timeout(&self) -> std::time::Duration {
@@ -559,6 +565,16 @@ mod tests {
             some.asks_for_tool("run_automation"),
             Some(AskGroup::InstallOrAutomation)
         );
+        // An automation taps, types, unlocks and opens links, so it asks with Control or
+        // Open links & apps alone too, but not with neither.
+        for ask in [
+            AskFirst { control: true, ..AskFirst::default() },
+            AskFirst { open_and_launch: true, ..AskFirst::default() },
+        ] {
+            assert_eq!(ask.asks_for_tool("run_automation"), Some(AskGroup::InstallOrAutomation), "{ask:?}");
+            assert_eq!(ask.asks_for_tool("install_apk"), None, "{ask:?}");
+        }
+        assert_eq!(AskFirst::default().asks_for_tool("run_automation"), None);
 
         let odd = AskFirst {
             timeout_secs: 1,

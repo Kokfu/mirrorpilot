@@ -590,6 +590,52 @@ impl Filter {
     }
 }
 
+/// A run as an AI agent that may only use the `allowed` phones sees it: other phones are
+/// left out, failed steps that only went wrong on them are dropped, and their serials are
+/// replaced in the messages that are kept (steps report on every phone as `serial: why`).
+/// `None` when the run used none of the allowed phones.
+pub fn scoped_for(mut r: RunRecord, allowed: impl Fn(&str) -> bool) -> Option<RunRecord> {
+    let hidden: Vec<String> = r
+        .phones
+        .iter()
+        .filter(|p| !allowed(&p.serial))
+        .map(|p| p.serial.clone())
+        .collect();
+    if hidden.is_empty() {
+        return Some(r);
+    }
+    r.phones.retain(|p| allowed(&p.serial));
+    if r.phones.is_empty() {
+        return None;
+    }
+    let visible: Vec<String> = r.phones.iter().map(|p| p.serial.clone()).collect();
+    let redact = |text: &str| {
+        hidden
+            .iter()
+            .filter(|s| !s.is_empty())
+            .fold(text.to_string(), |t, s| t.replace(s.as_str(), "another phone"))
+    };
+    r.failed_steps.retain(|f| {
+        visible.iter().any(|s| names_phone(&f.message, s))
+            || !hidden.iter().any(|s| names_phone(&f.message, s))
+    });
+    for f in &mut r.failed_steps {
+        f.message = redact(&f.message);
+    }
+    for p in &mut r.phones {
+        if let Some(f) = &mut p.failed {
+            f.message = redact(&f.message);
+        }
+    }
+    r.stopped_reason = redact(&r.stopped_reason);
+    let phones_failed = r.phones.iter().filter(|p| p.outcome == Outcome::Failed).count();
+    r.failed_count = r.failed_steps.len().max(phones_failed);
+    if r.outcome == Outcome::Failed && r.failed_count == 0 {
+        r.outcome = Outcome::Passed;
+    }
+    Some(r)
+}
+
 /// "1.2 s", "3 min 4 s", "1 h 5 min".
 pub fn duration_label(ms: u64) -> String {
     let s = ms / 1000;
@@ -759,6 +805,52 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn agents_only_see_their_phones_in_a_run() {
+        let fail = |step: usize, message: &str| FailedStep {
+            round: 1,
+            step,
+            summary: "Tap text".into(),
+            message: message.into(),
+        };
+        let phone = |serial: &str, failed: Option<FailedStep>| PhoneResult {
+            serial: serial.into(),
+            outcome: if failed.is_some() { Outcome::Failed } else { Outcome::Passed },
+            failed,
+            ..PhoneResult::default()
+        };
+        let both = "FAILED 0/2 (AAA111: not found; SECRET9: not found)";
+        let run = RunRecord {
+            outcome: Outcome::Failed,
+            failed_count: 2,
+            failed_steps: vec![fail(1, both), fail(2, "FAILED 1/2 (SECRET9: screen locked)")],
+            phones: vec![phone("AAA111", Some(fail(1, both))), phone("SECRET9", Some(fail(1, both)))],
+            ..RunRecord::default()
+        };
+        let allowed = |s: &str| s == "AAA111";
+
+        let seen = scoped_for(run.clone(), allowed).unwrap();
+        assert_eq!(seen.phones.len(), 1);
+        assert_eq!(seen.failed_steps.len(), 1, "step 2 only failed on the hidden phone");
+        assert_eq!(seen.failed_count, 1);
+        let text = serde_json::to_string(&seen).unwrap();
+        assert!(!text.contains("SECRET9"), "{text}");
+        assert!(seen.failed_steps[0].message.contains("another phone: not found"));
+
+        // Only the hidden phone failed: the agent's view of the run passed.
+        let mut only_hidden = run.clone();
+        only_hidden.failed_steps = vec![fail(2, "FAILED 1/2 (SECRET9: screen locked)")];
+        only_hidden.phones = vec![phone("AAA111", None), phone("SECRET9", Some(fail(2, "x")))];
+        let seen = scoped_for(only_hidden, allowed).unwrap();
+        assert_eq!((seen.outcome, seen.failed_count), (Outcome::Passed, 0));
+
+        // A run on hidden phones only is left out; with every phone allowed nothing changes.
+        let mut elsewhere = run.clone();
+        elsewhere.phones.retain(|p| p.serial == "SECRET9");
+        assert!(scoped_for(elsewhere, allowed).is_none());
+        assert_eq!(scoped_for(run.clone(), |_| true).unwrap(), run);
     }
 
     fn auto(steps: Vec<AutomationStep>) -> Automation {

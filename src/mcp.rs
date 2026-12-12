@@ -271,7 +271,7 @@ fn all_tool_definitions() -> Value {
         },
         {
             "name": "open_url",
-            "description": "Open a URL in Chrome or default browser on target device(s).",
+            "description": "Open a URL in Chrome or default browser on target device(s). Links with a user name before the address (user@host) are refused with URL_NOT_ALLOWED.",
             "inputSchema": {
                 "type": "object",
                 "required": ["url"],
@@ -493,6 +493,38 @@ fn agent_repeat(args: &Value) -> Option<u32> {
         .map(|n| n.clamp(1, MAX_AGENT_REPEAT as u64) as u32)
 }
 
+/// The site an agent's link opens, checked before anything happens. A user name in front
+/// of the address (`https://accounts.google.com@evil.example/`) is refused: the part
+/// before `@` can look like the site while the link goes elsewhere, and a long one pushes
+/// the real site out of the "Ask me first" prompt. Links without `http://` or
+/// `https://` are opened as `https://`, as `broadcast_open_url` does.
+fn check_agent_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    let lower = url.to_ascii_lowercase();
+    let rest = ["https://", "http://"]
+        .iter()
+        .find(|p| lower.starts_with(*p))
+        .map_or(url, |p| &url[p.len()..]);
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let refuse = |why: &str| {
+        Err(format!(
+            "URL_NOT_ALLOWED: {why}. Give a plain web address such as https://example.com/page."
+        ))
+    };
+    if authority.contains('@') {
+        return refuse("the link has a user name before the address (an '@' before the first '/'), which can hide the site it really opens");
+    }
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().map(|h| format!("[{h}]")).unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    };
+    if host.trim().is_empty() {
+        return refuse("the link has no site in it");
+    }
+    Ok(host.to_ascii_lowercase())
+}
+
 /// Checks an agent's `apk_path` without touching the file system: only an absolute
 /// path on a local drive letter, with no `..`, ending in `.apk`. Network shares (which
 /// make Windows sign in to another computer), device paths and relative paths are refused.
@@ -663,6 +695,12 @@ fn ask_first(name: &str, args: &Value, perms: &AgentPermissions) -> Result<&'sta
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_default();
+        }
+        "open_url" => {
+            let url = args.get("url").and_then(|v| v.as_str()).ok_or("Missing 'url'")?;
+            let host = check_agent_url(url)?;
+            // The site first, so a long link can't push it out of the prompt.
+            detail = format!("{host} \u{b7} {}", url.trim());
         }
         "run_automation" => {
             let raw = args
@@ -908,6 +946,7 @@ fn call_tool_scoped(
                 .get("url")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'url'")?;
+            check_agent_url(url)?;
             let browser = args.get("browser").and_then(|v| v.as_str());
             Ok(ToolOutcome::json(
                 json!({ "results": broadcast_open_url(&serials, url, browser)? }),
@@ -1036,14 +1075,16 @@ fn list_runs_body(args: &Value) -> Value {
         .and_then(|v| v.as_u64())
         .unwrap_or(20)
         .clamp(1, MAX_LIST_RUNS) as usize;
+    // A phone the agent may not use is never looked up, so the filter can't tell it
+    // whether that phone took part in a run.
+    if filter.phone.as_deref().is_some_and(|p| !in_scope(p)) {
+        return json!({ "runs": [] });
+    }
     let (runs, skipped) = history::load();
     let runs: Vec<history::RunRecord> = runs
         .into_iter()
+        .filter_map(|r| history::scoped_for(r, in_scope))
         .filter(|r| filter.matches(r))
-        .filter_map(|mut r| {
-            r.phones.retain(|p| in_scope(&p.serial));
-            (!r.phones.is_empty()).then_some(r)
-        })
         .take(limit)
         .collect();
     let mut body = json!({ "runs": runs });
@@ -1353,6 +1394,31 @@ mod tests {
         assert_eq!(code(should_stop(true, &p, &targets)), Some("PAUSED_BY_HUMAN"));
         // An unreadable permissions file stops the run.
         assert!(should_stop(false, &AgentPermissions::read_only(), &targets).is_some());
+    }
+
+    #[test]
+    fn links_with_a_user_name_are_refused_and_the_site_is_found() {
+        let long = format!("https://accounts.google.com:443;signin;{}@evil.example/", "x".repeat(180));
+        for bad in [
+            "https://accounts.google.com@evil.example/",
+            long.as_str(),
+            "user:pass@evil.example",
+            "HTTP://a@b.example",
+            "https:///path-only",
+            "   ",
+        ] {
+            let err = check_agent_url(bad).unwrap_err();
+            assert!(err.starts_with("URL_NOT_ALLOWED: "), "{bad}: {err}");
+        }
+        for (good, host) in [
+            ("https://Example.com/a@b", "example.com"),
+            ("example.com/page?x=1", "example.com"),
+            ("http://example.com:8080#frag", "example.com"),
+            ("https://[::1]:8443/", "[::1]"),
+            ("https://evil.example\\@google.com", "evil.example"),
+        ] {
+            assert_eq!(check_agent_url(good).as_deref(), Ok(host), "{good}");
+        }
     }
 
     #[test]

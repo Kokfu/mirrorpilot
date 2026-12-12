@@ -41,6 +41,10 @@ Line numbers refer to `b0272f5`.
 | S26 | Medium | A restored backup brings in `extra_args`, so a shared backup can make every mirror record (S20's premise no longer held) | Fixed (unreleased) |
 | S27 | Low | A PNG whose header claims a huge size aborts the process; saved through a backup, it crashes every picture step | Fixed (unreleased) |
 | S28 | Low | Imported and restored automations keep their schedule and start on every phone without a click | Fixed (unreleased) |
+| S29 | Low | With Ask me first set to Control phones only, `run_automation` isn't asked | Fixed (unreleased) |
+| S30 | Low | `list_runs` shows phones outside the allow-list in failed-step messages, and its phone filter reveals whether one took part | Fixed (unreleased) |
+| S31 | Low | A queued Ask me first request is armed the moment it moves onto the card, so a double-click can approve it | Fixed (unreleased) |
+| S32 | Low | The `open_url` prompt can hide the real site behind a long `user@` part | Fixed (unreleased) |
 
 ## Findings
 
@@ -289,7 +293,7 @@ Screen and UI-tree text from any app goes to agents unchanged. This is inherent 
 
 ## Unreleased features (focused review, 2026-12-12)
 
-A focused, source-only review of the features after 0.8 (Ask me first, the 22 MCP tools, backup and restore, imports with pictures, the update check, crash reports and the app log, run history, the Pictures manager, second screen, the install scripts), from three boundaries: an AI agent over MCP, someone who hands you a file, and the network, phone and logs. S26–S28 are fixed; the rest are open.
+A focused, source-only review of the features after 0.8 (Ask me first, the 22 MCP tools, backup and restore, imports with pictures, the update check, crash reports and the app log, run history, the Pictures manager, second screen, the install scripts), from three boundaries: an AI agent over MCP, someone who hands you a file, and the network, phone and logs. S26–S32 are fixed; the rest are open.
 
 ### S26: A restored backup brings in `extra_args` (Medium, fixed)
 
@@ -303,11 +307,23 @@ A focused, source-only review of the features after 0.8 (Ask me first, the 22 MC
 
 An automation from **From file…**, a paste or a restore kept `schedule_mins`, and the scheduler started it on every online phone without a click (unlock with saved PINs, typing, links). Fix: `parse_import` and the restore turn schedules off and the app says so. Tests: `imported_automations_never_keep_a_schedule` and the S26 test.
 
+### S29: `run_automation` not asked under Control phones (Low, fixed)
+
+`ask_group` puts `run_automation` with installs, so with only **Control phones** (or only **Open links & apps**) ticked, an agent's automation unlocked, tapped, typed and opened links without a prompt, although S5 already counts it as Control for the permission switch. Fix: `AskFirst::asks_for_tool` asks for `run_automation` whenever Control phones or Open links & apps asks too; the AI Agents page says so. Test: `ask_first_is_off_by_default_and_never_for_read_only_tools` (extended).
+
+### S30: `list_runs` shows other phones (Low, fixed)
+
+`list_runs_body` filtered only `phones`; `failed_steps[].message` (and the copy in each phone's `failed`) still named every phone as `serial: why`, and the `serial` filter ran before the scope, so an agent could test whether a phone it may not use took part. Fix: `history::scoped_for` drops failed steps that only went wrong on other phones, replaces their serials with "another phone", recounts `failed_count` and the outcome; a `serial` the agent may not use returns no runs. Test: `agents_only_see_their_phones_in_a_run`. TypeText summaries in step text remain the deferred S8/S22 exposure.
+
+### S31: A queued request skips the button delay (Low, fixed)
+
+The 700 ms delay was measured from when the GUI first saw a request, so a request queued behind another was armed the moment it moved onto the card (or up the waiting list). Fix: the delay counts from the latest of: first seen, moved onto the card, the waiting list's last change of order, and the window coming to the front (`arm_wait` in the GUI's `agents_page.rs`). Test: `buttons_wait_from_the_latest_moment`. Still worth a check in the running app: whether egui keeps keyboard focus on Allow when the next card appears.
+
+### S32: The `open_url` prompt can hide the real site (Low, fixed)
+
+The prompt showed the raw link cut to 200 characters, so `https://accounts.google.com:443;…@evil.example/` read as Google. Fix: `check_agent_url` refuses links with `@` before the first `/` (`URL_NOT_ALLOWED`), both before asking and in the tool itself, and the prompt shows the site first. Test: `links_with_a_user_name_are_refused_and_the_site_is_found`.
+
 ### Open findings from the same review
 
-- **Low:** with "Ask me first" set to Control only, `run_automation` isn't asked (`ask_group` puts it with installs), although S5 counts it as Control.
-- **Low:** `list_runs` shows phones outside an agent's allow-list in run-level `failed_steps` messages (`serial: why`), and its `serial` filter runs before the scope filter.
-- **Low:** the Allow button's delay counts from when a request was first seen, not from when it became the visible card, so a queued second request can be approved by a double-click.
-- **Low:** the `open_url` prompt cuts long URLs at 200 characters, which can hide the real host after `user@`.
 - **Low:** "Copy report" only replaces serials and addresses known at that moment (old serials, pairing addresses, mDNS names and IPv6 get through).
-- **Info:** crash reports keep the raw panic message and their "Copy report" isn't scrubbed; "Allow for 5 minutes" covers every allowed phone and is keyed by the MCP process id only; camera `start_mirror` is only asked with "Before every action"; two phones whose serials clean up to the same name share a mirror log; `COM¹`-style names pass `is_device_name`; SECURITY.md still says the app only talks to phones (the optional update check talks to GitHub).
+- **Info:** crash reports keep the raw panic message and their "Copy report" isn't scrubbed; "Allow for 5 minutes" covers every allowed phone and is keyed by the MCP process id only; camera `start_mirror` is only asked with "Before every action"; the prompt shows `type_text` as a character count only and doesn't show `display`; two phones whose serials clean up to the same name share a mirror log; `COM¹`-style names pass `is_device_name`; SECURITY.md still says the app only talks to phones (the optional update check talks to GitHub).

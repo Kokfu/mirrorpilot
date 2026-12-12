@@ -63,11 +63,32 @@ pub(super) struct AgentsUi {
     /// When each request was first shown; its buttons work only after a short moment,
     /// so a click meant for something else can't answer a prompt that just appeared.
     shown_at: HashMap<String, Instant>,
+    /// The request on the prompt card, and since when it has been the one shown. A queued
+    /// request that moves onto the card waits again, so a double-click can't answer it.
+    front: Option<(String, Instant)>,
+    /// The waiting list's order on the AI Agents page, and when it last changed (rows move
+    /// up under the pointer when one is answered).
+    list_order: (Vec<String>, Instant),
+    /// When the window last came to the front: the click that brings it forward mustn't
+    /// also answer.
+    focused_at: Option<Instant>,
+    was_focused: bool,
     ctx: egui::Context,
 }
 
 /// How long a new prompt's buttons stay disabled.
 const ARM_DELAY: Duration = Duration::from_millis(700);
+
+/// How long until buttons shown since `moments` (the latest counts) start to work;
+/// `Duration::ZERO` when they already do.
+fn arm_wait(moments: &[Option<Instant>]) -> Duration {
+    moments
+        .iter()
+        .flatten()
+        .max()
+        .map(|latest| ARM_DELAY.saturating_sub(latest.elapsed()))
+        .unwrap_or(ARM_DELAY)
+}
 
 /// Size and modified time of a file; `None` when it is missing or can't be inspected.
 fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
@@ -76,6 +97,34 @@ fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
 }
 
 impl AgentsUi {
+    /// Notes when the window comes to the front (call once a frame).
+    fn note_focus(&mut self, focused: bool) {
+        if focused && !self.was_focused {
+            self.focused_at = Some(Instant::now());
+        }
+        self.was_focused = focused;
+    }
+
+    /// When `id` became the request on the prompt card.
+    fn front_since(&mut self, id: &str) -> Instant {
+        match &self.front {
+            Some((front, since)) if front == id => *since,
+            _ => {
+                let now = Instant::now();
+                self.front = Some((id.to_string(), now));
+                now
+            }
+        }
+    }
+
+    /// When the waiting list last changed order.
+    fn list_order_since(&mut self, ids: Vec<String>) -> Instant {
+        if self.list_order.0 != ids {
+            self.list_order = (ids, Instant::now());
+        }
+        self.list_order.1
+    }
+
     pub fn new(ctx: &egui::Context) -> Self {
         let mut s = Self {
             tab: ClientTab::ClaudeDesktop,
@@ -93,6 +142,10 @@ impl AgentsUi {
             watcher: None,
             approvals_changed: Arc::new(AtomicBool::new(false)),
             shown_at: HashMap::new(),
+            front: None,
+            list_order: (Vec::new(), Instant::now()),
+            focused_at: None,
+            was_focused: false,
             ctx: ctx.clone(),
         };
         s.refresh();
@@ -812,20 +865,22 @@ impl MirrorApp {
                 egui::UserAttentionType::Critical,
             ));
         }
+        self.agents_ui.note_focus(ctx.input(|i| i.focused));
         let now = agents::now_ms();
         self.agents_ui.approvals.retain(|r| r.expires_ms > now);
         let Some(req) = self.agents_ui.approvals.first().cloned() else {
+            self.agents_ui.front = None;
             return;
         };
         let p = theme::pal(ctx);
         let more = self.agents_ui.approvals.len() - 1;
-        let shown = self
-            .agents_ui
-            .shown_at
-            .get(&req.id)
-            .map(|t| t.elapsed())
-            .unwrap_or_default();
-        let armed = shown >= ARM_DELAY;
+        let front = self.agents_ui.front_since(&req.id);
+        let wait = arm_wait(&[
+            self.agents_ui.shown_at.get(&req.id).copied(),
+            Some(front),
+            self.agents_ui.focused_at,
+        ]);
+        let armed = wait.is_zero();
         let mut decision = None;
         egui::Area::new(egui::Id::new("agent-approval"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 18.0))
@@ -855,7 +910,7 @@ impl MirrorApp {
         ctx.request_repaint_after(if armed {
             Duration::from_secs(1)
         } else {
-            ARM_DELAY.saturating_sub(shown) + Duration::from_millis(20)
+            wait + Duration::from_millis(20)
         });
     }
 
@@ -1007,7 +1062,7 @@ impl MirrorApp {
                     (
                         &mut ask.control,
                         "Control phones",
-                        "Tap, type, swipe, keys, unlock",
+                        "Tap, type, swipe, keys, unlock, and running automations",
                     ),
                     (
                         &mut ask.install_and_automations,
@@ -1017,7 +1072,7 @@ impl MirrorApp {
                     (
                         &mut ask.open_and_launch,
                         "Open links & apps",
-                        "Open a web link, open an app",
+                        "Open a web link, open an app, and running automations",
                     ),
                 ] {
                     let lone = last && *value;
@@ -1061,6 +1116,9 @@ impl MirrorApp {
 
         // Requests waiting (the same ones the prompt shows, one at a time).
         let waiting = self.agents_ui.approvals.clone();
+        let order_since = self
+            .agents_ui
+            .list_order_since(waiting.iter().map(|r| r.id.clone()).collect());
         let mut answer: Option<(Request, Decision)> = None;
         if !waiting.is_empty() {
             ui.add_space(6.0);
@@ -1070,11 +1128,12 @@ impl MirrorApp {
                 &format!("{} waiting for you", waiting.len()),
             );
             for req in &waiting {
-                let armed = self
-                    .agents_ui
-                    .shown_at
-                    .get(&req.id)
-                    .is_some_and(|t| t.elapsed() >= ARM_DELAY);
+                let armed = arm_wait(&[
+                    self.agents_ui.shown_at.get(&req.id).copied(),
+                    Some(order_since),
+                    self.agents_ui.focused_at,
+                ])
+                .is_zero();
                 ui.horizontal(|ui| {
                     let mut text = format!(
                         "{}: {}",
@@ -1144,5 +1203,22 @@ impl MirrorApp {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_wait_from_the_latest_moment() {
+        let long_ago = Instant::now() - Duration::from_secs(5);
+        assert!(arm_wait(&[Some(long_ago)]).is_zero(), "seen long ago: works");
+        // A request seen long ago that only just moved onto the card, or a window that
+        // only just came to the front, waits again.
+        let just_now = Instant::now();
+        assert!(arm_wait(&[Some(long_ago), Some(just_now)]) > Duration::from_millis(500));
+        assert!(arm_wait(&[Some(long_ago), None, Some(just_now)]) > Duration::from_millis(500));
+        assert_eq!(arm_wait(&[None, None]), ARM_DELAY, "nothing known: wait the full delay");
     }
 }

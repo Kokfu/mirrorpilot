@@ -19,7 +19,7 @@ files read as "off"):
 | Group | Tools | Asked with |
 |---|---|---|
 | Control phones | `tap_text`, `tap_position`, `scroll`, `type_text`, `press_key`, `unlock_devices` | Control phones, or Every |
-| Install apps & run automations | `install_apk`, `run_automation` | that box, or Every |
+| Install apps & run automations | `install_apk`, `run_automation` | that box, or Every; `run_automation` also with Control phones or Open links & apps (`AskFirst::asks_for_tool`) |
 | Open links & apps | `open_url`, `launch_app` | that box, or Every |
 | Other | `start_mirror`, `stop_mirror`, any tool added later that isn't listed as read-only | Every only |
 
