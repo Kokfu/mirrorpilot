@@ -213,70 +213,69 @@ impl MirrorApp {
         self.history_ui.pump_thumbs(ctx);
 
         let mut filter = self.history_ui.filter.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("Automation").size(12.0).color(p.faint));
-            let mut names: Vec<(String, String)> = Vec::new();
-            for r in &self.history_ui.runs {
-                if !names.iter().any(|(id, _)| *id == r.automation_id) {
-                    names.push((r.automation_id.clone(), r.automation_name.clone()));
+        // No filters to show before the first run: there would be nothing to filter.
+        let has_runs = !self.history_ui.runs.is_empty();
+        if has_runs {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Automation").size(12.0).color(p.faint));
+                let mut names: Vec<(String, String)> = Vec::new();
+                for r in &self.history_ui.runs {
+                    if !names.iter().any(|(id, _)| *id == r.automation_id) {
+                        names.push((r.automation_id.clone(), r.automation_name.clone()));
+                    }
                 }
-            }
-            names.sort_by_key(|n| n.1.to_lowercase());
-            let shown = filter
-                .automation
-                .as_ref()
-                .and_then(|id| names.iter().find(|n| n.0 == *id).map(|n| n.1.clone()))
-                .unwrap_or_else(|| "All automations".to_string());
-            egui::ComboBox::from_id_salt("history_auto")
-                .selected_text(shown)
-                .width(200.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut filter.automation, None, "All automations");
-                    for (id, name) in names {
-                        ui.selectable_value(&mut filter.automation, Some(id), name);
+                names.sort_by_key(|n| n.1.to_lowercase());
+                let shown = filter
+                    .automation
+                    .as_ref()
+                    .and_then(|id| names.iter().find(|n| n.0 == *id).map(|n| n.1.clone()))
+                    .unwrap_or_else(|| "All automations".to_string());
+                egui::ComboBox::from_id_salt("history_auto")
+                    .selected_text(shown)
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut filter.automation, None, "All automations");
+                        for (id, name) in names {
+                            ui.selectable_value(&mut filter.automation, Some(id), name);
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Phone").size(12.0).color(p.faint));
+                let mut serials: Vec<String> = Vec::new();
+                for r in &self.history_ui.runs {
+                    for ph in &r.phones {
+                        if !serials.contains(&ph.serial) {
+                            serials.push(ph.serial.clone());
+                        }
+                    }
+                }
+                serials.sort();
+                let shown = filter
+                    .phone
+                    .as_deref()
+                    .map(|s| self.history_phone_name(s))
+                    .unwrap_or_else(|| "All phones".to_string());
+                egui::ComboBox::from_id_salt("history_phone")
+                    .selected_text(shown)
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut filter.phone, None, "All phones");
+                        for s in serials {
+                            let name = self.history_phone_name(&s);
+                            ui.selectable_value(&mut filter.phone, Some(s), name);
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.checkbox(&mut filter.failed_only, "Failed or stopped only");
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if Btn::new(Kind::Danger, "Clear history").small().show(ui).clicked() {
+                        self.history_ui.confirm_clear = true;
                     }
                 });
-
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("Phone").size(12.0).color(p.faint));
-            let mut serials: Vec<String> = Vec::new();
-            for r in &self.history_ui.runs {
-                for ph in &r.phones {
-                    if !serials.contains(&ph.serial) {
-                        serials.push(ph.serial.clone());
-                    }
-                }
-            }
-            serials.sort();
-            let shown = filter
-                .phone
-                .as_deref()
-                .map(|s| self.history_phone_name(s))
-                .unwrap_or_else(|| "All phones".to_string());
-            egui::ComboBox::from_id_salt("history_phone")
-                .selected_text(shown)
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut filter.phone, None, "All phones");
-                    for s in serials {
-                        let name = self.history_phone_name(&s);
-                        ui.selectable_value(&mut filter.phone, Some(s), name);
-                    }
-                });
-            ui.add_space(8.0);
-            ui.checkbox(&mut filter.failed_only, "Failed or stopped only");
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.history_ui.runs.is_empty()
-                    && Btn::new(Kind::Danger, "Clear history")
-                        .small()
-                        .show(ui)
-                        .clicked()
-                {
-                    self.history_ui.confirm_clear = true;
-                }
             });
-        });
+        }
         if filter != self.history_ui.filter {
             self.history_ui.filter = filter;
             self.history_ui.apply_filter();
@@ -321,11 +320,19 @@ impl MirrorApp {
         }
         ui.add_space(8.0);
 
-        if self.history_ui.runs.is_empty() {
-            widgets::muted(
-                ui,
-                "No runs yet. Every run is kept here: from this app, its schedule, the command line or an AI agent.",
-            );
+        if !has_runs {
+            ui.vertical_centered(|ui| {
+                ui.add_space(36.0);
+                ui.label(egui::RichText::new("No runs yet").size(15.0).strong().color(p.text));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Run an automation and it shows here, with how each phone did. Runs from a schedule, the command line or an AI agent are kept too.",
+                    )
+                    .size(12.0)
+                    .color(p.faint),
+                );
+            });
             return;
         }
 

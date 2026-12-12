@@ -447,17 +447,10 @@ impl MirrorApp {
                                             r.started && r.message.contains("now uses H.264")
                                         })
                                         .count();
-                                    let switched = if h264 > 0 {
-                                        format!(
-                                            " ({h264} switched to H.264: no H.265 on the phone)"
-                                        )
-                                    } else {
-                                        String::new()
-                                    };
                                     WorkerEvent::Toast {
                                         ok: failed == 0,
-                                        message: format!(
-                                            "Started {started}, already running {running}, failed {failed}{switched}"
+                                        message: devices::mirror_start_summary(
+                                            started, running, failed, h264,
                                         ),
                                     }
                                 }

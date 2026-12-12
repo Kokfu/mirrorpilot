@@ -27,7 +27,7 @@ impl MirrorApp {
         }
         let targets = self.selected_automation_targets();
 
-        // Undo / Redo: catch changes made outside the editor (recording, "Use Open App",
+        // Undo / Redo: catch changes made outside the editor (recording, "Use app open on phone",
         // a picture cut out) first, then the keyboard shortcuts.
         let edit_group = self.edit_group(ctx, is_recording);
         self.auto_history
@@ -562,7 +562,7 @@ impl MirrorApp {
 
         ui.add_space(6.0);
 
-        // Row 3: "+ Add Step" plain-English visual chip palette
+        // Row 3: "Add a step": one menu per kind of step, each entry named as its step card is.
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new("Add a step")
@@ -572,150 +572,37 @@ impl MirrorApp {
             );
             let mut add_step: Option<AutomationStep> = None;
             let enabled = !self.auto_running;
+            let picture = self.pictures.first().cloned().unwrap_or_default();
 
-            if Btn::secondary("Unlock").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text(
-                    "Wake screen, swipe up, and automatically enter each phone's saved Note/PIN if locked",
-                )
-                .clicked()
-            {
-                add_step = Some(AutomationStep::Unlock { pin: String::new() });
-            }
-
-            if Btn::secondary("Website").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::OpenUrl {
-                    url: "https://www.google.com".to_string(),
-                    browser: "chrome".to_string(),
-                });
-            }
-            if Btn::secondary("App or game").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::LaunchApp {
-                    package: "com.android.chrome".to_string(),
-                });
-            }
-            if Btn::secondary("Tap text").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::TapText {
-                    query: "Continue".to_string(),
-                    exact: false,
-                });
-            }
-            if Btn::secondary("Tap if shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Optional conditional tap: taps if visible on screen, skips cleanly if absent (great for popups)")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::IfTextTap {
-                    query: "Skip".to_string(),
-                    exact: false,
-                });
-            }
-            if Btn::secondary("Wait for text").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::WaitText {
-                    query: "Loaded".to_string(),
-                    timeout_secs: 12,
-                });
-            }
-            if Btn::secondary("Scroll").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::Scroll {
-                    direction: "up".to_string(),
-                });
-            }
-            if Btn::secondary("Type").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::TypeText {
-                    text: "hello".to_string(),
-                });
-            }
-            if Btn::secondary("Key").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::PressKey {
-                    keycode: "HOME".to_string(),
-                });
-            }
-            if Btn::secondary("Wait").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::Wait { ms: 1000 });
-            }
-            if Btn::secondary("Screenshot").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .clicked()
-            {
-                add_step = Some(AutomationStep::Screenshot);
-            }
-            if Btn::secondary("Tap picture").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Wait for a button or icon to appear, then tap it. You cut the picture out of a phone screenshot.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::TapImage {
-                    image: self.pictures.first().cloned().unwrap_or_default(),
-                    timeout_secs: 10,
-                    optional: false,
-                    matching: Default::default(),
-                });
-            }
-            if Btn::secondary("Watch picture").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Like Tap picture, but looks many times a second and taps at once: for things that are on screen only briefly. Fastest with the phone's mirror open.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::WatchImage {
-                    image: self.pictures.first().cloned().unwrap_or_default(),
-                    timeout_secs: 60,
-                    optional: false,
-                    keep_tapping: false,
-                    matching: Default::default(),
-                });
-            }
-            if Btn::secondary("If picture shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Adds an If and its End if. The steps between them run only on the phones where the picture shows within a few seconds. Add an Else for the other phones.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::IfImage {
-                    image: self.pictures.first().cloned().unwrap_or_default(),
-                    wait_secs: 3,
-                });
-            }
-            if Btn::secondary("If text shown").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Adds an If and its End if. The steps between them run only on the phones where the text shows within a few seconds.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::IfText {
-                    query: "Claim".to_string(),
-                    exact: false,
-                    wait_secs: 3,
-                });
-            }
-            if Btn::secondary("Else").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Inside an If: the steps after Else run on the phones where the If didn't show.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::Else);
-            }
-            if Btn::secondary("End if").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Ends an If: every phone carries on with the steps after it.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::EndIf);
-            }
-            if Btn::secondary("Wait until picture gone").icon(Icon::Plus).small().enabled(enabled).show(ui)
-                .on_hover_text("Waits until a picture is no longer on screen, such as a loading circle or a popup that closes by itself.")
-                .clicked()
-            {
-                add_step = Some(AutomationStep::WaitImageGone {
-                    image: self.pictures.first().cloned().unwrap_or_default(),
-                    timeout_secs: 10,
-                    optional: false,
-                });
+            for group in add_step_groups(&picture) {
+                let menu = Btn::secondary(group.name)
+                    .icon(Icon::Plus)
+                    .menu()
+                    .small()
+                    .enabled(enabled)
+                    .show(ui)
+                    .on_hover_text(group.tip);
+                let popup_id = ui.make_persistent_id(("add-step-menu", group.name));
+                if menu.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                }
+                egui::popup::popup_below_widget(
+                    ui,
+                    popup_id,
+                    &menu,
+                    egui::PopupCloseBehavior::CloseOnClick,
+                    |ui| {
+                        ui.set_min_width(250.0);
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            for (step, tip) in group.entries {
+                                let item = add_step_item(ui, step.kind_label(), tip);
+                                if ui.add_enabled(enabled, item).clicked() {
+                                    add_step = Some(step);
+                                }
+                            }
+                        });
+                    },
+                );
             }
 
             if let Some(first_online) = targets.first().cloned() {
@@ -1304,6 +1191,144 @@ fn step_badge_color(step: &AutomationStep) -> egui::Color32 {
     }
 }
 
+/// One "Add a step" menu: its name, what it holds, and the steps it adds with what each does.
+struct AddStepGroup {
+    name: &'static str,
+    tip: &'static str,
+    entries: Vec<(AutomationStep, &'static str)>,
+}
+
+/// The "Add a step" menus, in order. Each entry shows its step's own name (`kind_label`),
+/// so the menu, the step card, the run log and History all say the same thing. `picture` is
+/// the saved picture new picture steps start with (empty when there is none yet).
+fn add_step_groups(picture: &str) -> [AddStepGroup; 4] {
+    let pic = || picture.to_string();
+    [
+        AddStepGroup {
+            name: "Phone",
+            tip: "Unlock, open an app or website, press a key, scroll or type",
+            entries: vec![
+                (
+                    AutomationStep::Unlock { pin: String::new() },
+                    "Wakes the screen and enters each phone's saved Note/PIN if it's locked",
+                ),
+                (
+                    AutomationStep::LaunchApp { package: "com.android.chrome".to_string() },
+                    "Opens an app or game by its package name",
+                ),
+                (
+                    AutomationStep::OpenUrl {
+                        url: "https://www.google.com".to_string(),
+                        browser: "chrome".to_string(),
+                    },
+                    "Opens a web address in Chrome or the phone's default browser",
+                ),
+                (
+                    AutomationStep::PressKey { keycode: "HOME".to_string() },
+                    "Presses a phone button such as Home, Back or Volume",
+                ),
+                (
+                    AutomationStep::Scroll { direction: "up".to_string() },
+                    "Scrolls a feed or turns a page",
+                ),
+                (
+                    AutomationStep::TypeText { text: "hello".to_string() },
+                    "Types text into the box that is selected on the phone",
+                ),
+            ],
+        },
+        AddStepGroup {
+            name: "Text",
+            tip: "Tap, wait for or check text on the screen",
+            entries: vec![
+                (
+                    AutomationStep::TapText { query: "Continue".to_string(), exact: false },
+                    "Taps the button or label showing this text",
+                ),
+                (
+                    AutomationStep::IfTextTap { query: "Skip".to_string(), exact: false },
+                    "Taps the text if it's on screen and carries on if it isn't: good for popups",
+                ),
+                (
+                    AutomationStep::WaitText { query: "Loaded".to_string(), timeout_secs: 12 },
+                    "Waits until this text shows on screen",
+                ),
+                (
+                    AutomationStep::IfText { query: "Claim".to_string(), exact: false, wait_secs: 3 },
+                    "Adds an If and its End if: the steps between them run only on the phones where the text shows within a few seconds",
+                ),
+            ],
+        },
+        AddStepGroup {
+            name: "Picture",
+            tip: "Tap, watch for or check a picture you cut out of a phone screenshot",
+            entries: vec![
+                (
+                    AutomationStep::TapImage {
+                        image: pic(),
+                        timeout_secs: 10,
+                        optional: false,
+                        matching: Default::default(),
+                    },
+                    "Waits for a button or icon to show, then taps it",
+                ),
+                (
+                    AutomationStep::WatchImage {
+                        image: pic(),
+                        timeout_secs: 60,
+                        optional: false,
+                        keep_tapping: false,
+                        matching: Default::default(),
+                    },
+                    "Like Tap picture, but looks many times a second: for things on screen only briefly. Fastest with the phone's mirror open.",
+                ),
+                (
+                    AutomationStep::IfImage { image: pic(), wait_secs: 3 },
+                    "Adds an If and its End if: the steps between them run only on the phones where the picture shows within a few seconds",
+                ),
+                (
+                    AutomationStep::WaitImageGone { image: pic(), timeout_secs: 10, optional: false },
+                    "Waits until a picture is no longer on screen, such as a loading circle",
+                ),
+            ],
+        },
+        AddStepGroup {
+            name: "Flow",
+            tip: "Pause, take a screenshot, or add an Else or End if",
+            entries: vec![
+                (AutomationStep::Wait { ms: 1000 }, "Pauses for a set time"),
+                (AutomationStep::Screenshot, "Saves a screenshot of every phone"),
+                (
+                    AutomationStep::Else,
+                    "Inside an If: the steps after Else run on the phones where the If didn't show",
+                ),
+                (
+                    AutomationStep::EndIf,
+                    "Ends an If: every phone carries on with the steps after it",
+                ),
+            ],
+        },
+    ]
+}
+
+/// A two-line entry of an "Add a step" menu: the step's name, and what it does in small print.
+fn add_step_item(ui: &egui::Ui, name: &str, tip: &str) -> egui::SelectableLabel {
+    let p = theme::cur();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        name,
+        0.0,
+        egui::TextFormat { font_id: theme::strong(12.5), color: p.text, ..Default::default() },
+    );
+    job.append(
+        &format!("\n{tip}"),
+        0.0,
+        egui::TextFormat { font_id: theme::body(11.0), color: p.faint, ..Default::default() },
+    );
+    job.wrap.max_width = 300.0_f32.min(ui.ctx().screen_rect().width() - 40.0);
+    egui::SelectableLabel::new(false, job)
+}
+
 /// The "Match" menu of a picture step: strictness, colour check and where to look.
 fn picture_match_menu(ui: &mut egui::Ui, image: &str, m: &mut adb_mirror::imagematch::PictureMatch) -> bool {
     use adb_mirror::imagematch::{self, AROUND_CUT, LOOK_IN, STRICTNESS};
@@ -1468,14 +1493,14 @@ fn render_step_editor(
             if ui
                 .add(
                     egui::Button::new(
-                        egui::RichText::new("Use Open App")
+                        egui::RichText::new("Use app open on phone")
                             .size(10.5)
                             .color(theme::cur().accent),
                     )
                     .corner_radius(4.0),
                 )
                 .on_hover_text(
-                    "Open the app/game on your phone first, then click here to auto-fill its exact package ID",
+                    "Fills in the package name of the app or game open on the phone right now. Open it on the phone first.",
                 )
                 .clicked()
             {
@@ -1526,10 +1551,10 @@ fn render_step_editor(
         }
         AutomationStep::Scroll { direction } => {
             let lbl = match direction.as_str() {
-                "up" => "Scroll Down (feed)",
-                "down" => "Scroll Up (feed)",
-                "left" => "Next Page (->)",
-                "right" => "Prev Page (<-)",
+                "up" => "Scroll down (feed)",
+                "down" => "Scroll up (feed)",
+                "left" => "Next page (→)",
+                "right" => "Previous page (←)",
                 other => other,
             };
             egui::ComboBox::from_id_salt(("scroll_cb", idx))
@@ -1537,10 +1562,10 @@ fn render_step_editor(
                 .width(150.0)
                 .show_ui(ui, |ui| {
                     for (val, text) in [
-                        ("up", "Scroll Down (feed)"),
-                        ("down", "Scroll Up (feed)"),
-                        ("left", "Next Page (->)"),
-                        ("right", "Prev Page (<-)"),
+                        ("up", "Scroll down (feed)"),
+                        ("down", "Scroll up (feed)"),
+                        ("left", "Next page (→)"),
+                        ("right", "Previous page (←)"),
                     ] {
                         changed |= ui
                             .selectable_value(direction, val.to_string(), text)
@@ -1816,4 +1841,34 @@ fn render_step_editor(
         }
     }
     (changed, want_detect_open_app, want_capture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_step_groups;
+
+    #[test]
+    fn add_step_menus_hold_every_step_once() {
+        let groups = add_step_groups("claim");
+        let names: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.entries.iter().map(|(step, _)| step.kind_label()))
+            .collect();
+        // Every step but the two that only recording makes (Tap screen, Swipe screen).
+        assert_eq!(names.len(), 18, "{names:?}");
+        for (i, name) in names.iter().enumerate() {
+            assert!(!names[..i].contains(name), "{name} is in two menus");
+        }
+        assert!(!names.contains(&"Tap screen") && !names.contains(&"Swipe screen"));
+        let menus: Vec<&str> = groups.iter().map(|g| g.name).collect();
+        assert_eq!(menus, ["Phone", "Text", "Picture", "Flow"]);
+        for g in &groups {
+            for (step, tip) in &g.entries {
+                assert!(!tip.is_empty(), "{} has no description", step.kind_label());
+                if let Some(picture) = step.picture() {
+                    assert_eq!(picture, "claim");
+                }
+            }
+        }
+    }
 }
