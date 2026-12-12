@@ -121,6 +121,13 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 - **Tile windows** in the selection bar arranges all mirror windows on screen. Drop an `.apk` on MirrorPilot to install it on the selected phones, or any other file to copy it to `/sdcard/Download/`.
 - Inside a mirror window: right-click = Back, middle-click = Home, `Ctrl+C`/`Ctrl+V` share the clipboard.
 
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screens/all-phones-dark.png" alt="All phones in one window: three demo phones side by side, each with its name, battery and a Pop out button"><br><sub><b>All phones in one window</b>, with <b>Pop out</b> on each phone</sub></td>
+<td width="50%"><img src="docs/assets/screens/devices-light.png" alt="Devices page in the light theme with three phones mirroring and the One window button at the top"><br><sub><b>Devices</b>, light theme: three phones mirroring</sub></td>
+</tr>
+</table>
+
 ### Control many phones at once (Group Control)
 
 1. Mirror two or more phones and open **Group Control**.
@@ -140,7 +147,7 @@ A direction pad works like a joystick: WASD (or the arrow keys) push a finger fr
 <table>
 <tr>
 <td width="50%"><img src="docs/assets/screens/group-control-dark.png" alt="Group Control page with game keys"><br><sub><b>Group Control</b> and <b>Game keys</b></sub></td>
-<td width="50%"><img src="docs/assets/screens/automations-dark.png" alt="Automations page with a Tap picture step"><br><sub><b>Automations</b> with a <b>Tap picture</b> step</sub></td>
+<td width="50%"><img src="docs/assets/screens/automations-dark.png" alt="Automations page with an If picture shown block, an Else branch and the Picture menu of Add a step open"><br><sub><b>Automations</b> with an <b>If picture shown</b> block and the <b>Picture</b> menu</sub></td>
 </tr>
 </table>
 
@@ -167,6 +174,13 @@ Drag a step by its handle to move it (into or out of an If too), untick it to tu
 Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N phones**. A step that isn't set up yet (no picture, no text) says so in red, and the message at the end says how many steps failed. **Export** and **Import** (paste, or **From file…**) share automations as JSON, with the pictures their steps use inside (Import asks before replacing a picture with the same name). **Pictures** shows every saved picture with a small preview, its size and which automations use it; unused ones are marked, and you can rename one (its steps follow) or delete it (to the Recycle Bin). The same automations run from the command line (`mirrorpilot run`) and for AI agents (`run_automation`).
 
 **History** (top right of the Automations page) keeps every run: from the app, its schedule, the command line or an AI agent. Each run shows who started it, when, how long it took, and for each phone whether it passed, the first step that failed and why, and the screenshots it saved (small pictures; click one to open it). Filter by automation, by phone, or only runs that failed. **Run again** runs it on the same phones, **Open folder** shows its screenshots, and **Copy report** copies a short Markdown report. **Clear history** forgets the runs; the screenshots stay. The history keeps the newest runs up to 1 MB (roughly 800 to 1,500 runs, fewer when runs use many phones).
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screens/history-dark.png" alt="Automation History: three runs listed, one selected with each phone marked Passed and the screenshot it saved"><br><sub><b>History</b>: every run, each phone's result and screenshots</sub></td>
+<td width="50%"><img src="docs/assets/screens/pictures-dark.png" alt="Pictures window: four saved pictures with previews, sizes, which automation uses each, and one marked Not used"><br><sub><b>Pictures</b>: what each saved picture is used by</sub></td>
+</tr>
+</table>
 
 <details>
 <summary><strong>Example: an automation as JSON</strong> (what <b>Export</b> gives you)</summary>
@@ -213,8 +227,8 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/screens/settings-light.png" alt="Settings page with mirroring options"><br><sub><b>Settings</b>, light theme</sub></td>
-<td width="50%"><img src="docs/assets/screens/ai-agents-dark.png" alt="AI Agents page with pause banner and permission switches"><br><sub><b>AI Agents</b>: setup, permissions, activity</sub></td>
+<td width="50%"><img src="docs/assets/screens/settings-light.png" alt="Settings page in the light theme: theme, live previews, all phones in one window, and mirroring options"><br><sub><b>Settings</b>, light theme</sub></td>
+<td width="50%"><img src="docs/assets/screens/ai-agents-dark.png" alt="AI Agents page with an Ask me first request from Claude Desktop to run an automation, with Allow, Allow for 5 minutes and Deny"><br><sub><b>AI Agents</b>: an <b>Ask me first</b> request, permissions</sub></td>
 </tr>
 </table>
 
