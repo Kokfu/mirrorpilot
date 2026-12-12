@@ -66,7 +66,7 @@ scrcpy 2.0 or newer is recommended; camera needs 2.2+, the second screen 3.0+. A
 **Option A: installer script (recommended).** Download `mirrorpilot-vX.Y.Z-windows-x64.zip` and its `.sha256` from the [latest release](https://github.com/Kokfu/mirrorpilot/releases/latest), check the download and extract it:
 
 ```powershell
-$zip = ".\mirrorpilot-v0.8.0-windows-x64.zip"
+$zip = ".\mirrorpilot-v0.9.0-windows-x64.zip"
 (Get-FileHash $zip -Algorithm SHA256).Hash -eq (Get-Content "$zip.sha256").Trim()   # must print True
 Expand-Archive $zip -DestinationPath .\mirrorpilot
 powershell -ExecutionPolicy Bypass -File .\mirrorpilot\install.ps1
@@ -312,7 +312,7 @@ Add `--serial <serial>` (repeatable) to target specific phones; without it, comm
     "scrcpy_version": "scrcpy 3.3.1 (demo stand-in)",
     "set_aside_files": [],
     "unauthorized_devices": 0,
-    "version": "0.8.0"
+    "version": "0.9.0"
   },
   "ok": true
 }
@@ -477,7 +477,7 @@ Requests (one JSON-RPC message per line on stdin) and the replies, shortened whe
 // → initialize
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"readme-demo","version":"1"}}}
 // ←
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"mirrorpilot","version":"0.8.0"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"mirrorpilot","version":"0.9.0"}}}
 
 // → a "see" tool works while agents are paused
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}

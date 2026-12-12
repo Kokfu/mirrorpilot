@@ -1,6 +1,6 @@
 [package]
 name = "adb-mirror"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "MirrorPilot: see, control and automate many Android phones from Windows, with group control, no-code automations and a supervised MCP server for AI agents (powered by scrcpy)"
 license = "MIT"
