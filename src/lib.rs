@@ -2822,6 +2822,16 @@ impl Screenshot {
     /// Checks what `adb exec-out screencap` in `format` printed. A raw screenshot that came
     /// through but can't be read marks the phone for PNGs from then on.
     pub fn from_output(format: ShotFormat, out: Output, serial: &str) -> Result<Self, String> {
+        Self::check(format, out, serial, true)
+    }
+
+    /// [`Screenshot::from_output`] for a raw `screencap -d` of a second screen. One that can't
+    /// be read says nothing about the phone's own screen, so its screenshots stay as they are.
+    pub fn from_second_screen_output(out: Output, serial: &str) -> Result<Self, String> {
+        Self::check(ShotFormat::Raw, out, serial, false)
+    }
+
+    fn check(format: ShotFormat, out: Output, serial: &str, main_screen: bool) -> Result<Self, String> {
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(if stderr.is_empty() { format!("Screenshot failed for {serial}") } else { stderr });
@@ -2832,6 +2842,9 @@ impl Screenshot {
             }
             ShotFormat::Raw => {
                 if let Err(e) = fastwatch::raw_screencap_header(&out.stdout) {
+                    if !main_screen {
+                        return Err(format!("Couldn't read the second screen's screenshot from {serial} ({e})"));
+                    }
                     if let Ok(mut l) = RAW_UNREADABLE.lock() {
                         if !l.iter().any(|s| s == serial) {
                             l.push(serial.to_string());
@@ -4799,6 +4812,27 @@ mod tests {
         assert!(Screenshot::from_output(ShotFormat::Raw, ok_output(bad), serial).is_err());
         assert_eq!(ShotFormat::for_serial(serial), ShotFormat::Png);
         assert_eq!(ShotFormat::for_serial("USBTEST-OTHER"), ShotFormat::Raw, "only that phone");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_second_screen_shot_keeps_raw_for_the_phone() {
+        let serial = "USBTEST-SECOND-SCREEN";
+        let mut bad = Vec::new();
+        for v in [1u32, 1, 99] {
+            bad.extend_from_slice(&v.to_le_bytes());
+        }
+        bad.extend_from_slice(&[0; 4]);
+        assert!(Screenshot::from_second_screen_output(ok_output(bad), serial).is_err());
+        assert_eq!(ShotFormat::for_serial(serial), ShotFormat::Raw, "its own screen stays raw");
+        let mut good = Vec::new();
+        for v in [1u32, 1, 1] {
+            good.extend_from_slice(&v.to_le_bytes());
+        }
+        good.extend_from_slice(&[10, 20, 30, 255]);
+        let shot = Screenshot::from_second_screen_output(ok_output(good), serial).unwrap();
+        assert_eq!(shot.format, ShotFormat::Raw);
+        assert_eq!(shot.gray().unwrap().w, 1);
     }
 
     #[cfg(windows)]

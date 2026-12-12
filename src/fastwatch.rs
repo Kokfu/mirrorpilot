@@ -478,7 +478,7 @@ fn adb_screen(
                 .args(["-s", serial, "exec-out", "screencap", "-d", &id.to_string()])
                 .output()
                 .map_err(|e| format!("Failed to capture screen: {e}"))?;
-            crate::Screenshot::from_output(crate::ShotFormat::Raw, out, serial)?
+            crate::Screenshot::from_second_screen_output(out, serial)?
         }
     };
     if colour {
