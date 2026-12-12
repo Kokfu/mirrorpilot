@@ -914,18 +914,26 @@ impl MirrorApp {
     }
 
     fn push_sync_targets(&self) {
+        // What the mirror window shows: the second screen's size when it shows one.
+        fn mirrored_size(d: &DeviceInfo) -> (u32, u32) {
+            d.second_screen
+                .map(|s| s.size())
+                .or(d.screen_size)
+                .unwrap_or((1080, 2340))
+        }
         let targets: Vec<SyncTarget> = self
             .devices
             .iter()
             .filter(|d| d.online && d.mirroring && !self.sync_excluded.contains(&d.serial))
             .filter_map(|d| {
                 let pid = d.mirror_pid?;
-                let (w, h) = d.screen_size.unwrap_or((1080, 2340));
+                let (w, h) = mirrored_size(d);
                 Some(SyncTarget {
                     serial: d.serial.clone(),
                     pid,
                     width: w,
                     height: h,
+                    display: d.second_screen.map(|s| s.id),
                 })
             })
             .collect();
@@ -935,12 +943,13 @@ impl MirrorApp {
             .iter()
             .filter(|d| d.online && d.mirroring)
             .filter_map(|d| {
-                let (w, h) = d.screen_size.unwrap_or((1080, 2340));
+                let (w, h) = mirrored_size(d);
                 Some(SyncTarget {
                     serial: d.serial.clone(),
                     pid: d.mirror_pid?,
                     width: w,
                     height: h,
+                    display: d.second_screen.map(|s| s.id),
                 })
             })
             .collect();

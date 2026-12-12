@@ -186,7 +186,7 @@ Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N ph
 }
 ```
 
-Step kinds: `unlock`, `open_url`, `launch_app`, `tap_text`, `if_text_tap`, `wait_text`, `tap_image`, `watch_image` (`timeout_secs`, `optional`, `keep_tapping`; both picture steps also take `min_score` 0.3–0.99 (default 0.80), `check_colour` and `region` `[left, top, right, bottom]` as 0–1 of the screen, each left out when not set), `scroll` (`up`/`down`/`left`/`right`), `tap_pos`, `swipe_pos` (0.0–1.0 of the screen), `type_text`, `press_key` (`HOME`, `BACK`, `ENTER`, …), `wait` (`ms`), `screenshot`, `if_image` (`image`, `wait_secs`, default 3), `if_text` (`query`, `exact`, `wait_secs`), `else`, `end_if`, `wait_image_gone` (`image`, `timeout_secs`, `optional`). Every `if_image` / `if_text` needs its `end_if`, with at most one `else` between them. `tap_image`, `watch_image`, `if_image` and `wait_image_gone` name a picture in the data folder's `pictures` folder, without `.png`. An empty `pin` uses each phone's saved PIN.
+Step kinds: `unlock`, `open_url`, `launch_app`, `tap_text`, `if_text_tap`, `wait_text`, `tap_image`, `watch_image` (`timeout_secs`, `optional`, `keep_tapping`; both picture steps also take `min_score` 0.3–0.99 (default 0.80), `check_colour` and `region` `[left, top, right, bottom]` as 0–1 of the screen, each left out when not set), `scroll` (`up`/`down`/`left`/`right`), `tap_pos`, `swipe_pos` (0.0–1.0 of the screen), `type_text`, `press_key` (`HOME`, `BACK`, `ENTER`, …), `wait` (`ms`), `screenshot`, `if_image` (`image`, `wait_secs`, default 3), `if_text` (`query`, `exact`, `wait_secs`), `else`, `end_if`, `wait_image_gone` (`image`, `timeout_secs`, `optional`). An automation's optional `display` (`main` or `second`; left out = whatever the mirror shows) picks the screen its steps act on. Every `if_image` / `if_text` needs its `end_if`, with at most one `else` between them. `tap_image`, `watch_image`, `if_image` and `wait_image_gone` name a picture in the data folder's `pictures` folder, without `.png`. An empty `pin` uses each phone's saved PIN.
 </details>
 
 ### Camera, second screen and other mirror options
@@ -195,7 +195,7 @@ In **Settings › Mirroring**:
 
 | Setting | Effect | Needs |
 | :-- | :-- | :-- |
-| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on (from the phone's launcher in that window) without touching the phone's own screen, or show a phone camera. | scrcpy 3.0+ (second screen), 2.2+ and Android 12+ (camera) |
+| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on without touching the phone's own screen, or show a phone camera. On a second screen, Launch app, screenshots, taps, picture and text steps, Group Control and game keys act on that screen ([details](GUIDE.md#the-second-screen-and-the-rest-of-mirrorpilot)). | scrcpy 3.0+ and Android 10+ (second screen), 2.2+ and Android 12+ (camera) |
 | **Second screen size** / **Camera** | Shown under the matching **Show** choice: the second screen's size (same as the phone, 720p, 1080p, 1440p), or the front or back camera. | scrcpy 3.0+ / 2.2+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate (not every phone can encode it). | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone screen off when you close its mirror. | scrcpy 1.21+ |
@@ -227,6 +227,7 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 | List phones / full status | `mirrorpilot list --json`, `mirrorpilot status --json` |
 | Mirror all phones, record each to MP4 | `mirrorpilot start --all --record session.mp4 --json` |
 | Camera, second screen, H.265 for this start only | `mirrorpilot start <serial> --show screen\|second-screen\|camera`, `--camera-facing front\|back`, `--display-size 1920x1080`, `--h265`/`--no-h265`, `--lock-on-close`/`--no-lock-on-close` |
+| Act on the phone's own screen or its second screen | `--display main\|second` on any command (default: whatever the mirror shows) |
 | Arrange and close windows | `mirrorpilot tile --json`, `mirrorpilot stop --all --json` |
 | Nickname and encrypted PIN | `mirrorpilot rename <serial> "Desk phone" --json`, `mirrorpilot note <serial> "1234" --json` |
 | Wi-Fi | `mirrorpilot wireless <serial> --json`, `mirrorpilot pair 192.168.1.50:37123 123456`, `mirrorpilot connect 192.168.1.50:5555` |
@@ -373,7 +374,7 @@ if (-not $r.ok) { $r.report.logs | Where-Object { -not $_.ok } | Format-List; ex
 - **Control:** `start_mirror`, `stop_mirror`, `unlock_devices`, `tap_text`, `tap_position`, `scroll`, `type_text`, `press_key`, `open_url`, `launch_app`
 - **Install and run:** `install_apk`, `run_automation`
 
-`start_mirror` shows the phone screen unless the agent passes `show: "second_screen"` (with optional `display_size: "1920x1080"`) or `show: "camera"` (with optional `camera_facing: "front"`/`"back"`); `h265` and `lock_on_close` follow Settings unless given. Nothing it picks is saved.
+`start_mirror` shows the phone screen unless the agent passes `show: "second_screen"` (with optional `display_size: "1920x1080"`) or `show: "camera"` (with optional `camera_facing: "front"`/`"back"`); `h265` and `lock_on_close` follow Settings unless given. Nothing it picks is saved. When a mirror shows a second screen, the screen tools act on it; they take an optional `display` (`"main"`, `"second"` or `"auto"`, the default), and `list_devices` shows each mirror's `second_screen`.
 
 ### Connect your AI app
 

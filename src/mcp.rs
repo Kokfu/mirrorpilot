@@ -10,6 +10,7 @@
 
 use crate::agents::{self, ActivityEntry, AgentPermissions, ToolClass};
 use crate::automation::{detect_foreground_app, load_automations, run_automation};
+use crate::display::DisplayTarget;
 use crate::{
     broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_tap_normalized, broadcast_text,
@@ -52,11 +53,42 @@ fn online_in_scope() -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Tools that act on a phone's screen take an optional `display` (see `display`).
+const DISPLAY_TOOLS: [&str; 10] = [
+    "get_ui_tree",
+    "capture_screenshot",
+    "tap_text",
+    "tap_position",
+    "scroll",
+    "type_text",
+    "press_key",
+    "open_url",
+    "launch_app",
+    "run_automation",
+];
+
 fn tool_definitions() -> Value {
+    let mut tools = all_tool_definitions();
+    if let Some(list) = tools.as_array_mut() {
+        for tool in list
+            .iter_mut()
+            .filter(|t| DISPLAY_TOOLS.iter().any(|n| t["name"] == *n))
+        {
+            tool["inputSchema"]["properties"]["display"] = json!({
+                "type": "string",
+                "enum": ["auto", "main", "second"],
+                "description": "Which screen to act on when the phone's mirror shows a second screen (Show: Second screen): auto (default) follows the mirror, main is the phone's own screen, second is the second screen (an error if none is open). Without a second screen open, auto and main are the same."
+            });
+        }
+    }
+    tools
+}
+
+fn all_tool_definitions() -> Value {
     json!([
         {
             "name": "list_devices",
-            "description": "List all connected Android ADB devices with custom aliases, screen sizes, battery levels, transport (USB/Wi-Fi), and live mirroring PIDs.",
+            "description": "List all connected Android ADB devices with custom aliases, screen sizes, battery levels, transport (USB/Wi-Fi), live mirroring PIDs, and second_screen (display id and size) when a mirror shows a second screen.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -519,6 +551,15 @@ fn start_failure_text(res: &crate::StartResult) -> String {
     .to_string()
 }
 
+/// The optional `display` argument (auto when left out).
+fn display_arg(args: &Value) -> Result<DisplayTarget, String> {
+    match args.get("display") {
+        None | Some(Value::Null) => Ok(DisplayTarget::Auto),
+        Some(Value::String(s)) => DisplayTarget::parse(s),
+        Some(_) => Err("'display' must be one of: auto, main, second.".to_string()),
+    }
+}
+
 fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
     if is_mutating_tool(name) && is_agent_paused() {
         return Err(PAUSED_MSG.to_string());
@@ -527,6 +568,9 @@ fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
     if let Some(refusal) = perms.refusal_for_tool(name) {
         return Err(refusal.to_string());
     }
+    let display = display_arg(args)?;
+    // Every phone this call touches acts on that screen until the call ends.
+    let _display = crate::display::choose(None, display);
     let scope = (!perms.only_serials.is_empty()).then(|| perms.only_serials.clone());
     SCOPE.with(|s| *s.borrow_mut() = scope);
     let result = call_tool_scoped(name, args, &perms);
@@ -763,7 +807,13 @@ fn call_tool_scoped(
                 .ok_or("Missing 'name'")?;
             let repeat = agent_repeat(args);
             let list = load_automations();
-            let auto = find_automation(&list, name)?;
+            let mut auto = find_automation(&list, name)?.clone();
+            // An agent's `display` wins over the automation's own choice.
+            let display = display_arg(args)?;
+            if !display.is_auto() {
+                auto.display = display;
+            }
+            let auto = &auto;
             let mut serials = extract_serials(args)?;
             if !has_explicit_serials(args) && !auto.excluded_serials.is_empty() {
                 serials.retain(|s| !auto.excluded_serials.contains(s));
@@ -1150,6 +1200,44 @@ mod tests {
         ] {
             assert!(check_apk_path(good).is_ok(), "{good}");
         }
+    }
+
+    #[test]
+    fn screen_tools_take_an_optional_display() {
+        let tools = tool_definitions();
+        let tool = |name: &str| {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        for name in DISPLAY_TOOLS {
+            let display = &tool(name)["inputSchema"]["properties"]["display"];
+            assert_eq!(display["enum"], json!(["auto", "main", "second"]), "{name}");
+            // Optional: never in `required`.
+            let required = tool(name)["inputSchema"]["required"].clone();
+            assert!(
+                !required
+                    .as_array()
+                    .is_some_and(|r| r.contains(&json!("display"))),
+                "{name}"
+            );
+        }
+        assert!(tool("list_devices")["inputSchema"]["properties"]["display"].is_null());
+        assert_eq!(display_arg(&json!({})), Ok(DisplayTarget::Auto));
+        assert_eq!(
+            display_arg(&json!({ "display": "second" })),
+            Ok(DisplayTarget::Second)
+        );
+        assert_eq!(
+            display_arg(&json!({ "display": "main" })),
+            Ok(DisplayTarget::Main)
+        );
+        assert!(display_arg(&json!({ "display": 2 })).is_err());
+        assert!(display_arg(&json!({ "display": "third" })).is_err());
     }
 
     fn automation(id: &str, name: &str) -> crate::automation::Automation {

@@ -12,6 +12,7 @@ use adb_mirror::{
 };
 use adb_mirror::{CameraFacing, DisplaySize, MirrorOverrides, VideoSource};
 use adb_mirror::brand;
+use adb_mirror::display::DisplayTarget;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
 use std::path::PathBuf;
@@ -29,6 +30,11 @@ struct Cli {
     /// Output machine-readable JSON (ideal for AI agents and scripts)
     #[arg(long, global = true)]
     json: bool,
+
+    /// Which screen to act on when a phone's mirror shows a second screen: auto (default,
+    /// whatever the mirror shows), main (the phone's own screen) or second
+    #[arg(long, global = true, value_name = "auto|main|second", value_parser = DisplayTarget::parse, default_value = "auto", hide_default_value = true)]
+    display: DisplayTarget,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -612,6 +618,9 @@ fn run() -> ExitCode {
     // Settle the Human Takeover default before any command writes profile state, so a
     // brand-new profile is recorded as "agents paused" (see agent_pause_state).
     let _ = adb_mirror::agent_pause_state();
+
+    // Actions on every phone go to the chosen screen while this command runs.
+    let _display = adb_mirror::display::choose(None, cli.display);
 
     let Some(command) = cli.command else {
         return match launch_gui_detached() {
@@ -1202,8 +1211,8 @@ fn run() -> ExitCode {
             serials,
         } => {
             let list = load_automations();
-            let auto = match adb_mirror::automation::find_automation(&list, &name) {
-                Ok(a) => a,
+            let mut auto = match adb_mirror::automation::find_automation(&list, &name) {
+                Ok(a) => a.clone(),
                 Err(e) => {
                     return print_err(
                         cli.json,
@@ -1232,9 +1241,13 @@ fn run() -> ExitCode {
                 );
             }
 
+            // --display wins over the automation's own choice.
+            if !cli.display.is_auto() {
+                auto.display = cli.display;
+            }
             let cancel = Arc::new(AtomicBool::new(false));
             let json_mode = cli.json;
-            let report = run_automation(auto, &targets, repeat, &cancel, |loop_i, step_i, summary, done| {
+            let report = run_automation(&auto, &targets, repeat, &cancel, |loop_i, step_i, summary, done| {
                 if !json_mode {
                     if let Some(r) = done {
                         let mark = if r.ok { "OK" } else { "WARN" };

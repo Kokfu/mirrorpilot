@@ -136,7 +136,7 @@ Open **Automations** to build routines that run on several phones at once:
 | Setting | What it does | Needs |
 | :--- | :--- | :--- |
 | **Show: Phone screen** | The normal mirror (default). | |
-| **Show: Second screen** | Opens a new, empty virtual display on the phone. Open apps on it from the phone's own launcher shown in that window, without disturbing the phone's own screen. (MirrorPilot's **Launch app**, screenshots and automations still act on the phone's main screen.) | scrcpy 3.0+ |
+| **Show: Second screen** | Opens a new, empty virtual display on the phone, without disturbing the phone's own screen. Launch apps on it with MirrorPilot's **Launch app** (or the phone's launcher, where it shows one). Screenshots, taps, automations, Group Control and game keys then act on the second screen too (see below). | scrcpy 3.0+, Android 10+ |
 | **Second screen size** *(with Second screen)* | **Same as the phone** (default), or 1280 x 720, 1920 x 1080 or 2560 x 1440. Bigger sizes give apps more room, like a tablet. | scrcpy 3.0+ |
 | **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.2+, Android 12+ |
 | **Camera** *(with Camera)* | **Phone's pick** (the first camera the phone lists, default), **Front** or **Back**. | scrcpy 2.2+ |
@@ -145,6 +145,20 @@ Open **Automations** to build routines that run on several phones at once:
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 
 If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). Click a preview to open that phone's mirror, or to bring its window to the front when it's already open. A black preview is labelled **Screen off or protected**: the screen is off, or what's on it blocks screenshots (see section 5).
+
+### The second screen and the rest of MirrorPilot
+
+When a phone's mirror shows a second screen, MirrorPilot acts on that screen, the one you see:
+
+- **Launch app**, **Open URL**, **Tap position**, **Swipe**, **Scroll**, **Type text** and **Press button** go to the second screen.
+- **Screenshots**, **Tap picture**, **Watch picture (fast)**, **If picture shown**, **Wait until picture gone**, **Cut out** and the live preview on the phone card copy the picture from the second screen's mirror window. Keep that window open. It can sit behind other windows, but not minimised: Android can't take a picture of a second screen itself on every version (Android 11 can't).
+- **Tap text**, **Wait for text** and **If text shown** read the second screen's text. Android only reads the text of the screen that has its focus, so MirrorPilot first sends a key that does nothing to the second screen to move the focus there. That needs an app open on it: an empty second screen can't take the focus, and the step says so.
+- **Group Control** and **game keys** on a phone showing a second screen use Android's `input` command with the screen's number. That is slower than the fast input the phone's own screen uses: about 0.2–0.8 s per tap instead of 26–39 ms.
+- **Unlock** always works on the phone's own screen, where the lock screen is.
+
+To act on the phone's own screen while its mirror shows a second screen, pick **Screen: Phone's own screen** in the automation's **Run on** row (it shows when a phone has a second screen open). On the command line, add `--display main` (or `--display second`) to any command. AI agents pass `display: "main"` or `"second"` to the screen tools. Without a second screen open, nothing changes.
+
+**Checked on:** an Android 11 emulator with scrcpy 4.1 (every item above). Android 10 and 12+ should work the same way (second screens need Android 10); on Android 12 and newer Android may also take a picture of a second screen itself, so a minimised window may not matter there. Not yet checked on real phones.
 
 ---
 
@@ -199,6 +213,7 @@ If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the 
 - **What agents may do**: switches for **Control phones** and **Install apps & run automations**, and **Which phones** to limit them to specific devices. Blocked calls return `NOT_PERMITTED` or `PHONE_NOT_ALLOWED`.
 - **Recent activity** lists each call with its phone and result; typed text is recorded only as a length.
 - **Mirrors an agent opens** show the phone screen, whatever **Show** says in Settings, unless the agent asks for `show: "second_screen"` (optionally with `display_size: "1920x1080"`) or `show: "camera"` (optionally with `camera_facing: "front"` or `"back"`). H.265 and lock-on-close follow Settings unless the agent passes `h265` or `lock_on_close`. Nothing an agent picks is saved.
+- **Second screens**: when a phone's mirror shows a second screen, the screen tools (`capture_screenshot`, `get_ui_tree`, `tap_text`, `tap_position`, `scroll`, `type_text`, `press_key`, `open_url`, `launch_app`, `run_automation`) act on it. They take an optional `display`: `"main"` for the phone's own screen, `"second"` for the second screen (an error when none is open), `"auto"` (the default) for whatever the mirror shows. `list_devices` shows each mirror's `second_screen` (its number and size).
 - **Connect an AI app** shows a ready config for Claude Desktop, Claude Code, Cursor, Codex and Antigravity with the full program path, and **`Test connection`** runs a real handshake.
 
 ### CLI Command Reference

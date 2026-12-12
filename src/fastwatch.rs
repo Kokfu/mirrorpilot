@@ -7,10 +7,15 @@
 //! taps through Group Control's fast input (`monkey --port`, about 20 ms) instead of
 //! `adb shell input tap`. Without a mirror window it asks the phone for an uncompressed
 //! screenshot, which still skips the compression.
+//!
+//! On a second screen (see `display`) it reads that screen's mirror window and taps with
+//! `input -d <id>`: `monkey --port` can't pick a display, so those taps take the slower
+//! `input` path (about 100–200 ms instead of 20 ms).
 
+use crate::display::Target;
 use crate::imagematch::{self, Gray, Picture, PictureMatch, Prepared, Rgb, Search, Verdict};
 use crate::sync::FastInput;
-use crate::{active_sessions, find_adb, query_screen_size};
+use crate::{active_sessions, find_adb, new_hidden_command, query_screen_size};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -106,8 +111,9 @@ pub fn watch_and_tap_with(
     cancel: &AtomicBool,
 ) -> Result<WatchReport, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
-    let input = FastInput::hold(serial);
-    let mut eyes = Eyes::new(serial, &adb);
+    let target = crate::display::target(serial)?;
+    let input = FastInput::hold_on(serial, target.display_id());
+    let mut eyes = Eyes::new(serial, &adb, target);
     let started = Instant::now();
     let mut report = WatchReport {
         best_score: -1.0,
@@ -215,8 +221,10 @@ struct Eyes {
     /// Windows that didn't show the phone's screen: not tried again.
     #[cfg(windows)]
     rejected: Vec<isize>,
-    /// Phone screen size, short side first.
+    /// Phone screen size (or its second screen's), short side first.
     phone: Option<(u32, u32)>,
+    /// Which display is watched (its second screen, or the phone's own).
+    target: Target,
     checked: bool,
     /// Why the mirror window wasn't used for the last look.
     why_adb: &'static str,
@@ -225,10 +233,14 @@ struct Eyes {
 }
 
 impl Eyes {
-    fn new(serial: &str, adb: &Path) -> Self {
+    fn new(serial: &str, adb: &Path, target: Target) -> Self {
         #[cfg(not(windows))]
         let _ = active_sessions;
-        let phone = query_screen_size(serial).map(|(w, h)| (w.min(h), w.max(h)));
+        let phone = match target.second {
+            Some(s) => Some(s.size()),
+            None => query_screen_size(serial),
+        }
+        .map(|(w, h)| (w.min(h), w.max(h)));
         Self {
             serial: serial.to_string(),
             adb: adb.to_path_buf(),
@@ -239,6 +251,7 @@ impl Eyes {
             #[cfg(windows)]
             rejected: Vec::new(),
             phone,
+            target,
             checked: false,
             why_adb: "no mirror window open",
             spare: Vec::new(),
@@ -282,7 +295,12 @@ impl Eyes {
         if let Some(look) = self.window_look(colour) {
             return Ok(look);
         }
-        let (gray, colour) = adb_screen(&self.adb, &self.serial, colour)?;
+        let (gray, colour) = adb_screen(
+            &self.adb,
+            &self.serial,
+            self.target.second.map(|s| s.id),
+            colour,
+        )?;
         Ok(Look {
             gray,
             colour,
@@ -299,6 +317,10 @@ impl Eyes {
             self.why_adb = "couldn't read the phone's screen size";
             return None;
         };
+        if self.target.second_open && self.target.second.is_none() {
+            self.why_adb = "the mirror window shows the second screen";
+            return None;
+        }
         self.find_window();
         let Some(window) = self.window.as_mut() else {
             if self.rejected.is_empty() {
@@ -326,20 +348,23 @@ impl Eyes {
         };
         let mut gray = Gray { w: 0, h: 0, px: std::mem::take(&mut self.spare) };
         grabbed.crop_into(x, y, w, h, &mut gray);
-        if !self.checked {
-            // The first time, compare with a real screenshot: a mirror showing the camera
-            // or a second screen, or a window Windows can't copy (all black), isn't used.
-            self.checked = true;
-            if let Ok((real, _)) = adb_screen(&self.adb, &self.serial, false) {
+        // The first time, compare with a real screenshot: a mirror showing the camera or a
+        // second screen, or a window Windows can't copy (all black), isn't used. A second
+        // screen being watched has no adb screenshot to compare with on every Android
+        // version: its window is trusted.
+        if !self.checked && self.target.second.is_none() {
+            if let Ok((real, _)) = adb_screen(&self.adb, &self.serial, None, false) {
                 if !same_screen(&gray, &real) {
                     if let Some(w) = self.window.take() {
                         self.rejected.push(w.hwnd());
                     }
+                    self.checked = true;
                     self.why_adb = "the mirror window didn't show the phone's screen";
                     return None;
                 }
             }
         }
+        self.checked = true;
         Some(Look {
             scale: (pw as f32 / w as f32, ph as f32 / h as f32),
             gray,
@@ -347,6 +372,51 @@ impl Eyes {
             from_window: true,
         })
     }
+}
+
+/// A second screen copied from `serial`'s mirror window as PNG, at `size` (the screen's own
+/// pixels, so spots in it are spots on the screen), and whether the copy is all dark
+/// (Windows couldn't copy the window, or the screen is empty). `None` without a mirror
+/// window to copy (closed or minimised), and off Windows.
+pub(crate) fn mirror_png(serial: &str, size: (u32, u32)) -> Option<(Vec<u8>, bool)> {
+    #[cfg(windows)]
+    {
+        let pid = active_sessions()
+            .into_iter()
+            .find(|s| s.serial == serial)?
+            .pid;
+        let mut grabber = win::Grabber::new(win::mirror_window(pid)?);
+        let (gray, colour) = grabber.grab(true).ok()??;
+        let (x, y, w, h) = content_rect(gray.w, gray.h, size.0, size.1)?;
+        let dark = gray.crop(x, y, w, h).px.iter().all(|&p| p < 12);
+        let rgb = resize_rgb(&colour?.crop(x, y, w, h), size.0, size.1);
+        let png = imagematch::encode_png_rgb(&rgb, size.0.min(size.1)).ok()?;
+        Some((png, dark))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (serial, size);
+        None
+    }
+}
+
+/// `c` at `w`×`h`, each new pixel taken from the nearest old one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resize_rgb(c: &Rgb, w: u32, h: u32) -> Rgb {
+    if (c.w, c.h) == (w, h) || c.w == 0 || c.h == 0 {
+        return c.clone();
+    }
+    let xs: Vec<usize> = (0..w)
+        .map(|x| (x as u64 * c.w as u64 / w as u64) as usize * 3)
+        .collect();
+    let mut px = Vec::with_capacity(w as usize * h as usize * 3);
+    for y in 0..h {
+        let row = (y as u64 * c.h as u64 / h as u64) as usize * c.w as usize * 3;
+        for &x in &xs {
+            px.extend_from_slice(&c.px[row + x..row + x + 3]);
+        }
+    }
+    Rgb::new(w, h, px)
 }
 
 /// The part of a `cw`×`ch` mirror window the phone's `pw`×`ph` screen fills: scrcpy keeps
@@ -391,10 +461,26 @@ pub(crate) fn same_screen(window: &Gray, real: &Gray) -> bool {
     cov / (ca * cb) >= 0.6
 }
 
-/// A screenshot over adb (raw pixels over USB, a PNG over Wi-Fi: see [`ShotFormat`]) in
-/// grayscale, and in colour when `colour` is set.
-fn adb_screen(adb: &Path, serial: &str, colour: bool) -> Result<(Gray, Option<Rgb>), String> {
-    let shot = crate::screenshot_with(adb, serial)?;
+/// A screenshot over adb in grayscale, and in colour when `colour` is set. The phone's own
+/// screen comes raw over USB and as a PNG over Wi-Fi (see [`crate::ShotFormat`]); display
+/// `display`, when given, is an uncompressed `screencap -d` (not every Android version can
+/// do that for a second screen: Android 11 gives a blank picture).
+fn adb_screen(
+    adb: &Path,
+    serial: &str,
+    display: Option<u32>,
+    colour: bool,
+) -> Result<(Gray, Option<Rgb>), String> {
+    let shot = match display {
+        None => crate::screenshot_with(adb, serial)?,
+        Some(id) => {
+            let out = new_hidden_command(adb)
+                .args(["-s", serial, "exec-out", "screencap", "-d", &id.to_string()])
+                .output()
+                .map_err(|e| format!("Failed to capture screen: {e}"))?;
+            crate::Screenshot::from_output(crate::ShotFormat::Raw, out, serial)?
+        }
+    };
     if colour {
         let rgb = shot.rgb()?;
         Ok((rgb.to_gray(), Some(rgb)))
@@ -660,6 +746,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn colour_pictures_are_resized() {
+        // 2×1 red, blue to 4×2: each pixel doubled across and down.
+        let c = Rgb::new(2, 1, vec![255, 0, 0, 0, 0, 255]);
+        let big = resize_rgb(&c, 4, 2);
+        assert_eq!((big.w, big.h), (4, 2));
+        let red_blue = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255];
+        assert_eq!(big.px[..12], red_blue);
+        assert_eq!(big.px[12..], red_blue);
+        assert_eq!(resize_rgb(&big, 2, 1), c);
+    }
+
+    #[test]
     fn screen_area_inside_a_mirror_window() {
         // Window the same shape as the phone: all of it.
         assert_eq!(content_rect(360, 800, 1080, 2400), Some((0, 0, 360, 800)));
@@ -831,9 +929,9 @@ mod tests {
             imagematch::decode_png_gray(&png).unwrap();
         }));
         let raw_ms = time(5, Box::new(|| {
-            adb_screen(&adb, &serial, false).unwrap();
+            adb_screen(&adb, &serial, None, false).unwrap();
         }));
-        let mut eyes = Eyes::new(&serial, &adb);
+        let mut eyes = Eyes::new(&serial, &adb, crate::display::target(&serial).unwrap());
         let first = eyes.look(false).unwrap(); // also checks the window against a real screenshot
         if let Ok(path) = std::env::var("MP_TEST_DUMP") {
             let g = &first.gray;

@@ -3,6 +3,7 @@ pub mod applog;
 pub mod backup;
 pub mod brand;
 pub mod diagnostics;
+pub mod display;
 pub mod fastwatch;
 pub mod gridview;
 pub mod imagematch;
@@ -68,6 +69,9 @@ pub struct DeviceInfo {
     pub battery_charging: bool,
     pub mirroring: bool,
     pub mirror_pid: Option<u32>,
+    /// The second screen its mirror shows (Show: Second screen), once scrcpy has named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_screen: Option<display::SecondScreen>,
 }
 
 impl DeviceInfo {
@@ -527,6 +531,10 @@ pub struct MirrorSession {
     pub started_at_unix: u64,
     pub window_title: String,
     pub log_path: String,
+    /// The mirror shows a second screen (`--new-display`); its display number is read from
+    /// the log when needed (see `display`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub second_screen: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1865,6 +1873,10 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
 
         let online = state == "device";
         let mirror_pid = sessions.get(&serial).map(|s| s.pid);
+        // Read from the mirror's log once, then kept: nothing for a plain mirror.
+        let second_screen = sessions
+            .get(&serial)
+            .and_then(|s| display::of_session(s, false));
         let transport = infer_transport(&serial);
         let alias = aliases.get(&serial).cloned();
         let has_note = notes
@@ -1889,6 +1901,7 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, String> {
             battery_charging: false,
             mirroring: mirror_pid.is_some(),
             mirror_pid,
+            second_screen,
         });
     }
 
@@ -2321,6 +2334,7 @@ fn start_mirror_inner(
         started_at_unix: now_unix(),
         window_title: title,
         log_path: log_file_path.display().to_string(),
+        second_screen: args.iter().any(|a| a.starts_with("--new-display")),
     };
 
     store.sessions.insert(serial.to_string(), session);
@@ -2723,8 +2737,12 @@ pub fn capture_screenshot(serial: &str, out_path: Option<&Path>) -> Result<PathB
     Ok(target)
 }
 
-/// The phone's screen as PNG bytes.
+/// The phone's screen as PNG bytes: its second screen when that is where its actions go
+/// (see `display`).
 pub fn screenshot_png(serial: &str) -> Result<Vec<u8>, String> {
+    if let Some(screen) = display::target(serial)?.second {
+        return display::second_screen_png(serial, screen);
+    }
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let out = new_hidden_command(&adb)
         .args(["-s", serial, "exec-out", "screencap", "-p"])
@@ -2932,6 +2950,25 @@ pub fn broadcast_shell_input(
     serials: &[String],
     command_per_device: impl Fn(&str) -> String + Sync,
 ) -> Result<Vec<BroadcastResult>, String> {
+    broadcast_shell(serials, |serial| Ok(command_per_device(serial)))
+}
+
+/// Runs one shell command per phone, made for the display its actions go to (its second
+/// screen or its own; see `display`). A phone asked for a second screen it doesn't have
+/// gets that as its result.
+fn broadcast_on_display(
+    serials: &[String],
+    command: impl Fn(&str, display::Target) -> String + Sync,
+) -> Result<Vec<BroadcastResult>, String> {
+    broadcast_shell(serials, |serial| {
+        display::target(serial).map(|t| command(serial, t))
+    })
+}
+
+fn broadcast_shell(
+    serials: &[String],
+    command_per_device: impl Fn(&str) -> Result<String, String> + Sync,
+) -> Result<Vec<BroadcastResult>, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let mut results = Vec::with_capacity(serials.len());
 
@@ -2942,6 +2979,16 @@ pub fn broadcast_shell_input(
                 let adb_ref = &adb;
                 let cmd_str = command_per_device(serial);
                 scope.spawn(move || {
+                    let cmd_str = match cmd_str {
+                        Ok(c) => c,
+                        Err(message) => {
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message,
+                            }
+                        }
+                    };
                     let out = new_hidden_command(adb_ref)
                         .args(["-s", serial, "shell", &cmd_str])
                         .output();
@@ -3000,10 +3047,10 @@ pub fn broadcast_tap_normalized(
     landscape: bool,
 ) -> Result<Vec<BroadcastResult>, String> {
     let sizes = screen_sizes(serials);
-    broadcast_shell_input(serials, |serial| {
-        let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
-        let (x, y) = map_normalized_coords(w, h, nx, ny, landscape);
-        format!("input tap {x} {y}")
+    broadcast_on_display(serials, |serial, t| {
+        let (w, h) = t.size_or(sizes.get(serial).copied().unwrap_or((1080, 2340)));
+        let (x, y) = map_normalized_coords(w, h, nx, ny, t.landscape_or(landscape));
+        t.input(&format!("tap {x} {y}"))
     })
 }
 
@@ -3017,11 +3064,12 @@ pub fn broadcast_swipe_normalized(
     landscape: bool,
 ) -> Result<Vec<BroadcastResult>, String> {
     let sizes = screen_sizes(serials);
-    broadcast_shell_input(serials, |serial| {
-        let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
+    broadcast_on_display(serials, |serial, t| {
+        let (w, h) = t.size_or(sizes.get(serial).copied().unwrap_or((1080, 2340)));
+        let landscape = t.landscape_or(landscape);
         let (x1, y1) = map_normalized_coords(w, h, nx1, ny1, landscape);
         let (x2, y2) = map_normalized_coords(w, h, nx2, ny2, landscape);
-        format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}")
+        t.input(&format!("swipe {x1} {y1} {x2} {y2} {duration_ms}"))
     })
 }
 
@@ -3030,12 +3078,12 @@ pub fn broadcast_keyevent(
     keycode: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
     let normalized = validate_keycode(keycode)?;
-    broadcast_shell_input(serials, |_| format!("input keyevent {normalized}"))
+    broadcast_on_display(serials, |_, t| t.input(&format!("keyevent {normalized}")))
 }
 
 pub fn broadcast_text(serials: &[String], text: &str) -> Result<Vec<BroadcastResult>, String> {
     let escaped = escape_adb_input_text(text);
-    broadcast_shell_input(serials, |_| format!("input text {escaped}"))
+    broadcast_on_display(serials, |_, t| t.input(&format!("text {escaped}")))
 }
 
 /// Safe, snappy directional scroll / page-flip across all target devices regardless of screen size.
@@ -3090,8 +3138,11 @@ pub fn broadcast_open_url(
         }
         None => String::new(),
     };
-    broadcast_shell_input(serials, |_| {
-        format!("am start --user 0 -a android.intent.action.VIEW{target_flag} -d '{escaped}'")
+    broadcast_on_display(serials, |_, t| {
+        format!(
+            "am start --user 0{} -a android.intent.action.VIEW{target_flag} -d '{escaped}'",
+            t.am_display_flag()
+        )
     })
 }
 
@@ -3101,9 +3152,19 @@ pub fn broadcast_launch_app(
     package: &str,
 ) -> Result<Vec<BroadcastResult>, String> {
     let pkg = validate_package_name(package)?;
-    broadcast_shell_input(serials, |_| {
-        format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
-    })
+    broadcast_on_display(serials, |_, t| launch_app_command(pkg, t))
+}
+
+/// The shell command that opens `pkg` (a package, or `package/activity`). `monkey` can't
+/// pick a display, so with a second screen open it's `am start --display` instead.
+fn launch_app_command(pkg: &str, t: display::Target) -> String {
+    match t.display_id() {
+        None => format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
+        Some(id) if pkg.contains('/') => format!("am start --display {id} -n {pkg}"),
+        Some(id) => format!(
+            "am start --display {id} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}"
+        ),
+    }
 }
 
 /// Waits until `query` appears in the UI tree on all target devices (up to `timeout_secs`).
@@ -3127,18 +3188,27 @@ pub fn broadcast_wait_text(
             .map(|serial| {
                 let adb_ref = &adb;
                 scope.spawn(move || {
+                    let t = match display::target(serial) {
+                        Ok(t) => t,
+                        Err(message) => {
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message,
+                            }
+                        }
+                    };
+                    let mut last_err = None;
                     loop {
                         let dump = new_hidden_command(adb_ref)
-                            .args([
-                                "-s",
-                                serial,
-                                "shell",
-                                &ui_dump_shell_command(),
-                            ])
+                            .args(["-s", serial, "shell", &ui_dump_command_for(&t)])
                             .output();
                         if let Ok(out) = dump {
-                            if out.status.success() && !out.stdout.is_empty() {
-                                let xml = String::from_utf8_lossy(&out.stdout);
+                            let xml = ui_xml_from(&t, &out.stdout);
+                            if let Err(e) = &xml {
+                                last_err = Some(e.clone());
+                            }
+                            if let Ok(xml) = xml {
                                 if let Some((cx, cy, label)) = find_ui_node_center(&xml, q, exact) {
                                     return BroadcastResult {
                                         serial: serial.clone(),
@@ -3152,7 +3222,10 @@ pub fn broadcast_wait_text(
                             return BroadcastResult {
                                 serial: serial.clone(),
                                 ok: false,
-                                message: format!("Timed out waiting for '{q}'"),
+                                message: match last_err.filter(|_| t.second_open) {
+                                    Some(e) => format!("Timed out waiting for '{q}': {e}"),
+                                    None => format!("Timed out waiting for '{q}'"),
+                                },
                             };
                         }
                         thread::sleep(Duration::from_millis(600));
@@ -3185,6 +3258,23 @@ fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let rest = &tag[start..];
     let end = rest.find('"')?;
     Some(&rest[..end])
+}
+
+/// Shell command for a UI dump of the display `t` names (see `display`).
+pub(crate) fn ui_dump_command_for(t: &display::Target) -> String {
+    format!("{}{}", t.ui_dump_prefix(), ui_dump_shell_command())
+}
+
+/// The XML in the output of [`ui_dump_command_for`]; `Err` when it's empty or Android
+/// dumped the other screen.
+pub(crate) fn ui_xml_from(t: &display::Target, stdout: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(stdout);
+    let xml = t.ui_xml(&text)?;
+    if xml.trim().is_empty() {
+        Err("uiautomator dump returned empty XML (is the phone unlocked?)".to_string())
+    } else {
+        Ok(xml.to_string())
+    }
 }
 
 /// Shell command that dumps the UI tree to a file only this call uses, prints it and
@@ -3302,29 +3392,30 @@ pub fn broadcast_click_text(
             .map(|serial| {
                 let adb_ref = &adb;
                 scope.spawn(move || {
-                    let dump = new_hidden_command(adb_ref)
-                        .args([
-                            "-s",
-                            serial,
-                            "shell",
-                            &ui_dump_shell_command(),
-                        ])
-                        .output();
-
-                    let xml = match dump {
-                        Ok(out) if out.status.success() && !out.stdout.is_empty() => {
-                            String::from_utf8_lossy(&out.stdout).to_string()
-                        }
-                        Ok(out) => {
-                            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let t = match display::target(serial) {
+                        Ok(t) => t,
+                        Err(message) => {
                             return BroadcastResult {
                                 serial: serial.clone(),
                                 ok: false,
-                                message: if err.is_empty() {
-                                    "uiautomator dump returned empty XML".to_string()
-                                } else {
-                                    err
-                                },
+                                message,
+                            }
+                        }
+                    };
+                    let dump = new_hidden_command(adb_ref)
+                        .args(["-s", serial, "shell", &ui_dump_command_for(&t)])
+                        .output();
+
+                    let xml = match dump.as_ref().map(|out| ui_xml_from(&t, &out.stdout)) {
+                        Ok(Ok(xml)) => xml,
+                        Ok(Err(e)) => {
+                            let err = dump
+                                .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_string())
+                                .unwrap_or_default();
+                            return BroadcastResult {
+                                serial: serial.clone(),
+                                ok: false,
+                                message: if err.is_empty() { e } else { err },
                             };
                         }
                         Err(e) => {
@@ -3345,7 +3436,7 @@ pub fn broadcast_click_text(
                     };
 
                     let tap = new_hidden_command(adb_ref)
-                        .args(["-s", serial, "shell", "input", "tap", &cx.to_string(), &cy.to_string()])
+                        .args(["-s", serial, "shell", &t.input(&format!("tap {cx} {cy}"))])
                         .output();
                     match tap {
                         Ok(o) if o.status.success() => BroadcastResult {
@@ -3464,6 +3555,9 @@ pub fn broadcast_unlock(
                 let (w, h) = sizes.get(serial).copied().unwrap_or((1080, 2340));
 
                 scope.spawn(move || {
+                    // The lock screen is on the phone's own screen: keys and text go there
+                    // even when a second screen has Android's focus.
+                    let main = display::main_target(serial);
                     let initial = match query_lock_state(adb_ref, serial) {
                         Ok(st) => st,
                         Err(e) => {
@@ -3486,7 +3580,7 @@ pub fn broadcast_unlock(
                     // Step 1: Wake display if asleep/dozing
                     if !initial.awake {
                         let _ = new_hidden_command(adb_ref)
-                            .args(["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
+                            .args(["-s", serial, "shell", &main.input("keyevent KEYCODE_WAKEUP")])
                             .output();
                         thread::sleep(Duration::from_millis(600));
                     }
@@ -3495,18 +3589,7 @@ pub fn broadcast_unlock(
                     let (x1, y1) = map_normalized_coords(w, h, 0.50, 0.82, false);
                     let (x2, y2) = map_normalized_coords(w, h, 0.50, 0.25, false);
                     let _ = new_hidden_command(adb_ref)
-                        .args([
-                            "-s",
-                            serial,
-                            "shell",
-                            "input",
-                            "swipe",
-                            &x1.to_string(),
-                            &y1.to_string(),
-                            &x2.to_string(),
-                            &y2.to_string(),
-                            "260",
-                        ])
+                        .args(["-s", serial, "shell", &main.input(&format!("swipe {x1} {y1} {x2} {y2} 260"))])
                         .output();
                     thread::sleep(Duration::from_millis(650));
 
@@ -3536,7 +3619,11 @@ pub fn broadcast_unlock(
                             "-s",
                             serial,
                             "shell",
-                            &format!("input text {escaped} && input keyevent KEYCODE_ENTER"),
+                            &format!(
+                                "{} && {}",
+                                main.input(&format!("text {escaped}")),
+                                main.input("keyevent KEYCODE_ENTER")
+                            ),
                         ])
                         .output();
                     thread::sleep(Duration::from_millis(950));
@@ -3624,21 +3711,18 @@ pub fn parse_ui_tree(xml: &str) -> Vec<UiElement> {
     elements
 }
 
+/// The screen's UI elements (of its second screen when that is where its actions go).
 pub fn inspect_ui_tree(serial: &str) -> Result<Vec<UiElement>, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let t = display::target(serial)?;
     let dump = new_hidden_command(&adb)
-        .args([
-            "-s",
-            serial,
-            "shell",
-            &ui_dump_shell_command(),
-        ])
+        .args(["-s", serial, "shell", &ui_dump_command_for(&t)])
         .output()
         .map_err(|e| format!("Failed to dump UI tree: {e}"))?;
-    if !dump.status.success() || dump.stdout.is_empty() {
+    if !dump.status.success() {
         return Err("uiautomator dump returned empty XML (is the phone unlocked?)".to_string());
     }
-    let xml = String::from_utf8_lossy(&dump.stdout);
+    let xml = ui_xml_from(&t, &dump.stdout)?;
     Ok(parse_ui_tree(&xml))
 }
 
@@ -4768,6 +4852,7 @@ mod tests {
                 started_at_unix: 0,
                 window_title: String::new(),
                 log_path: String::new(),
+                second_screen: false,
             },
         );
         let (p2, _) = allocate_port_range(&store, "192.168.68.128:5555");

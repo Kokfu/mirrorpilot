@@ -16,6 +16,7 @@ impl MirrorApp {
                 repeat: 1,
                 schedule_mins: 0,
                 excluded_serials: Vec::new(),
+                display: Default::default(),
                 steps: Vec::new(),
             });
             self.selected_auto_idx = 0;
@@ -68,6 +69,7 @@ impl MirrorApp {
                     repeat: 1,
                     schedule_mins: 0,
                     excluded_serials: Vec::new(),
+                    display: Default::default(),
                     steps: Vec::new(),
                 });
                 self.selected_auto_idx = self.automations.len() - 1;
@@ -422,6 +424,12 @@ impl MirrorApp {
             .filter(|d| d.online)
             .map(|d| (d.serial.clone(), d.display_name()))
             .collect();
+        // The screen choice shows only where it matters: a phone shows a second screen, or
+        // this automation already has a choice.
+        let second_screen_open = self
+            .devices
+            .iter()
+            .any(|d| d.online && d.second_screen.is_some());
 
         egui::Frame::NONE
             .fill(theme::cur().card)
@@ -483,6 +491,24 @@ impl MirrorApp {
                                 modified = true;
                             }
                         }
+                    }
+                    let auto = &mut self.automations[self.selected_auto_idx];
+                    if second_screen_open || !auto.display.is_auto() {
+                        ui.separator();
+                        ui.label(egui::RichText::new("Screen").size(11.5).strong().color(theme::cur().faint));
+                        ui.add_enabled_ui(!self.auto_running, |ui| {
+                            egui::ComboBox::from_id_salt("auto_display_combo")
+                                .selected_text(auto.display.label())
+                                .show_ui(ui, |ui| {
+                                    for t in adb_mirror::display::DisplayTarget::ALL {
+                                        if ui.selectable_value(&mut auto.display, t, t.label()).changed() {
+                                            modified = true;
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text("For phones whose mirror shows a second screen: which screen the steps act on");
+                        });
                     }
                 });
             });
