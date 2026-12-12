@@ -48,7 +48,7 @@ No new dependencies.
 
 - `cargo test`: 11 new unit tests in `history.rs` (per-phone failures, whole-word serials, stopped runs and reasons, damaged lines skipped, old/unknown fields, the 1 MiB cap keeping the newest runs, 8 threads × 25 appends all landing whole with no lock left behind, screenshots found per phone by time, filters, report text) and an end-to-end CLI test (`tests/cli.rs`, `runs_from_the_cli_and_agents_land_in_the_history`): `run` twice through the CLI and once through MCP `run_automation`, MCP `list_runs` (agent name, who started it), a damaged line appended by hand, `history --json`, `--failed`, `--automation`, `--report`, text output and `--clear`, against the fake adb with 3 phones.
 - `cargo clippy --all-targets`: clean.
-- In the running app (fake phones, throwaway profile): see "In the app" below.
+- In the running app (fake phones, throwaway profile): see "In the app" below; the History view itself still needs a look.
 
 ## Performance
 
@@ -80,7 +80,10 @@ Unchanged within noise: nothing of the history runs until a run ends or the view
 
 **Concurrent writers** (fake phones, scratch profile): six `mirrorpilot run` processes at once while the GUI was open on the same profile: all six lines landed, none damaged, no lock file left. With the file padded to just under 1 MiB, six more at once: the file was trimmed to 787 KB (603 runs), none damaged, all six new runs kept.
 
-APP_PLACEHOLDER
+## In the app
+
+- The release GUI ran with 3 fake phones (`scripts/demo/Start-DemoGui.ps1`, throwaway profile in the session scratch folder) while CLI runs wrote the history next to it. CLI runs against the fake phones recorded per-phone failures (a `wait_text` timeout naming one phone, a picture step failing all three) and picked up only the screenshot files whose time fell inside the run (a file stamped one second before the start was left out).
+- **Not checked by eye: the History view itself** (list, details, thumbnails, Run again, Clear). Computer use was held by another session for the whole session, and capturing the window with `PrintWindow` plus posted mouse messages didn't give a live picture of the egui window. It compiles, clippy is clean, and the data it shows is covered by the tests above. Still to do: open **Automations › History** with the demo profile (and a ~1 MB history from `Fill-History.py`-style padding), check the layout at 150% scaling, a thumbnail, **Run again**, **Copy report** and **Clear history**, and measure private memory with the view open and after leaving it.
 
 
 ## Left over
