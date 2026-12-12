@@ -302,11 +302,22 @@ impl MirrorApp {
             .iter()
             .filter(|a| a.schedule_mins > 0)
             .count();
-        let link = match (usb, wifi) {
-            (0, 0) => "none connected".to_string(),
-            (0, w) => format!("{w} over Wi-Fi"),
-            (u, 0) => format!("{u} over USB"),
-            (u, w) => format!("{u} USB · {w} Wi-Fi"),
+        let emulators = online - usb - wifi;
+        let mut links: Vec<String> = Vec::new();
+        if usb > 0 {
+            links.push(format!("{usb} USB"));
+        }
+        if wifi > 0 {
+            links.push(format!("{wifi} Wi-Fi"));
+        }
+        if emulators > 0 {
+            links.push(format!("{emulators} emulator{}", if emulators == 1 { "" } else { "s" }));
+        }
+        let link = match links.len() {
+            0 => "none connected".to_string(),
+            1 if usb > 0 => format!("{usb} over USB"),
+            1 if wifi > 0 => format!("{wifi} over Wi-Fi"),
+            _ => links.join(" · "),
         };
         let tools_ok = self.adb_ready && self.scrcpy_ready;
         let cols = if ui.available_width() >= 640.0 { 4 } else { 2 };

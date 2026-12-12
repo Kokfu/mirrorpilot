@@ -134,6 +134,11 @@ impl MirrorApp {
         let mut replace = false;
         let mut rename = false;
         let mut open = true;
+        // Room for everything but the screenshot, so the window fits the screen even
+        // with the replace question or a save error showing.
+        let reserve = 250.0
+            + if cap.confirm_replace.is_some() { 90.0 } else { 0.0 }
+            + if cap.save_error.is_some() { 24.0 } else { 0.0 };
         egui::Window::new("Cut out a picture")
             .open(&mut open)
             .collapsible(false)
@@ -146,7 +151,7 @@ impl MirrorApp {
                     ui.label(egui::RichText::new(format!("Couldn't take a screenshot: {e}")).color(p.danger_text));
                 } else if let Some(shot) = &cap.shot {
                     let (w, h) = (shot.gray.w as f32, shot.gray.h as f32);
-                    let max = egui::vec2(560.0, (ctx.screen_rect().height() - 220.0).clamp(240.0, 640.0));
+                    let max = egui::vec2(560.0, (ctx.screen_rect().height() - reserve).clamp(240.0, 640.0));
                     let scale = (max.x / w).min(max.y / h);
                     let size = egui::vec2(w * scale, h * scale);
                     let resp = ui.add(
