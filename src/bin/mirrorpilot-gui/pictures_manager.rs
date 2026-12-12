@@ -9,8 +9,9 @@ use crate::widgets::{self, Btn, Kind, Tone};
 use adb_mirror::imagematch;
 use adb_mirror::pictures::{self, Import, PictureInfo, PictureUse, SameName};
 
-/// Side of the preview box, in points.
-const THUMB_PT: f32 = 64.0;
+/// Size of the preview box, in points (wide, for banner-shaped pictures).
+const THUMB_W: f32 = 96.0;
+const THUMB_H: f32 = 64.0;
 /// Most previews decoded in one frame, so opening the window never stalls.
 const THUMBS_PER_FRAME: usize = 3;
 
@@ -62,7 +63,8 @@ impl PicturesManager {
             return None;
         }
         *budget -= 1;
-        let side = (THUMB_PT * ctx.pixels_per_point()).ceil() as u32;
+        let ppp = ctx.pixels_per_point();
+        let (max_w, max_h) = ((THUMB_W * ppp).ceil() as u32, (THUMB_H * ppp).ceil() as u32);
         let tex = std::fs::read(imagematch::picture_path_in(
             &imagematch::pictures_dir(),
             &pic.name,
@@ -70,7 +72,7 @@ impl PicturesManager {
         .ok()
         .and_then(|bytes| imagematch::decode_png_rgba(&bytes).ok())
         .map(|(w, h, rgba)| {
-            let (w, h, small) = imagematch::shrink_rgba(w, h, &rgba, side, side);
+            let (w, h, small) = imagematch::shrink_rgba(w, h, &rgba, max_w, max_h);
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &small);
             ctx.load_texture(
                 format!("picture-thumb-{key}"),
@@ -222,13 +224,13 @@ impl MirrorApp {
                         widgets::section(&p).inner_margin(8.0).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(egui::vec2(THUMB_PT, THUMB_PT), egui::Sense::hover());
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(THUMB_W, THUMB_H), egui::Sense::hover());
                                 ui.painter().rect_filled(rect, 4.0, p.sunken);
                                 // Decoded only once the row is on screen.
                                 if ui.is_rect_visible(rect) {
                                     if let Some(tex) = m.thumb(ui.ctx(), pic, &mut budget) {
                                         let size = tex.size_vec2();
-                                        let scale = (THUMB_PT / size.x).min(THUMB_PT / size.y);
+                                        let scale = (THUMB_W / size.x).min(THUMB_H / size.y);
                                         let fit = egui::Rect::from_center_size(rect.center(), size * scale);
                                         egui::Image::new(&tex).paint_at(ui, fit);
                                     }
