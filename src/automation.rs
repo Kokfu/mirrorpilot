@@ -827,7 +827,16 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
             summarize_broadcast(broadcast_keyevent(serials, keycode))
         }
         AutomationStep::Wait { ms } => {
-            thread::sleep(Duration::from_millis(*ms));
+            // Short slices so Stop (or an agent pause) ends the wait at once.
+            let mut remaining = *ms;
+            while remaining > 0 {
+                if cancel.load(Ordering::Relaxed) {
+                    return (false, format!("Stopped after waiting {}ms", ms - remaining));
+                }
+                let chunk = remaining.min(100);
+                thread::sleep(Duration::from_millis(chunk));
+                remaining -= chunk;
+            }
             (true, format!("Waited {ms}ms"))
         }
         AutomationStep::Screenshot => {
@@ -1137,6 +1146,21 @@ mod tests {
         assert_eq!(s.summary(), "Tap (50%, 25%)");
         let w = AutomationStep::Wait { ms: 1500 };
         assert_eq!(w.summary(), "Wait 1.5s");
+    }
+
+    #[test]
+    fn wait_step_stops_when_cancelled() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let setter = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let start = std::time::Instant::now();
+        let (ok, _) = execute_step_cancellable(&[], &AutomationStep::Wait { ms: 60_000 }, &cancel);
+        setter.join().unwrap();
+        assert!(!ok);
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

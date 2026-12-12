@@ -362,10 +362,8 @@ pub struct StatusReport {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    let dir = match env::var("LOCALAPPDATA") {
-        Ok(local) => PathBuf::from(local).join(brand::DATA_DIR_NAME),
-        Err(_) => env::temp_dir().join(brand::DATA_DIR_NAME),
-    };
+    // `%LOCALAPPDATA%\adb-mirror`; an empty or relative LOCALAPPDATA is ignored.
+    let dir = brand::local_app_data_root().join(brand::DATA_DIR_NAME);
     create_dir_once(&dir);
     dir
 }
@@ -651,7 +649,7 @@ pub(crate) fn load_config_from(path: &Path) -> MirrorOptions {
     for (serial, val) in stored {
         match decrypt_note_dpapi(&val) {
             Some(plain) => {
-                cfg.device_notes.insert(serial, plain);
+                cfg.device_notes.insert(serial, unescape_note(plain));
             }
             None => {
                 cfg.locked_notes.insert(serial, val);
@@ -669,7 +667,7 @@ pub(crate) fn save_config_to(path: &Path, opts: &MirrorOptions) -> Result<(), St
     let mut disk = opts.clone();
     for val in disk.device_notes.values_mut() {
         if !val.trim().is_empty() {
-            *val = encrypt_note_dpapi(val);
+            *val = note_for_disk(val)?;
         }
     }
     // Notes this Windows account can't decrypt are written back as they were.
@@ -681,6 +679,40 @@ pub(crate) fn save_config_to(path: &Path, opts: &MirrorOptions) -> Result<(), St
     let json = serde_json::to_string_pretty(&disk).map_err(|e| e.to_string())?;
     check_before_overwrite::<MirrorOptions>(path, "Settings")?;
     atomic_write(path, json.as_bytes())
+}
+
+/// Put in front of a note that itself starts with `dpapi:` (or with this marker) before it
+/// is encrypted, so it isn't mistaken for already-encrypted text. Removed after decrypting.
+const NOTE_ESCAPE: char = '\u{1}';
+
+fn escape_note(plain: &str) -> String {
+    if plain.starts_with("dpapi:") || plain.starts_with(NOTE_ESCAPE) {
+        format!("{NOTE_ESCAPE}{plain}")
+    } else {
+        plain.to_string()
+    }
+}
+
+fn unescape_note(plain: String) -> String {
+    match plain.strip_prefix(NOTE_ESCAPE) {
+        Some(rest) => rest.to_string(),
+        None => plain,
+    }
+}
+
+/// The text saved in `config.json` for a note: encrypted with DPAPI on Windows. An error
+/// when it couldn't be encrypted, so a PIN is never written in plain text.
+fn note_for_disk(plain: &str) -> Result<String, String> {
+    check_note_encrypted(encrypt_note_dpapi(&escape_note(plain)))
+}
+
+/// `stored` is what `encrypt_note_dpapi` returned for an escaped note, which never starts
+/// with `dpapi:` itself, so the prefix means it really was encrypted.
+fn check_note_encrypted(stored: String) -> Result<String, String> {
+    if cfg!(windows) && !stored.starts_with("dpapi:") {
+        return Err("Couldn't encrypt the PIN/note with Windows DPAPI, so it wasn't saved.".to_string());
+    }
+    Ok(stored)
 }
 
 // ── Data files that can't be read ─────────────────────────────────────────────────────
@@ -1039,7 +1071,7 @@ pub(crate) fn new_hidden_command(program: &Path) -> Command {
 
 fn search_in_path(exe_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
+    for dir in path_search_dirs(&path_var) {
         let candidate = dir.join(exe_name);
         if candidate.is_file() {
             return Some(candidate);
@@ -1048,8 +1080,18 @@ fn search_in_path(exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// The folders in a PATH value worth searching. Empty and relative entries (a trailing `;`,
+/// `.`) are skipped: they would find a program in the current folder.
+fn path_search_dirs(path_var: &std::ffi::OsStr) -> Vec<PathBuf> {
+    env::split_paths(path_var)
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
 fn search_winget_packages(prefix: &str, exe_name: &str) -> Option<PathBuf> {
-    let local = env::var("LOCALAPPDATA").ok()?;
+    let local = env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|l| Path::new(l).is_absolute())?;
     let pkg_root = PathBuf::from(local)
         .join("Microsoft")
         .join("WinGet")
@@ -1168,8 +1210,8 @@ pub fn is_mirror_cli_pid_alive(pid: u32) -> bool {
     is_pid_alive_with_image(pid, "mirror")
 }
 
-/// Process is running and (when its image path can be read) the path contains `needle`,
-/// which guards against PID reuse.
+/// Process is running and its image path contains `needle`, which guards against PID reuse.
+/// False when the path can't be read.
 #[cfg(windows)]
 fn is_pid_alive_with_image(pid: u32, needle: &str) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -1191,13 +1233,16 @@ fn is_pid_alive_with_image(pid: u32, needle: &str) -> bool {
             CloseHandle(handle);
             return false;
         }
-        let mut buf = [0u16; 512];
+        // Room for the longest Windows path (32767 characters).
+        let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
         let name_ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
         CloseHandle(handle);
         if name_ok == 0 {
-            return true;
+            // Can't tell what it is: don't treat a stranger that reused the PID as ours.
+            return false;
         }
+        let len = (len as usize).min(buf.len());
         let image = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
         image.contains(needle)
     }
@@ -2120,6 +2165,21 @@ pub fn adb_disconnect(address: Option<&str>) -> Result<String, String> {
     }
 }
 
+/// The phone's own address from its `ip route` output (the word after `src`). Only a
+/// usable IPv4 address is accepted, so odd output can't point the connection elsewhere.
+fn wifi_ip_from_route(route_text: &str) -> Option<std::net::Ipv4Addr> {
+    route_text.lines().find_map(|line| {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        tokens
+            .windows(2)
+            .find(|w| w[0] == "src")
+            .and_then(|w| w[1].parse::<std::net::Ipv4Addr>().ok())
+            .filter(|ip| {
+                !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast())
+            })
+    })
+}
+
 pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
 
@@ -2128,15 +2188,7 @@ pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
         .output()
         .map_err(|e| format!("Failed to query device IP: {e}"))?;
     let route_text = String::from_utf8_lossy(&route_out.stdout);
-    let ip = route_text
-        .lines()
-        .find_map(|line| {
-            let tokens: Vec<&str> = line.split_whitespace().collect();
-            tokens
-                .windows(2)
-                .find(|w| w[0] == "src")
-                .map(|w| w[1].to_string())
-        })
+    let ip = wifi_ip_from_route(&route_text)
         .ok_or_else(|| {
             "Could not detect device Wi-Fi IP. Make sure Wi-Fi is connected on the device."
                 .to_string()
@@ -2159,7 +2211,9 @@ pub fn enable_wireless_adb(serial: &str, port: u16) -> Result<String, String> {
     let target = format!("{ip}:{port}");
     adb_connect(&target)?;
 
-    // Copy any custom alias & note from the USB serial to the new Wi-Fi target if not already set
+    // Copy any custom alias & note from the USB serial to the new Wi-Fi target if not already set.
+    // The note (PIN) is copied too: Unlock looks PINs up by serial, and the setup guide has
+    // users save the PIN over USB and then switch to Wi-Fi.
     let mut cfg = load_config();
     let mut cfg_changed = false;
     if let Some(usb_alias) = cfg.device_aliases.get(serial).cloned() {
@@ -2228,6 +2282,8 @@ pub fn validate_package_name(pkg: &str) -> Result<&str, String> {
     if !trimmed
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        // A leading `-` would be read as an option by `am`, `pm` or `monkey`.
+        || trimmed.split('/').any(|part| part.starts_with('-'))
     {
         return Err(format!(
             "Invalid Android package/component name '{trimmed}'."
@@ -2256,8 +2312,9 @@ pub fn escape_adb_input_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
         match ch {
-            '\r' | '\n' => continue,
-            ' ' => out.push_str("%s"),
+            ' ' | '\t' => out.push_str("%s"),
+            // Other control characters (newlines included) would split or garble `input text`.
+            c if c.is_ascii_control() => continue,
             '\\' | '"' | '\'' | '&' | ';' | '(' | ')' | '<' | '>' | '|' | '$' | '`' | '*'
             | '?' | '[' | ']' | '{' | '}' | '#' | '~' | '!' => {
                 out.push('\\');
@@ -2474,7 +2531,7 @@ pub fn broadcast_wait_text(
                                 "-s",
                                 serial,
                                 "shell",
-                                "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+                                &ui_dump_shell_command(),
                             ])
                             .output();
                         if let Ok(out) = dump {
@@ -2526,6 +2583,20 @@ fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let rest = &tag[start..];
     let end = rest.find('"')?;
     Some(&rest[..end])
+}
+
+/// Shell command that dumps the UI tree to a file only this call uses, prints it and
+/// deletes it, so the screen's text isn't left on the phone and parallel dumps don't mix.
+fn ui_dump_shell_command() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let file = format!("/data/local/tmp/adb_mirror_ui_{}_{n}.xml", std::process::id());
+    format!("uiautomator dump {file} >/dev/null 2>&1 && cat {file}; rm -f {file}")
+}
+
+/// Midpoint of `a..b` that can't overflow (and stays at `a` if the bounds are inverted).
+fn midpoint(a: u32, b: u32) -> u32 {
+    a + b.saturating_sub(a) / 2
 }
 
 fn parse_bounds(bounds: &str) -> Option<(u32, u32, u32, u32)> {
@@ -2594,8 +2665,8 @@ pub fn find_ui_node_center(xml: &str, query: &str, exact: bool) -> Option<(u32, 
 
         if let Some((priority, label)) = matched {
             let area = (x2 - x1) as u64 * (y2 - y1) as u64;
-            let cx = (x1 + x2) / 2;
-            let cy = (y1 + y2) / 2;
+            let cx = midpoint(x1, x2);
+            let cy = midpoint(y1, y2);
             let is_better = match &best {
                 None => true,
                 Some((bp, ba, _, _, _)) => (priority, area) < (*bp, *ba),
@@ -2634,7 +2705,7 @@ pub fn broadcast_click_text(
                             "-s",
                             serial,
                             "shell",
-                            "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+                            &ui_dump_shell_command(),
                         ])
                         .output();
 
@@ -2945,7 +3016,7 @@ pub fn parse_ui_tree(xml: &str) -> Vec<UiElement> {
             class_name,
             clickable,
             bounds: [x1, y1, x2, y2],
-            center: [(x1 + x2) / 2, (y1 + y2) / 2],
+            center: [midpoint(x1, x2), midpoint(y1, y2)],
         });
     }
     elements
@@ -2958,7 +3029,7 @@ pub fn inspect_ui_tree(serial: &str) -> Result<Vec<UiElement>, String> {
             "-s",
             serial,
             "shell",
-            "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+            &ui_dump_shell_command(),
         ])
         .output()
         .map_err(|e| format!("Failed to dump UI tree: {e}"))?;
@@ -3822,6 +3893,130 @@ mod tests {
         assert_eq!(dec, "secret-1234");
         // Plaintext fallback still works for legacy configs
         assert_eq!(decrypt_note_dpapi("legacy-pin").as_deref(), Some("legacy-pin"));
+    }
+
+    #[test]
+    fn notes_that_look_encrypted_are_still_encrypted_and_read_back() {
+        let dir = data_test_dir("dpapi-lookalike");
+        let path = dir.join("config.json");
+        let mut cfg = MirrorOptions::default();
+        for (serial, note) in [
+            ("FAKE0001", "dpapi:1234"),
+            ("FAKE0002", "dpapi:00ff"),
+            ("FAKE0003", "\u{1}odd"),
+            ("FAKE0004", "0000"),
+        ] {
+            cfg.device_notes.insert(serial.into(), note.into());
+        }
+        save_config_to(&path, &cfg).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (serial, note) in &cfg.device_notes {
+            let stored = saved["device_notes"][serial].as_str().unwrap();
+            assert_ne!(stored, note, "{serial} not stored as typed");
+            if cfg!(windows) {
+                assert!(stored.starts_with("dpapi:"), "{serial} encrypted");
+            }
+        }
+        let back = load_config_from(&path);
+        assert_eq!(back.device_notes, cfg.device_notes);
+        assert!(back.locked_notes.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_dpapi_did_not_encrypt_is_not_saved() {
+        if cfg!(windows) {
+            let err = check_note_encrypted("1234".to_string()).unwrap_err();
+            assert_eq!(err, "Couldn't encrypt the PIN/note with Windows DPAPI, so it wasn't saved.");
+        }
+        assert_eq!(check_note_encrypted("dpapi:00ff".to_string()).unwrap(), "dpapi:00ff");
+        // An escaped note never reaches `encrypt_note_dpapi` looking encrypted already.
+        assert!(!escape_note("dpapi:00ff").starts_with("dpapi:"));
+        assert_eq!(unescape_note(escape_note("dpapi:00ff")), "dpapi:00ff");
+        assert_eq!(unescape_note(escape_note("\u{1}x")), "\u{1}x");
+        assert_eq!(escape_note("0000"), "0000");
+    }
+
+    #[test]
+    fn each_ui_dump_uses_its_own_file_and_removes_it() {
+        let a = ui_dump_shell_command();
+        let b = ui_dump_shell_command();
+        assert_ne!(a, b);
+        for cmd in [&a, &b] {
+            let file = cmd
+                .strip_prefix("uiautomator dump ")
+                .and_then(|r| r.split_once(' '))
+                .map(|(f, _)| f)
+                .unwrap();
+            assert!(file.starts_with(&format!("/data/local/tmp/adb_mirror_ui_{}_", std::process::id())));
+            assert!(file.ends_with(".xml"));
+            assert_eq!(
+                *cmd,
+                format!("uiautomator dump {file} >/dev/null 2>&1 && cat {file}; rm -f {file}")
+            );
+        }
+    }
+
+    #[test]
+    fn path_search_skips_empty_and_relative_entries() {
+        let abs = env::temp_dir().join("tools");
+        let joined = env::join_paths([
+            PathBuf::from(""),
+            PathBuf::from("."),
+            abs.clone(),
+            PathBuf::from("relative"),
+        ])
+        .unwrap();
+        let mut value = joined.into_string().unwrap();
+        value.push(if cfg!(windows) { ';' } else { ':' }); // trailing separator
+        assert_eq!(path_search_dirs(std::ffi::OsStr::new(&value)), vec![abs]);
+        assert!(path_search_dirs(std::ffi::OsStr::new("")).is_empty());
+    }
+
+    #[test]
+    fn wifi_ip_must_be_a_real_ipv4_address() {
+        let ok = "192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.23 \n";
+        assert_eq!(wifi_ip_from_route(ok), Some(std::net::Ipv4Addr::new(192, 168, 1, 23)));
+        // A bad first line is skipped, not trusted.
+        let mixed = "x dev a src evil.example.com:5555\ny dev wlan0 src 10.0.0.7\n";
+        assert_eq!(wifi_ip_from_route(mixed), Some(std::net::Ipv4Addr::new(10, 0, 0, 7)));
+        for bad in [
+            "x src 192.168.1.300",
+            "x src 192.168.1.2:5555",
+            "x src fe80::1",
+            "x src 127.0.0.1",
+            "x src 0.0.0.0",
+            "x src 255.255.255.255",
+            "x src 224.0.0.1",
+            "x src -s",
+            "x src",
+            "",
+        ] {
+            assert_eq!(wifi_ip_from_route(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn input_hardening() {
+        // Package and component names can't start with `-`.
+        assert!(validate_package_name("com.app/.MainActivity").is_ok());
+        assert!(validate_package_name("com.my-app/com.my-app.Main").is_ok());
+        for bad in ["-n", "--user", "com.app/-x", "-com.app/.Main"] {
+            assert!(validate_package_name(bad).is_err(), "{bad}");
+        }
+        // Tab becomes a space; other control characters are dropped.
+        assert_eq!(escape_adb_input_text("a\tb"), "a%sb");
+        assert_eq!(escape_adb_input_text("a\u{0}b\u{1b}c\u{7f}d\u{8}"), "abcd");
+        assert_eq!(escape_adb_input_text("pin\r\n"), "pin");
+        // Centres can't overflow, even on hostile bounds.
+        assert_eq!(midpoint(100, 300), 200);
+        assert_eq!(midpoint(u32::MAX - 1, u32::MAX), u32::MAX - 1);
+        assert_eq!(midpoint(0, u32::MAX), u32::MAX / 2);
+        assert_eq!(midpoint(300, 100), 300);
+        let xml = r#"<node text="Big" clickable="true" bounds="[4294967000,4294967000][4294967294,4294967294]" />"#;
+        assert_eq!(parse_ui_tree(xml)[0].center, [4294967147, 4294967147]);
+        assert_eq!(find_ui_node_center(xml, "Big", true).map(|c| (c.0, c.1)), Some((4294967147, 4294967147)));
     }
 
     #[test]

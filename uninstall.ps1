@@ -58,6 +58,38 @@ if (-not $RemoveData -and -not $KeepData -and (Test-Path $DataDir)) {
     $deleteData = ($answer -ceq "YES")
 }
 
+# Folder names MirrorPilot keeps data in (src/brand.rs): the data folder, its planned new
+# name, and the window size and theme folder under %APPDATA%.
+$OwnDataFolderNames = @("adb-mirror", "MirrorPilot", "ADB Mirror")
+
+# True when $Dir may be deleted as MirrorPilot data: it has one of MirrorPilot's own folder
+# names, it's inside %LOCALAPPDATA% or %APPDATA%, and it's a real folder, not a link to
+# somewhere else.
+function Test-OwnDataFolder([string] $Dir) {
+    $full = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    if ($OwnDataFolderNames -notcontains (Split-Path -Leaf $full)) { return $false }
+    $inside = $false
+    foreach ($root in @($env:LOCALAPPDATA, $env:APPDATA)) {
+        if (-not $root) { continue }
+        $r = [IO.Path]::GetFullPath($root).TrimEnd('\')
+        if ($full.StartsWith($r + '\', [StringComparison]::OrdinalIgnoreCase)) { $inside = $true }
+    }
+    if (-not $inside) { return $false }
+    $item = Get-Item -LiteralPath $full -Force
+    return -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Refuse before changing anything if a data folder to delete isn't MirrorPilot's own.
+if ($deleteData) {
+    foreach ($d in @($DataDir, $WindowStateDir)) {
+        if ((Test-Path -LiteralPath $d) -and -not (Test-OwnDataFolder $d)) {
+            throw ("Refusing to delete '$d': it isn't one of MirrorPilot's data folders " +
+                "(a folder named adb-mirror, MirrorPilot or ADB Mirror inside %LOCALAPPDATA% or %APPDATA%). " +
+                "Nothing was changed. Check -DataDir and -WindowStateDir, or delete that folder yourself.")
+        }
+    }
+}
+
 # 1. Shortcuts that point into this install.
 $shell = New-Object -ComObject WScript.Shell
 foreach ($dir in @($DesktopDir, $StartMenuDir)) {
@@ -97,8 +129,12 @@ Write-Host "Removed MirrorPilot from $InstallDir."
 # 4. Data, only when asked for.
 if ($deleteData) {
     foreach ($d in @($DataDir, $WindowStateDir)) {
-        if (Test-Path $d) {
-            Remove-Item $d -Recurse -Force
+        if (Test-Path -LiteralPath $d) {
+            if (-not (Test-OwnDataFolder $d)) {
+                Write-Warning "Not deleting '$d': it isn't one of MirrorPilot's data folders."
+                continue
+            }
+            Remove-Item -LiteralPath $d -Recurse -Force
             Write-Host "Deleted data folder: $d"
         }
     }

@@ -8,6 +8,8 @@
 //!   eliminating overlapping `input` processes that corrupt swipes into taps or dropped scrolls.
 //! - Rapid mouse-wheel ticks are coalesced into a single clean, smooth scroll gesture per device.
 
+pub use imp::shutdown;
+
 #[cfg(windows)]
 mod imp {
     use crate::automation::AutomationStep;
@@ -903,23 +905,25 @@ mod imp {
     }
 
     impl MonkeyConn {
-        fn allocate_local_port(serial: &str) -> u16 {
-            let hash: u16 = serial
-                .bytes()
-                .fold(0u16, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u16));
-            let start = hash % 300;
-            for offset in 0..300u16 {
-                let candidate = 28600 + ((start + offset) % 300);
-                if std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
-                    return candidate;
-                }
+        /// A free local port in MirrorPilot's range, starting the search at a random spot so
+        /// the port can't be guessed. `None` when every port is busy: never reuse one.
+        fn allocate_local_port(serial: &str) -> Option<u16> {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write(serial.as_bytes());
+            h.write_u32(std::process::id());
+            if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                h.write_u128(t.as_nanos());
             }
-            28600 + start
+            let start = (h.finish() % FAST_PORT_COUNT as u64) as u16;
+            (0..FAST_PORT_COUNT)
+                .map(|offset| FAST_PORT_FIRST + (start + offset) % FAST_PORT_COUNT)
+                .find(|&candidate| std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok())
         }
 
         fn try_connect(serial: &str) -> Option<Self> {
             let adb = find_adb()?;
-            let local_port = Self::allocate_local_port(serial);
+            let local_port = Self::allocate_local_port(serial)?;
 
             // Kill any stale monkey listener on the phone first
             let _ = new_hidden_command(&adb)
@@ -944,6 +948,8 @@ mod imp {
                     "-s",
                     serial,
                     "forward",
+                    // Never move a forward someone else (or another phone) already owns.
+                    "--no-rebind",
                     &format!("tcp:{local_port}"),
                     "tcp:1080",
                 ])
@@ -1085,6 +1091,10 @@ mod imp {
         }
     }
 
+    /// Ends `monkey` on the phone (same command as the connect path uses), so no app on the
+    /// phone can take over the listener once MirrorPilot lets go of it.
+    const END_MONKEY_ON_PHONE: &str = "pkill -f '^com[.]android[.]commands[.]monkey' 2>/dev/null; true";
+
     impl Drop for MonkeyConn {
         fn drop(&mut self) {
             let _ = writeln!(self.writer, "quit");
@@ -1099,6 +1109,9 @@ mod imp {
                         "--remove",
                         &format!("tcp:{}", self.local_port),
                     ])
+                    .output();
+                let _ = new_hidden_command(&adb)
+                    .args(["-s", &self.serial, "shell", END_MONKEY_ON_PHONE])
                     .output();
             }
         }
@@ -1254,7 +1267,178 @@ mod imp {
         }
     }
 
+    /// Local ports MirrorPilot forwards to monkey's `tcp:1080` on the phone
+    /// (`FAST_PORT_FIRST` up to, not including, `FAST_PORT_FIRST + FAST_PORT_COUNT`).
+    const FAST_PORT_FIRST: u16 = 28600;
+    const FAST_PORT_COUNT: u16 = 1000;
+
+    /// Set by [`shutdown`]: workers started after it don't open fast input any more.
+    static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+    /// Input workers still running (their connection not yet closed).
+    static LIVE_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    struct LiveWorker;
+
+    impl LiveWorker {
+        fn start() -> Self {
+            LIVE_WORKERS.fetch_add(1, Ordering::SeqCst);
+            Self
+        }
+    }
+
+    impl Drop for LiveWorker {
+        fn drop(&mut self) {
+            LIVE_WORKERS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Ends every phone's input connection (fast input's `adb` child, its forward and
+    /// `monkey` on the phone) and waits up to about 2 s for them to close. Call it when the
+    /// app exits: the workers live in a `static`, so nothing else would close them.
+    pub fn shutdown() {
+        SHUTTING_DOWN.store(true, Ordering::SeqCst);
+        if let Ok(mut workers) = global_state().workers.lock() {
+            workers.clear();
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while LIVE_WORKERS.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `(serial, local port)` of each fast-input forward in `adb forward --list` output
+    /// (`<serial> tcp:<port> tcp:1080`) whose port is in MirrorPilot's range.
+    fn fast_input_forwards(list: &str) -> Vec<(String, u16)> {
+        list.lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let (serial, local, remote) = (parts.next()?, parts.next()?, parts.next()?);
+                if parts.next().is_some() || remote != "tcp:1080" {
+                    return None;
+                }
+                let port: u16 = local.strip_prefix("tcp:")?.parse().ok()?;
+                let ours = (FAST_PORT_FIRST..FAST_PORT_FIRST + FAST_PORT_COUNT).contains(&port);
+                ours.then(|| (serial.to_string(), port))
+            })
+            .collect()
+    }
+
+    /// Once per run, before the first fast input starts: removes fast-input forwards that
+    /// an earlier MirrorPilot left behind (it crashed or was killed).
+    fn clear_leftover_forwards() {
+        static DONE: OnceLock<()> = OnceLock::new();
+        DONE.get_or_init(|| {
+            let Some(adb) = find_adb() else {
+                return;
+            };
+            let Ok(out) = new_hidden_command(&adb).args(["forward", "--list"]).output() else {
+                return;
+            };
+            for (serial, port) in fast_input_forwards(&String::from_utf8_lossy(&out.stdout)) {
+                // Tests touch only the test phone, never other connected phones.
+                if cfg!(test) && std::env::var("MP_TEST_SERIAL").ok().as_deref() != Some(serial.as_str()) {
+                    continue;
+                }
+                let _ = new_hidden_command(&adb)
+                    .args(["-s", &serial, "forward", "--remove", &format!("tcp:{port}")])
+                    .output();
+            }
+        });
+    }
+
+    // Kept next to the code it tests.
+    #[cfg(test)]
+    #[allow(clippy::items_after_test_module)]
+    mod fast_input_cleanup {
+        use super::*;
+
+        #[test]
+        fn finds_only_our_forwards_to_monkey() {
+            let list = "emulator-5554 tcp:28600 tcp:1080\n\
+                        192.168.1.5:5555 tcp:29599 tcp:1080\n\
+                        emulator-5554 tcp:29600 tcp:1080\n\
+                        emulator-5554 tcp:28599 tcp:1080\n\
+                        emulator-5554 tcp:28700 tcp:27183\n\
+                        emulator-5554 tcp:28701 localabstract:scrcpy\n\
+                        garbage\n\
+                        \n";
+            assert_eq!(
+                fast_input_forwards(list),
+                vec![
+                    ("emulator-5554".to_string(), 28600),
+                    ("192.168.1.5:5555".to_string(), 29599),
+                ]
+            );
+        }
+
+        #[test]
+        fn picks_a_free_port_in_range() {
+            let port = MonkeyConn::allocate_local_port("emulator-5554").expect("a free port");
+            assert!((FAST_PORT_FIRST..FAST_PORT_FIRST + FAST_PORT_COUNT).contains(&port));
+        }
+
+        /// Needs the test emulator (fast input starts, but nothing is tapped):
+        /// `$env:MP_TEST_SERIAL="emulator-5554"; cargo test shutdown_closes -- --ignored`.
+        #[test]
+        #[ignore]
+        fn shutdown_closes_fast_input() {
+            let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL to a test phone's serial");
+            let adb = find_adb().expect("adb");
+            let adb_out = |args: &[&str]| {
+                let out = new_hidden_command(&adb).args(args).output().expect("adb runs");
+                String::from_utf8_lossy(&out.stdout).to_string()
+            };
+            let ours = |serial: &str| {
+                fast_input_forwards(&adb_out(&["forward", "--list"]))
+                    .into_iter()
+                    .filter(|(s, _)| s == serial)
+                    .map(|(_, p)| p)
+                    .collect::<Vec<u16>>()
+            };
+            let monkey_pid = || adb_out(&["-s", &serial, "shell", "pidof com.android.commands.monkey"]);
+
+            // A forward an earlier run left behind.
+            adb_out(&["-s", &serial, "forward", "tcp:29599", "tcp:1080"]);
+            assert!(ours(&serial).contains(&29599));
+
+            // Start the phone's worker without sending it any input.
+            let (tx, rx) = mpsc::channel::<DeviceJob>();
+            global_state().workers.lock().unwrap().insert(serial.clone(), tx);
+            let s2 = serial.clone();
+            thread::spawn(move || run_device_worker(s2, rx));
+            // The leftover is cleared before monkey starts, so once monkey runs and a forward
+            // is up, exactly one forward (ours) should be left.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while (monkey_pid().trim().is_empty() || ours(&serial).is_empty()) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(200));
+            }
+            // Past the connect window: a forward still there now is a connected one.
+            thread::sleep(Duration::from_millis(3000));
+            let live = ours(&serial);
+            assert_eq!(
+                live.len(),
+                1,
+                "fast input should be up and the leftover gone (none: monkey didn't answer in time, run again): {live:?}"
+            );
+            assert!(!monkey_pid().trim().is_empty(), "monkey should run on the phone");
+
+            let started = Instant::now();
+            shutdown();
+            assert!(started.elapsed() < Duration::from_millis(2500));
+            assert_eq!(LIVE_WORKERS.load(Ordering::SeqCst), 0, "workers should have ended");
+            assert!(ours(&serial).is_empty(), "the forward should be gone");
+            thread::sleep(Duration::from_millis(300));
+            assert!(monkey_pid().trim().is_empty(), "monkey should be stopped on the phone");
+        }
+    }
+
     fn run_device_worker(serial: String, rx: Receiver<DeviceJob>) {
+        // Declared first so it drops last, after the connection below has closed.
+        let _live = LiveWorker::start();
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return;
+        }
+        clear_leftover_forwards();
         let mut backend: Option<FastOrShell> = FastOrShell::connect(&serial);
 
         while let Ok(first_job) = rx.recv() {
@@ -1686,6 +1870,9 @@ mod imp {
         pub width: u32,
         pub height: u32,
     }
+
+    /// No input connections to close off Windows.
+    pub fn shutdown() {}
 
     #[derive(Default)]
     pub struct SyncController;

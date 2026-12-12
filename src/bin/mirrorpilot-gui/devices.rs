@@ -801,8 +801,14 @@ impl MirrorApp {
                 }
             }
             CardAction::CopyNote(name, val) => {
-                ctx.copy_text(val);
-                self.set_toast(true, format!("Copied the PIN / note for {name}"));
+                if copy_secret(ctx, &val) {
+                    self.set_toast(
+                        true,
+                        format!("Copied the PIN / note for {name}. It's cleared from the clipboard in 30 seconds."),
+                    );
+                } else {
+                    self.set_toast(false, "Couldn't copy: another app is using the clipboard. Try again.");
+                }
             }
             CardAction::CopyText(what, val) => {
                 ctx.copy_text(val);
@@ -1348,4 +1354,200 @@ fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
 #[cfg(not(windows))]
 fn open_file_dialog(_filter_name: &str, _pattern: &str) -> Option<PathBuf> {
     None
+}
+
+/// How long a copied PIN or note stays on the clipboard.
+#[cfg(windows)]
+const SECRET_CLIPBOARD_SECS: u64 = 30;
+
+/// Copies a PIN or note so it stays on this PC: Windows leaves it out of clipboard history
+/// (Win+V) and cloud clipboard sync, and it's cleared after 30 s if it's still there.
+/// `false` if the clipboard couldn't be set.
+#[cfg(windows)]
+fn copy_secret(_ctx: &egui::Context, text: &str) -> bool {
+    if !secret_clipboard::set(text) {
+        return false;
+    }
+    let text = text.to_string();
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_secs(SECRET_CLIPBOARD_SECS));
+        secret_clipboard::clear_if_holds(&text);
+    });
+    true
+}
+
+#[cfg(not(windows))]
+fn copy_secret(ctx: &egui::Context, text: &str) -> bool {
+    ctx.copy_text(text.to_string());
+    true
+}
+
+#[cfg(windows)]
+mod secret_clipboard {
+    use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+        SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+
+    /// `CF_UNICODETEXT` (in `Win32_System_Ole`, which this crate doesn't otherwise need).
+    const CF_UNICODETEXT: u32 = 13;
+
+    /// Holds the clipboard open; closes it when dropped.
+    struct Open;
+
+    impl Open {
+        /// Another app may hold the clipboard for a moment: try for about half a second.
+        fn new() -> Option<Self> {
+            for _ in 0..25 {
+                // SAFETY: plain Win32 call; a null owner is allowed.
+                if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+                    return Some(Self);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            // SAFETY: the clipboard was opened by `Open::new` on this thread.
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    fn format(name: &str) -> u32 {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated and lives for the call.
+        unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
+    }
+
+    /// Hands `bytes` to the clipboard as `fmt`. The clipboard must be open.
+    fn put(fmt: u32, bytes: &[u8]) -> bool {
+        if fmt == 0 {
+            return false;
+        }
+        // SAFETY: the block is allocated with room for `bytes`, filled while locked, and
+        // freed again only when the clipboard didn't take it.
+        unsafe {
+            let mem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+            if mem.is_null() {
+                return false;
+            }
+            let p = GlobalLock(mem) as *mut u8;
+            if p.is_null() {
+                GlobalFree(mem);
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            GlobalUnlock(mem);
+            if SetClipboardData(fmt, mem).is_null() {
+                GlobalFree(mem);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn utf16_bytes(text: &str) -> Vec<u8> {
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(|u| u.to_le_bytes())
+            .collect()
+    }
+
+    /// Puts `text` on the clipboard, marked as not for clipboard history, cloud sync or
+    /// clipboard monitors.
+    pub fn set(text: &str) -> bool {
+        let Some(_open) = Open::new() else {
+            return false;
+        };
+        // SAFETY: the clipboard is open.
+        if unsafe { EmptyClipboard() } == 0 {
+            return false;
+        }
+        let zero = 0u32.to_le_bytes();
+        // The "keep private" formats go first, so nothing that reacts to the text sees it
+        // without them.
+        put(format("ExcludeClipboardContentFromMonitorProcessing"), &zero);
+        put(format("CanIncludeInClipboardHistory"), &zero);
+        put(format("CanUploadToCloudClipboard"), &zero);
+        put(CF_UNICODETEXT, &utf16_bytes(text))
+    }
+
+    /// The clipboard's text, if it has any. The clipboard must be open.
+    fn text() -> Option<String> {
+        // SAFETY: the handle belongs to the clipboard; it's read only while locked, within
+        // `GlobalSize`, and not kept.
+        unsafe {
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if mem.is_null() {
+                return None;
+            }
+            let units = GlobalSize(mem) / 2;
+            let p = GlobalLock(mem) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let all = std::slice::from_raw_parts(p, units);
+            let len = all.iter().position(|&c| c == 0).unwrap_or(units);
+            let s = String::from_utf16_lossy(&all[..len]);
+            GlobalUnlock(mem);
+            Some(s)
+        }
+    }
+
+    /// Empties the clipboard if it still holds `copied` (nothing else was copied since).
+    pub fn clear_if_holds(copied: &str) {
+        let Some(_open) = Open::new() else {
+            return;
+        };
+        if text().as_deref() == Some(copied) {
+            // SAFETY: the clipboard is open.
+            unsafe { EmptyClipboard() };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn utf16_is_nul_terminated() {
+            assert_eq!(utf16_bytes("1é"), vec![0x31, 0, 0xE9, 0, 0, 0]);
+        }
+
+        /// Uses the real clipboard and puts back the text that was there:
+        /// `cargo test --bin mirrorpilot-gui secret_clipboard -- --ignored`.
+        #[test]
+        #[ignore]
+        fn sets_private_text_and_clears_it() {
+            let before = Open::new().and_then(|_o| text());
+            assert!(set("4821 test"));
+            {
+                let _o = Open::new().unwrap();
+                assert_eq!(text().as_deref(), Some("4821 test"));
+                for name in [
+                    "ExcludeClipboardContentFromMonitorProcessing",
+                    "CanIncludeInClipboardHistory",
+                    "CanUploadToCloudClipboard",
+                ] {
+                    // SAFETY: the clipboard is open.
+                    assert!(!unsafe { GetClipboardData(format(name)) }.is_null(), "{name} missing");
+                }
+            }
+            clear_if_holds("something else");
+            assert_eq!(Open::new().and_then(|_o| text()).as_deref(), Some("4821 test"));
+            clear_if_holds("4821 test");
+            assert_eq!(Open::new().and_then(|_o| text()), None);
+            if let Some(b) = before {
+                let _o = Open::new().unwrap();
+                // SAFETY: the clipboard is open.
+                unsafe { EmptyClipboard() };
+                put(CF_UNICODETEXT, &utf16_bytes(&b));
+            }
+        }
+    }
 }

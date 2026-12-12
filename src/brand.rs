@@ -158,11 +158,40 @@ pub fn migrate_legacy_data(legacy_dir: &Path, new_dir: &Path) -> Result<Migratio
     Ok(MigrationOutcome::Migrated { copied })
 }
 
-/// `%LOCALAPPDATA%` (or the temp dir on non-Windows / unusual environments).
+/// `%LOCALAPPDATA%`. Off Windows `$XDG_DATA_HOME` or `~/.local/share`; the temp dir only
+/// when none of these is usable. See [`data_root_from`].
 pub fn local_app_data_root() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    data_root_from(
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+        cfg!(windows),
+        std::env::temp_dir(),
+    )
+}
+
+/// Picks the data root from the environment values. A value that is empty or not an
+/// absolute path is ignored, so data never lands relative to the current folder.
+pub(crate) fn data_root_from(
+    local_app_data: Option<std::ffi::OsString>,
+    xdg_data_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    windows: bool,
+    temp: PathBuf,
+) -> PathBuf {
+    let absolute = |v: Option<std::ffi::OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    if let Some(local) = absolute(local_app_data) {
+        return local;
+    }
+    if !windows {
+        if let Some(xdg) = absolute(xdg_data_home) {
+            return xdg;
+        }
+        if let Some(home) = absolute(home) {
+            return home.join(".local").join("share");
+        }
+    }
+    temp
 }
 
 /// Legacy `%LOCALAPPDATA%\adb-mirror` folder (may not exist).
@@ -180,6 +209,36 @@ mod tests {
         assert_eq!(SCREENSHOTS_DIR_NAME, "ADB Mirror");
         assert_eq!(GUI_MUTEX_NAME, "Local\\ADB_Mirror_GUI_SingleInstance");
         assert_eq!(legacy::CLI_NAME, "adb-mirror");
+    }
+
+    #[test]
+    fn data_root_ignores_empty_and_relative_values() {
+        use std::ffi::OsString;
+        let tmp = std::env::temp_dir();
+        let abs = |name: &str| tmp.join(name);
+        let os = |p: &Path| Some(OsString::from(p));
+        let temp = || PathBuf::from("TEMP");
+        // A valid LOCALAPPDATA is used exactly as given, on Windows and elsewhere.
+        let local = abs("Local");
+        assert_eq!(data_root_from(os(&local), None, None, true, temp()), local);
+        assert_eq!(data_root_from(os(&local), os(&abs("xdg")), None, false, temp()), local);
+        // Empty or relative values are skipped.
+        for bad in ["", ".", "rel\\dir", "rel/dir"] {
+            let bad = Some(OsString::from(bad));
+            assert_eq!(data_root_from(bad.clone(), None, None, true, temp()), temp());
+            assert_eq!(data_root_from(bad.clone(), bad.clone(), bad, false, temp()), temp());
+        }
+        // Off Windows: XDG_DATA_HOME, then ~/.local/share, then temp.
+        let xdg = abs("xdg");
+        let home = abs("home");
+        assert_eq!(data_root_from(None, os(&xdg), os(&home), false, temp()), xdg);
+        assert_eq!(
+            data_root_from(Some("".into()), Some("x".into()), os(&home), false, temp()),
+            home.join(".local").join("share")
+        );
+        assert_eq!(data_root_from(None, None, None, false, temp()), temp());
+        // On Windows XDG/HOME aren't used.
+        assert_eq!(data_root_from(None, os(&xdg), os(&home), true, temp()), temp());
     }
 
     fn scratch(tag: &str) -> PathBuf {

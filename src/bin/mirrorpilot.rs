@@ -71,11 +71,17 @@ enum Commands {
     Note {
         /// Device serial
         serial: String,
-        /// New note text (omit to print the current note)
+        /// New note text (omit to print the current note). Typed here, it's saved in your
+        /// shell history (PowerShell keeps a plain-text file of it); use --stdin for a PIN
+        #[arg(conflicts_with = "stdin")]
         text: Option<String>,
         /// Clear the saved note
         #[arg(long)]
         clear: bool,
+        /// Read the new note from the first line of standard input, which keeps it out of
+        /// shell history (type it when asked, or pipe it in)
+        #[arg(long, conflicts_with = "clear")]
+        stdin: bool,
     },
 
     /// Neatly tile all active mirrored scrcpy windows side-by-side
@@ -315,9 +321,15 @@ enum BroadcastAction {
     },
     /// Wake & unlock locked phones (swipe + each phone's saved Note/PIN or optional --pin)
     Unlock {
-        /// Optional override PIN/password (if omitted, uses each phone's own saved Note)
-        #[arg(long)]
+        /// Optional override PIN/password (if omitted, uses each phone's own saved Note).
+        /// Typed here, it's saved in your shell history (PowerShell keeps a plain-text file
+        /// of it); use --pin-stdin instead
+        #[arg(long, conflicts_with = "pin_stdin")]
         pin: Option<String>,
+        /// Read the override PIN/password from the first line of standard input, which keeps
+        /// it out of shell history (type it when asked, or pipe it in)
+        #[arg(long)]
+        pin_stdin: bool,
         /// Specific serials (defaults to all online devices)
         #[arg(long = "serial")]
         serials: Vec<String>,
@@ -761,7 +773,16 @@ fn run() -> ExitCode {
             serial,
             text,
             clear,
+            stdin,
         } => {
+            let text = if stdin {
+                match read_secret_line("note") {
+                    Ok(t) => Some(t),
+                    Err(e) => return print_err(cli.json, &e),
+                }
+            } else {
+                text
+            };
             if !clear && text.is_none() {
                 let current = get_device_note(&serial);
                 if cli.json {
@@ -969,8 +990,20 @@ fn run() -> ExitCode {
                     serials,
                 } => resolve_target_serials(&serials)
                     .and_then(|s| broadcast_wait_text(&s, &query, exact, timeout)),
-                BroadcastAction::Unlock { pin, serials } => resolve_target_serials(&serials)
-                    .and_then(|s| broadcast_unlock(&s, pin.as_deref())),
+                BroadcastAction::Unlock {
+                    pin,
+                    pin_stdin,
+                    serials,
+                } => {
+                    let pin = if pin_stdin {
+                        read_secret_line("PIN or password").map(Some)
+                    } else {
+                        Ok(pin)
+                    };
+                    pin.and_then(|pin| {
+                        resolve_target_serials(&serials).and_then(|s| broadcast_unlock(&s, pin.as_deref()))
+                    })
+                }
             };
 
             match res {
@@ -1363,5 +1396,92 @@ fn run() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+    }
+}
+
+/// Reads a PIN or note from standard input (`--pin-stdin`, `note --stdin`), so it never
+/// appears on the command line or in shell history. Asks for it when run in a console.
+fn read_secret_line(what: &str) -> Result<String, String> {
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprint!("Type the {what} and press Enter: ");
+    }
+    first_line(&mut stdin.lock(), what)
+}
+
+/// The first line of `input`, without its line ending (or a leading byte-order mark).
+fn first_line(input: &mut impl std::io::BufRead, what: &str) -> Result<String, String> {
+    let mut line = String::new();
+    input
+        .read_line(&mut line)
+        .map_err(|e| format!("Couldn't read the {what} from standard input: {e}"))?;
+    let line = line.trim_end_matches(['\r', '\n']).trim_start_matches('\u{feff}');
+    if line.is_empty() {
+        return Err(format!("No {what} on standard input."));
+    }
+    Ok(line.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("mirrorpilot").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn first_line_drops_only_the_line_ending() {
+        let read = |s: &str| first_line(&mut s.as_bytes(), "PIN");
+        assert_eq!(read("1234\r\n").unwrap(), "1234");
+        assert_eq!(read("1234\nsecond line\n").unwrap(), "1234");
+        assert_eq!(read(" pass word \n").unwrap(), " pass word ");
+        assert_eq!(read("\u{feff}0000").unwrap(), "0000");
+        assert!(read("").is_err());
+        assert!(read("\r\n").is_err());
+    }
+
+    #[test]
+    fn unlock_takes_the_pin_from_stdin_or_the_old_flag() {
+        let Some(Commands::Broadcast {
+            action: BroadcastAction::Unlock { pin, pin_stdin, .. },
+        }) = parse(&["broadcast", "unlock", "--pin-stdin"]).unwrap().command
+        else {
+            panic!("expected broadcast unlock");
+        };
+        assert!(pin_stdin);
+        assert_eq!(pin, None);
+
+        let Some(Commands::Broadcast {
+            action: BroadcastAction::Unlock { pin, pin_stdin, .. },
+        }) = parse(&["broadcast", "unlock", "--pin", "1234"]).unwrap().command
+        else {
+            panic!("expected broadcast unlock");
+        };
+        assert!(!pin_stdin);
+        assert_eq!(pin.as_deref(), Some("1234"));
+
+        assert!(parse(&["broadcast", "unlock", "--pin", "1234", "--pin-stdin"]).is_err());
+    }
+
+    #[test]
+    fn note_takes_the_text_from_stdin_or_the_old_argument() {
+        let Some(Commands::Note { text, stdin, .. }) = parse(&["note", "emulator-5554", "--stdin"]).unwrap().command
+        else {
+            panic!("expected note");
+        };
+        assert!(stdin);
+        assert_eq!(text, None);
+
+        let Some(Commands::Note { text, stdin, .. }) = parse(&["note", "emulator-5554", "1234"]).unwrap().command
+        else {
+            panic!("expected note");
+        };
+        assert!(!stdin);
+        assert_eq!(text.as_deref(), Some("1234"));
+
+        assert!(parse(&["note", "emulator-5554", "1234", "--stdin"]).is_err());
+        assert!(parse(&["note", "emulator-5554", "--stdin", "--clear"]).is_err());
     }
 }
