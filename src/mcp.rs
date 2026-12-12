@@ -12,6 +12,7 @@ use crate::agents::approvals::{self, Outcome};
 use crate::agents::{self, ActivityEntry, AgentPermissions, ToolClass};
 use crate::automation::{detect_foreground_app, load_automations, run_automation};
 use crate::display::DisplayTarget;
+use crate::history;
 use crate::{
     broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_tap_normalized, broadcast_text,
@@ -154,6 +155,19 @@ fn all_tool_definitions() -> Value {
             "name": "list_pictures",
             "description": "List the saved pictures that \"Tap picture\" and other picture steps look for: name, size in pixels and bytes, whether it has colour, and which automations use it (unused pictures have an empty used_by). Read-only: renaming and deleting pictures is left to the person, in the app or the CLI.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "list_runs",
+            "description": "Recent automation runs, newest first: who started each (you, the app's schedule, the command line or an AI agent), when, how long it took, and per phone whether it passed, the first failed step and its message, and the paths of screenshots the run saved. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "automation": { "type": "string", "description": "Only runs of this automation (its ID, or a name or part of one, any case)" },
+                    "serial": { "type": "string", "description": "Only runs on this phone" },
+                    "failed_only": { "type": "boolean", "description": "Only runs that failed or were stopped" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIST_RUNS, "description": "How many runs (default 20, at most 200)" }
+                }
+            }
         },
         {
             "name": "start_mirror",
@@ -444,6 +458,9 @@ impl ToolOutcome {
 }
 
 const PAUSED_MSG: &str = "PAUSED_BY_HUMAN: Human operator has paused AI agent actions in ADB Mirror GUI. Wait until human resumes control.";
+
+/// Most runs `list_runs` gives at once.
+const MAX_LIST_RUNS: u64 = 200;
 
 /// Most times an agent may ask `run_automation` to repeat.
 const MAX_AGENT_REPEAT: u32 = 100;
@@ -784,6 +801,7 @@ fn call_tool_scoped(
                 .collect();
             Ok(ToolOutcome::json(json!({ "pictures": pictures, "missing": missing })))
         }
+        "list_runs" => Ok(ToolOutcome::json(list_runs_body(args))),
         "start_mirror" => {
             let mut opts = load_config();
             crate::MirrorOverrides::from_mcp_args(args)?.apply(&mut opts);
@@ -939,6 +957,14 @@ fn call_tool_scoped(
             }
             let cancel = Arc::new(AtomicBool::new(false));
             let stopped_by: Mutex<Option<&'static str>> = Mutex::new(None);
+            let client = CLIENT_NAME.lock().map(|c| c.clone()).unwrap_or_default();
+            let mut recorder = history::Recorder::start(
+                auto,
+                &serials,
+                repeat,
+                history::StartedBy::Agent,
+                &client,
+            );
             // A watcher re-checks pause and permissions while the run goes on, and stops
             // it when they no longer allow it. Dropping `done_tx` ends the watcher.
             let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -959,11 +985,17 @@ fn call_tool_scoped(
                         }
                     }
                 });
-                let report = run_automation(auto, serials, repeat, cancel, |_, _, _, _| {});
+                let report = run_automation(auto, serials, repeat, cancel, |_, _, _, done| {
+                    if done.is_some() {
+                        recorder.step_done();
+                    }
+                });
                 drop(done_tx);
                 report
             });
-            if let Some(reason) = stopped_by.lock().ok().and_then(|s| *s) {
+            let stop_reason = stopped_by.lock().ok().and_then(|s| *s);
+            recorder.finish(&report, stop_reason);
+            if let Some(reason) = stop_reason {
                 return Err(format!(
                     "{reason} The automation '{}' was stopped after {} step(s).",
                     auto.name, report.steps_executed
@@ -982,6 +1014,43 @@ fn call_tool_scoped(
         }
         other => Err(format!("Unknown MCP tool '{other}'")),
     }
+}
+
+/// `list_runs`: recorded runs, newest first, with only the phones the agent may see
+/// (a run on none of them is left out).
+fn list_runs_body(args: &Value) -> Value {
+    let text = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let filter = history::Filter {
+        automation: text("automation"),
+        phone: text("serial"),
+        failed_only: args.get("failed_only").and_then(|v| v.as_bool()).unwrap_or(false),
+    };
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, MAX_LIST_RUNS) as usize;
+    let (runs, skipped) = history::load();
+    let runs: Vec<history::RunRecord> = runs
+        .into_iter()
+        .filter(|r| filter.matches(r))
+        .filter_map(|mut r| {
+            r.phones.retain(|p| in_scope(&p.serial));
+            (!r.phones.is_empty()).then_some(r)
+        })
+        .take(limit)
+        .collect();
+    let mut body = json!({ "runs": runs });
+    if skipped > 0 {
+        body["damaged_lines_skipped"] = json!(skipped);
+    }
+    body
 }
 
 pub fn handle_jsonrpc_request(req: &Value) -> Option<Value> {

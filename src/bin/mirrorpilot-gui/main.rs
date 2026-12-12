@@ -31,6 +31,7 @@ mod backup_ui;
 mod devices;
 mod diagnostics;
 mod edit_history;
+mod history;
 mod icons;
 mod keys_editor;
 mod mark_raster;
@@ -234,6 +235,8 @@ struct MirrorApp {
     auto_active_step: Option<(u32, usize, String)>,
     auto_run_logs: Vec<StepExecutionReport>,
     schedule_last_run: HashMap<String, Instant>,
+    /// The Automations page's History view.
+    history_ui: history::HistoryUi,
     show_import_box: bool,
     /// Undo and Redo in the automation editor.
     auto_history: edit_history::EditHistory,
@@ -846,6 +849,7 @@ impl MirrorApp {
             auto_active_step: None,
             auto_run_logs: Vec::new(),
             schedule_last_run,
+            history_ui: Default::default(),
             show_import_box: false,
             auto_history: Default::default(),
             import_json_text: String::new(),
@@ -1300,7 +1304,13 @@ impl MirrorApp {
             return;
         }
         self.flush_automations();
-        let serials = self.selected_automation_targets();
+        // "Run again" and the schedule say who starts the run, and "Run again" on which phones.
+        let trigger = self.history_ui.next_trigger.take().unwrap_or_default();
+        let serials = self
+            .history_ui
+            .next_serials
+            .take()
+            .unwrap_or_else(|| self.selected_automation_targets());
         if serials.is_empty() {
             self.set_toast(
                 false,
@@ -1336,8 +1346,19 @@ impl MirrorApp {
         thread::spawn(move || {
             // A panic during the run still ends it in the app, with an error toast.
             let _guard = diagnostics::RunPanicGuard::new(&evt_tx, &ctx_clone, &auto.name);
+            // A part run ("Run this step", "Run from here") runs once.
+            let mut recorder = adb_mirror::history::Recorder::start(
+                &auto,
+                &serials,
+                part.as_ref().map(|_| 1),
+                trigger,
+                "",
+            );
             let progress =
                 |loop_i: u32, step_i: usize, summary: &str, done: Option<&StepExecutionReport>| {
+                    if done.is_some() {
+                        recorder.step_done();
+                    }
                     let _ = evt_tx.send(WorkerEvent::AutomationProgress {
                         loop_index: loop_i,
                         step_index: step_i,
@@ -1350,6 +1371,7 @@ impl MirrorApp {
                 Some(part) => run_automation_part(&auto, &serials, part, &cancel, progress),
                 None => run_automation(&auto, &serials, None, &cancel, progress),
             };
+            recorder.finish(&report, None);
             adb_mirror::applog::info(&format!(
                 "Automation '{}' finished: {} step(s) run, {} failed{}",
                 report.automation_name,
@@ -1507,7 +1529,9 @@ impl eframe::App for MirrorApp {
                 let id = self.automations[idx].id.clone();
                 self.schedule_last_run.insert(id, Instant::now());
                 self.selected_auto_idx = idx;
+                self.history_ui.next_trigger = Some(adb_mirror::history::StartedBy::Schedule);
                 self.start_selected_automation(ctx);
+                self.history_ui.next_trigger = None;
             }
         }
 
@@ -1536,18 +1560,38 @@ impl eframe::App for MirrorApp {
                 Page::Devices => self.devices_page(ui, ctx),
                 Page::Group => self.group_page(ui),
                 Page::Automations => {
-                    shell::top_bar(ui, &p, "Automations", |_| {});
+                    let mut show_history = self.history_ui.open;
+                    shell::top_bar(ui, &p, "Automations", |ui| {
+                        history::view_switch(ui, &p, &mut show_history);
+                    });
+                    if show_history != self.history_ui.open {
+                        if show_history {
+                            self.history_ui.open = true;
+                        } else {
+                            self.history_ui.close();
+                        }
+                    }
                     egui::CentralPanel::default()
                         .frame(
                             egui::Frame::NONE
                                 .fill(p.bg)
                                 .inner_margin(egui::Margin::symmetric(20, 16)),
                         )
-                        .show_inside(ui, |ui| self.render_automations_tab(ui, ctx));
+                        .show_inside(ui, |ui| {
+                            if self.history_ui.open {
+                                self.render_run_history(ui, ctx);
+                            } else {
+                                self.render_automations_tab(ui, ctx);
+                            }
+                        });
                 }
                 Page::Agents => self.agents_page(ui),
                 Page::Settings => self.settings_page(ui),
             });
+        // Leaving the Automations page frees what the History view holds.
+        if self.page != Page::Automations && self.history_ui.open {
+            self.history_ui.close();
+        }
         self.add_device_dialog(ctx);
         self.approvals_frame(ctx);
         self.toasts(ctx, &p);

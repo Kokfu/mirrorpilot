@@ -55,7 +55,7 @@ fn now_unix() -> u64 {
 }
 
 /// UTC (year, month, day, hour, minute, second) for a Unix time.
-fn utc_parts(unix: u64) -> (i64, u32, u32, u64, u64, u64) {
+pub(crate) fn utc_parts(unix: u64) -> (i64, u32, u32, u64, u64, u64) {
     let days = (unix / 86_400) as i64;
     let secs = unix % 86_400;
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).

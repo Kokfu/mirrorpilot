@@ -50,7 +50,7 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 | No-code automations | Yes (step builder + recorder) | No | No | Yes (visual workflow) |
 | Find-and-tap by **image** | Yes ("Tap picture" step; by text too) | No | No | Yes |
 | Run automations on a schedule | Yes | No | No | Not listed |
-| AI agents can use the phones | Yes: built-in MCP server, 21 tools, for Claude, Cursor, Codex, … | No | No | Yes: in-app "Copilot" built on MCP |
+| AI agents can use the phones | Yes: built-in MCP server, 22 tools, for Claude, Cursor, Codex, … | No | No | Yes: in-app "Copilot" built on MCP |
 | Human take-over / agent permissions | Yes (pause button, per-action switches, phone limit, activity log) | — | — | Not listed |
 | Command line with JSON output | Yes (`--json` on every command) | Command-line flags, no JSON | No | No |
 | Camera / virtual display | Yes (Settings › Show; needs scrcpy 2.2+ / 3.0+) | Yes | Not listed | Not listed |

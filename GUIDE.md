@@ -133,6 +133,10 @@ Open **Automations** to build routines that run on several phones at once:
 6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON. **Import** takes pasted JSON or a `.json` file (**`From file…`**). **`Delete`** asks before removing an automation.
    - **Pictures go with Export.** The JSON carries the pictures its steps use, so the automation works on another PC straight away. If a picture with the same name is already saved there with something else in it, Import asks: **Replace** (yours goes to the Recycle Bin), **Keep both** (the imported one is saved as `name 2` and the imported steps use it) or **Keep mine**. Exports from older versions import as before, without pictures. MirrorPilot 0.8 imports the new exports too, but leaves the pictures out.
 7. **When a run ends**, the message says whether every step worked, or how many failed; **Last run** below the steps shows each one. A failed step doesn't stop the run: the next step still runs. (**Skip if not seen** only decides whether a missing picture counts as failed.)
+   - **`History`** (top right) keeps every run, whoever started it: you, the schedule (**Run every**), the command line or an AI agent. Pick a run to see, for each phone, whether it passed, how long it took, the first step that failed and its message, and the screenshots the run saved. Click a small picture to open it.
+   - Filter by automation, by phone, or **Failed or stopped only**. **`Run again`** runs the automation on the same phones (those online now). **`Open folder`** shows the screenshots. **`Copy report`** copies a short report to paste into a chat or a ticket. **`Clear history`** asks first, then forgets every run; the screenshots stay where they are.
+   - Steps report on all their phones at once. When a step names the phones that went wrong (most steps do), only those phones are marked failed. When it doesn't (picture steps, Screenshot), every phone in the run is marked failed at that step.
+   - The history is `run-history.jsonl` in the data folder. It keeps the newest runs up to 1 MB (roughly 800 to 1,500 runs, fewer when runs use many phones) and drops the oldest. A damaged line is skipped, never a reason to lose the rest.
 8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. `run` exits with code 0 only when every step worked: when any step failed, it exits with 1 and its `--json` reply has `"ok": false` and `failed_steps` (how many failed); without `--json` it lists the failed steps and why. Each save keeps the previous version as `automations.backup.json`.
 
 > **Going back to ADB Mirror 0.7?** 0.7 doesn't know the **Tap picture** step and would replace a file that contains one with its starter automations. Export your automations first, or copy `automations.for-0.7.json` (kept up to date by 0.8 while you use Tap picture, with those steps left out) over `automations.json` before you start 0.7.
@@ -293,6 +297,9 @@ mirrorpilot pictures --json                       # saved pictures, their size a
 mirrorpilot pictures rename "Claim" "Claim button" --json   # the steps that use it follow
 mirrorpilot pictures delete "Old button" --json   # to the Recycle Bin; refused while automations use it, unless --force
 mirrorpilot run "Browse Website & Scroll" --json
+mirrorpilot history --failed --limit 5 --json      # past runs, newest first; also --automation X, --serial S
+mirrorpilot history --report latest > run.md       # one run as a short Markdown report (or give its id)
+mirrorpilot history --clear                        # forget every recorded run (screenshots stay)
 mirrorpilot agent-pause on --json
 mirrorpilot agent-pause off --json
 mirrorpilot mcp
@@ -327,6 +334,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | Game key sets | `%LOCALAPPDATA%\adb-mirror\keymaps.json` |
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Ask me first requests and answers (small files, removed when answered) | `%LOCALAPPDATA%\adb-mirror\agent_approvals\` |
+| Automation run history (newest runs up to 1 MB) | `%LOCALAPPDATA%\adb-mirror\run-history.jsonl` |
 | Live mirror sessions | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
 | Per-phone `scrcpy` logs (last two starts) | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` and `<serial>.prev.log` |
 | App log (1 MB, then moved to `app.log.1`) | `%LOCALAPPDATA%\adb-mirror\logs\app.log` |

@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6.svg)](#install)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
-[![MCP server: 21 tools](https://img.shields.io/badge/MCP%20server-21%20tools-7C3AED.svg)](#ai-agents-mcp)
+[![MCP server: 22 tools](https://img.shields.io/badge/MCP%20server-22%20tools-7C3AED.svg)](#ai-agents-mcp)
 
 [**⬇ Download for Windows**](https://github.com/Kokfu/mirrorpilot/releases/latest) · [Website](https://kokfu.github.io/mirrorpilot/) · [Guide](GUIDE.md) · [Changelog](CHANGELOG.md)
 
@@ -35,7 +35,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | 🧩 **No-code automations** | Steps like *Unlock*, *Open app*, *Tap text*, *Tap picture*, *Watch picture*, *If picture shown … Else … End if*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
 | 🎮 **Game keys** | A PC key taps, holds, swipes or turbo-taps a spot on the phone; WASD or the arrow keys steer a direction pad. Place keys on a phone screenshot. Named key sets; the whole group follows. |
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
-| 🤖 **AI agents, supervised** | 21 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
+| 🤖 **AI agents, supervised** | 22 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
 | ⌨️ **Scriptable** | Every CLI command answers in JSON (`--json`) and returns cleanly when piped. |
 | 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 6.6 MiB of programs and 42 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
 
@@ -166,6 +166,8 @@ Drag a step by its handle to move it (into or out of an If too), untick it to tu
 
 Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N phones**. A step that isn't set up yet (no picture, no text) says so in red, and the message at the end says how many steps failed. **Export** and **Import** (paste, or **From file…**) share automations as JSON, with the pictures their steps use inside (Import asks before replacing a picture with the same name). **Pictures** shows every saved picture with a small preview, its size and which automations use it; unused ones are marked, and you can rename one (its steps follow) or delete it (to the Recycle Bin). The same automations run from the command line (`mirrorpilot run`) and for AI agents (`run_automation`).
 
+**History** (top right of the Automations page) keeps every run: from the app, its schedule, the command line or an AI agent. Each run shows who started it, when, how long it took, and for each phone whether it passed, the first step that failed and why, and the screenshots it saved (small pictures; click one to open it). Filter by automation, by phone, or only runs that failed. **Run again** runs it on the same phones, **Open folder** shows its screenshots, and **Copy report** copies a short Markdown report. **Clear history** forgets the runs; the screenshots stay. The history keeps the newest runs up to 1 MB (roughly 800 to 1,500 runs, fewer when runs use many phones).
+
 <details>
 <summary><strong>Example: an automation as JSON</strong> (what <b>Export</b> gives you)</summary>
 
@@ -238,6 +240,7 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 | Apps and files on every phone | `mirrorpilot install-apk app.apk`, `push-file`, `stop-app`, `clear-app` |
 | Automations | `mirrorpilot automations --json`, `mirrorpilot run "Morning app check" --json` |
 | Saved pictures, and which automations use them | `mirrorpilot pictures --json`, `mirrorpilot pictures rename "Old" "New"`, `mirrorpilot pictures delete "Old" [--force]` |
+| Past runs (newest first) and a report of one | `mirrorpilot history [--automation X] [--serial S] [--failed] [--limit N] --json`, `mirrorpilot history --report latest` |
 | AI agent pause (Take over) | `mirrorpilot agent-pause on\|off --json` |
 | Back up settings, automations, pictures, game keys and agent permissions | `mirrorpilot backup [MirrorPilot.mpbackup] --json` |
 | Restore a backup (agent permissions only with `--only …,agents`) | `mirrorpilot restore backup.mpbackup [--only settings,automations,pictures,keys,agents] [--add] --json` |
@@ -371,9 +374,9 @@ if (-not $r.ok) { $r.report.logs | Where-Object { -not $_.ok } | Format-List; ex
 
 ## AI agents (MCP)
 
-`mirrorpilot mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server over stdio with **21 tools**:
+`mirrorpilot mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server over stdio with **22 tools**:
 
-- **See:** `list_devices`, `get_status`, `doctor`, `get_ui_tree`, `capture_screenshot` (`inline_image: true` returns the PNG to vision models), `current_app`, `read_logcat`, `list_automations`, `list_pictures` (saved pictures and which automations use them)
+- **See:** `list_devices`, `get_status`, `doctor`, `get_ui_tree`, `capture_screenshot` (`inline_image: true` returns the PNG to vision models), `current_app`, `read_logcat`, `list_automations`, `list_pictures` (saved pictures and which automations use them), `list_runs` (past automation runs: who started them, how each phone did, screenshots)
 - **Control:** `start_mirror`, `stop_mirror`, `unlock_devices`, `tap_text`, `tap_position`, `scroll`, `type_text`, `press_key`, `open_url`, `launch_app`
 - **Install and run:** `install_apk`, `run_automation`
 
@@ -510,6 +513,7 @@ Everything stays on your PC. The data folder keeps its ADB Mirror name so upgrad
 | Tap picture images / game key sets | `…\adb-mirror\pictures\`, `…\adb-mirror\keymaps.json` |
 | Agent pause, permissions, activity log | `…\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Ask me first requests and answers (removed once answered) | `…\adb-mirror\agent_approvals\` |
+| Automation run history (newest runs up to 1 MB) | `…\adb-mirror\run-history.jsonl` |
 | Mirror sessions and per-phone scrcpy logs | `…\adb-mirror\sessions.json`, `…\adb-mirror\logs\<serial>.log` |
 | App log (errors, failed starts, finished automation runs; 1 MB, one older copy) | `…\adb-mirror\logs\app.log`, `app.log.1` |
 | Crash reports | `…\adb-mirror\logs\crash-<date>-<time>.txt` |
@@ -614,7 +618,7 @@ All four tools below use scrcpy to show and control the phone; MirrorPilot adds 
 | No-code automations | Yes (steps, recorder, schedule) | No | No | Yes (visual workflows) |
 | Find and tap by image | Yes | No | No | Yes |
 | Camera / virtual display | Yes | Yes | Not listed | Not listed |
-| Built-in MCP for AI agents | Yes: 21 tools, paused by default, permissions, log | No | No | In-app copilot built on MCP |
+| Built-in MCP for AI agents | Yes: 22 tools, paused by default, permissions, log | No | No | In-app copilot built on MCP |
 | JSON CLI | Yes | No | No | No |
 | License | MIT | Apache-2.0 | Apache-2.0 | Apache-2.0 (some features paid) |
 
