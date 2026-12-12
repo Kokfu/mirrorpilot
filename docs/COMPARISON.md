@@ -10,13 +10,13 @@ The size of the official Windows x64 download in each project's latest GitHub re
 
 | Tool (version) | Windows x64 file | Download size per GitHub Releases API | Includes adb + scrcpy? |
 | :-- | :-- | --: | :-: |
-| **MirrorPilot** v0.9.0 | `mirrorpilot-v0.9.0-windows-x64.zip` | **3.6 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
+| **MirrorPilot** v0.9.0 | `mirrorpilot-v0.9.0-windows-x64.zip` | **3.7 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
 | scrcpy v5.0.1 | `scrcpy-win64-v5.0.1.zip` | 10.7 MiB | Yes |
 | QtScrcpy v4.2.1 | `QtScrcpy-win-x64-v4.2.1.zip` | 30.9 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-x64.zip` | 162.2 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-setup-x64.exe` | 116.4 MiB | Yes |
 
-To compare like with like: **MirrorPilot + the scrcpy download ≈ 14.3 MiB**.
+To compare like with like: **MirrorPilot + the scrcpy download ≈ 14.4 MiB**.
 
 ## MirrorPilot itself (measured)
 
@@ -31,7 +31,7 @@ Measured on 2026-12-11 on Windows 11 Pro (10.0.26300, x64) with `scripts/Measure
 | Each mirrored phone | ≈ 62 MiB extra | separate `scrcpy` process; v0.7.0 measurement with 3 Wi-Fi phones and scrcpy 4.1 (257 MiB total for GUI + 3 phones + adb); scrcpy 5.0.1 uses 25–35% more, see the README |
 | Group control delay | 26–39 ms average per tap | v0.7.0 measurement over Wi-Fi on 3 phones (Xiaomi 11T, OPPO A76, Huawei nova 2i), `monkey --port` fast path vs 120–1,229 ms with `adb shell input` |
 
-**v0.9.0** (2026-12-13, release build packaged like the published zip): programs 7.35 MiB (GUI 4.3 MiB + CLI 2.3 MiB + 0.7 MiB launchers), zip 3.6 MiB. Run in turn with v0.8.0 on the same idle PC (3 rounds × 7 samples), the window was ready in 284–367 ms (v0.8.0: 344–515 ms) and idle private memory was 42–47 MiB for both, so the new features cost no start-up time or idle memory. Raw numbers: [`benchmarks/2026-12-13-v0.9.0-desktop.json`](benchmarks/2026-12-13-v0.9.0-desktop.json).
+**v0.9.0** (2026-12-13, local release build): programs 7.35 MiB (GUI 4.3 MiB + CLI 2.3 MiB + 0.7 MiB launchers); the published zip is 3.7 MiB. Run in turn with v0.8.0 on the same idle PC (3 rounds × 7 samples), the window was ready in 284–367 ms (v0.8.0: 344–515 ms) and idle private memory was 42–47 MiB for both, so the new features cost no start-up time or idle memory. Raw numbers: [`benchmarks/2026-12-13-v0.9.0-desktop.json`](benchmarks/2026-12-13-v0.9.0-desktop.json).
 
 **Not measured:** memory and unpacked size of the other tools. That needs their releases downloaded and run on the same PC; until then, any number for them is an estimate and we don't print one.
 

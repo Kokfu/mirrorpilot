@@ -628,7 +628,7 @@ All four tools below use scrcpy to show and control the phone; MirrorPilot adds 
 | :-- | :-: | :-: | :-: | :-: |
 | Runs on | Windows x64 | Windows, macOS, Linux | Windows, macOS, Linux | Windows, macOS, Linux |
 | Built with | Rust (native) | C / SDL | C++ / Qt | Electron |
-| Windows download (per GitHub Releases API) | 3.6 MiB + scrcpy | 10.7 MiB (v5.0.1) | 30.9 MiB (v4.2.1) | 116–162 MiB (v3.3.1) |
+| Windows download (per GitHub Releases API) | 3.7 MiB + scrcpy | 10.7 MiB (v5.0.1) | 30.9 MiB (v4.2.1) | 116–162 MiB (v3.3.1) |
 | Group control | Yes | No | Yes | Yes |
 | Game key mapping | Yes (tap, hold, swipe, direction pad, turbo) | No | Yes | Yes |
 | No-code automations | Yes (steps, recorder, schedule) | No | No | Yes (visual workflows) |
@@ -697,7 +697,7 @@ Start-up time and idle memory stayed the same (within ±10 ms and −0.6 MiB).
 
 **The seven features added after that** (one window for all phones, pictures manager, editor upgrades, run history, clear mirror failures, Ask me first, second screen everywhere) add 608 KiB to the programs: 6.67 → 7.27 MiB for the 4 local release builds. Idle with 3 made-up phones (3 rounds each, old and new in turn): private memory 45.9–47.2 MiB before and 45.9–46.5 MiB after, the same threads and adb calls. Idle CPU (0.7–3.5% before, 0.9–1.8% after) was within the noise of a busy PC. Nothing new runs until you use it.
 
-**The 0.9.0 release build** (packaged the same way as the published zip, 2026-12-13): 7.35 MiB of programs (4 files) and a 3.6 MiB zip. Start-up and idle memory are unchanged from 0.8.0: with the two versions run in turn on the same idle PC (3 rounds, `scripts/Measure-Desktop.ps1 -Samples 7`), the window was ready in 284–367 ms (0.8.0: 344–515 ms, medians per round) and idle private memory was 42–47 MiB for both. Raw numbers: [`2026-12-13-v0.9.0-desktop.json`](docs/benchmarks/2026-12-13-v0.9.0-desktop.json).
+**The 0.9.0 release** (2026-12-13): 7.35 MiB of programs (4 files, local release build) and a 3.7 MiB published zip. Start-up and idle memory are unchanged from 0.8.0: with the two versions run in turn on the same idle PC (3 rounds, `scripts/Measure-Desktop.ps1 -Samples 7`), the window was ready in 284–367 ms (0.8.0: 344–515 ms, medians per round) and idle private memory was 42–47 MiB for both. Raw numbers: [`2026-12-13-v0.9.0-desktop.json`](docs/benchmarks/2026-12-13-v0.9.0-desktop.json).
 
 **Estimate, not measured beyond 3 phones:** total memory ≈ 70 MiB (app + adb) + N × 60–85 MiB per mirrored phone at 1024 px (lower on scrcpy 4.x, higher on 5.x), i.e. roughly 0.7–0.9 GiB for 10 phones.
 
