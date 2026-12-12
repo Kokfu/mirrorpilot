@@ -2413,6 +2413,37 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// What one Tap picture look costs on a phone, part by part. Only looks, never taps:
+    /// `$env:MP_TEST_SERIAL="<serial>"; $env:MP_TEST_PICTURE="<path to a picture PNG>";
+    /// cargo test --release tap_picture_look_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn tap_picture_look_speed_on_a_phone() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        let path = std::env::var("MP_TEST_PICTURE").expect("set MP_TEST_PICTURE");
+        let picture = imagematch::decode_picture(&fs::read(&path).unwrap()).unwrap();
+        let adb = find_adb().expect("adb");
+        println!("{serial}: screenshots as {:?}", crate::ShotFormat::for_serial(&serial));
+        for _ in 0..4 {
+            let t = std::time::Instant::now();
+            let shot = crate::screenshot_with(&adb, &serial).unwrap();
+            let got = t.elapsed().as_millis();
+            let t = std::time::Instant::now();
+            let screen = shot.gray().unwrap();
+            let decoded = t.elapsed().as_millis();
+            let t = std::time::Instant::now();
+            let search = Search { min_score: PictureMatch::default().threshold(), region: None, scales: &imagematch::SIZES, colour: None };
+            let verdict = imagematch::look_for(&screen, &picture.gray, picture.short_side, &search);
+            let matched = t.elapsed().as_millis();
+            println!(
+                "  screenshot {got} ms ({} KB) | to grayscale {decoded} ms | search {matched} ms | best {:?} | would tap: {}",
+                shot.bytes.len() / 1024,
+                verdict.best.map(|b| (b.x, b.y, (b.score * 1000.0).round() / 1000.0)),
+                verdict.hit.is_some(),
+            );
+        }
+    }
+
     /// Needs the test emulator (never a real phone; nothing here taps):
     /// `$env:MP_TEST_SERIAL="emulator-5554"; cargo test conditions_on_the_emulator -- --ignored --nocapture`.
     #[test]
