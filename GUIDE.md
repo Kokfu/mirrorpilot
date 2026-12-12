@@ -25,11 +25,27 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 | Control | What it does |
 | :--- | :--- |
 | **`Mirror all`** / **`Stop all`** | Open a mirror window for every ready phone, or close every mirror window (closing cleanly, so recordings are finished). |
+| **`One window`** / **`Separate windows`** | Show every mirrored phone together in one window, or give each its own window again. See [All phones in one window](#all-phones-in-one-window). |
 | **`Add device`** | Connect over Wi-Fi: switch a plugged-in phone to Wi-Fi, type an address, reconnect to a phone you used before, or pair an Android 11+ phone with a code. |
 | **Phone card** | Name (click to rename; empty resets to the model), battery, connection, and **`Mirror`** / **`Stop`**. **`Use over Wi-Fi`** on a USB phone switches it to wireless so you can unplug it. |
 | **Note / PIN** | A private note or unlock PIN per phone, hidden by default and encrypted for your Windows account (DPAPI). **`Unlock`** uses it. |
 | **Selection bar** | With phones selected: **`Control together`**, **`Unlock`**, **`Install APK…`** and **`Tile windows`** (arrange mirror windows side by side). |
 | **Drag & drop** | Drop an `.apk` on the window to install it on the selected phones, or another file to copy it to `/sdcard/Download/`. If a phone refuses, the message says why in plain words (a newer version is already installed, not enough space, the app needs a newer Android…). |
+
+### All phones in one window
+
+With several phones mirrored, a window each gets crowded. **`One window`** (top of the Devices page, shown while phones are mirroring) puts every mirrored phone, live, into one MirrorPilot window.
+
+- **Labels.** Each phone has a bar above it with its name, battery (⚡ while charging) and **Group** when it's in the Group Control group. The phone you're typing on has a blue bar.
+- **Layout.** The phones fill the window and rearrange when you resize it. A phone turned sideways gets a wider place.
+- **Control.** Click a phone and use it as in its own window: tap, swipe, scroll, type, right-click for Back, middle-click for Home, and scrcpy's shortcuts (such as `Alt`+`H` for Home). Typing goes to the phone you clicked last. Group Control, game keys and the automation recorder work the same.
+- **Pop out.** **`Pop out`** on a phone's bar (or double-click its name) gives it its own window again, where it was. It shows at the top of the window under **In their own windows**; **`Put back`** brings it back in.
+- **Closing.** **`Separate windows`** on the Devices page, or closing the window, gives every phone its own window again. The mirrors keep running.
+- **Always.** Turn on **Settings › Appearance › All phones in one window** to open it whenever a phone starts mirroring. Turning it off gives every phone its own window again.
+
+Phones mirrored from the command line or by an AI agent join the window too, and `mirrorpilot stop` still closes them cleanly. Nothing runs for this window until you open it: the video is still drawn by each phone's scrcpy (MirrorPilot only moves the scrcpy windows inside its own), so it costs no extra CPU.
+
+If MirrorPilot itself crashes while phones are in the window, their mirrors lose their windows: use **`Stop`** and **`Mirror`** again.
 
 ---
 

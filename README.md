@@ -30,7 +30,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 
 | | |
 | :-- | :-- |
-| 📱 **Many phones, one window** | USB and Wi-Fi, mixed brands and screen sizes. Battery, nickname, encrypted PIN and one-click mirror for each. |
+| 📱 **Many phones, one window** | USB and Wi-Fi, mixed brands and screen sizes. Battery, nickname, encrypted PIN and one-click mirror for each. Show every mirror live in one window, or each in its own. |
 | 👆 **Group Control** | Tap, swipe, scroll and type in one mirror window; every selected phone does the same, scaled to its screen. |
 | 🧩 **No-code automations** | Steps like *Unlock*, *Open app*, *Tap text*, *Tap picture*, *Watch picture*, *If picture shown … Else … End if*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
 | 🎮 **Game keys** | A PC key taps, holds, swipes or turbo-taps a spot on the phone; WASD or the arrow keys steer a direction pad. Place keys on a phone screenshot. Named key sets; the whole group follows. |
@@ -117,6 +117,7 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 
 - **USB:** plug in, then **Mirror** on the phone's card. **Mirror all** opens every ready phone.
 - **Wi-Fi:** on a USB phone choose **⋯ › Switch to Wi-Fi**, wait for the confirmation, unplug. Or **Add device** › type `192.168.1.50:5555`, or **Pair with code** on Android 11+ (Developer options › Wireless debugging › Pair device with pairing code).
+- **One window** at the top of the Devices page shows every mirrored phone together in one window, each with its name, battery and Group Control label. Click a phone to control it there; **Pop out** gives it its own window again. To make it the usual way, turn on **Settings › Appearance › All phones in one window**.
 - **Tile windows** in the selection bar arranges all mirror windows on screen. Drop an `.apk` on MirrorPilot to install it on the selected phones, or any other file to copy it to `/sdcard/Download/`.
 - Inside a mirror window: right-click = Back, middle-click = Home, `Ctrl+C`/`Ctrl+V` share the clipboard.
 
@@ -609,7 +610,6 @@ All four tools below use scrcpy to show and control the phone; MirrorPilot adds 
 **Where the others are better:**
 
 - **Mac and Linux.** MirrorPilot is Windows-only.
-- **One window.** Escrcpy shows phones inside its own window; MirrorPilot opens one scrcpy window per phone (and tiles them).
 - **Game mapping with several fingers.** MirrorPilot's game keys use one finger at a time (tap, hold, swipe, direction pad, turbo), so you can't move and shoot at the very same moment; QtScrcpy's and Escrcpy's key mapping offer more kinds of mapping.
 - **Visual workflow editor and in-app AI.** Escrcpy has both; MirrorPilot uses a step list and outside AI apps over MCP.
 - **Maturity.** scrcpy, QtScrcpy and Escrcpy have years of releases and large communities. MirrorPilot is new.

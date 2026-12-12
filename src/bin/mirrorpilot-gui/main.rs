@@ -4,6 +4,7 @@ use adb_mirror::automation::{
     detect_any_open_app, list_device_packages, load_automations, run_automation, save_automations,
     Automation, AutomationStep, StepExecutionReport,
 };
+use adb_mirror::gridview::{self, GridPhone};
 use adb_mirror::keymap::{load_keymaps, save_keymaps, KeyMaps};
 use adb_mirror::sync::{SyncController, SyncTarget};
 use adb_mirror::{
@@ -946,6 +947,35 @@ impl MirrorApp {
         self.sync_ctrl.update_windows(windows);
     }
 
+    /// Mirrored phones as the all-phones window shows them.
+    fn grid_phones(&self) -> Vec<GridPhone> {
+        let group = self.sync_ctrl.is_enabled();
+        self.devices
+            .iter()
+            .filter(|d| d.online && d.mirroring)
+            .filter_map(|d| {
+                Some(GridPhone {
+                    serial: d.serial.clone(),
+                    pid: d.mirror_pid?,
+                    name: d.display_name(),
+                    battery: d.battery_level,
+                    charging: d.battery_charging,
+                    in_group: group && !self.sync_excluded.contains(&d.serial),
+                })
+            })
+            .collect()
+    }
+
+    /// Opens the all-phones window with every mirrored phone, or closes it (each phone back
+    /// in its own window).
+    pub(crate) fn toggle_one_window(&mut self) {
+        if gridview::is_open() {
+            gridview::close();
+        } else if let Err(e) = gridview::open(self.grid_phones()) {
+            self.set_toast(false, e);
+        }
+    }
+
     /// Saves the game keys and hands the selected profile to the keyboard hook.
     fn keymaps_changed(&mut self) {
         self.keymaps.ensure_profile();
@@ -1015,8 +1045,19 @@ impl MirrorApp {
                                     }
                                 }
                             }
+                            // A phone started mirroring: with "All phones in one window"
+                            // on, show it there.
+                            let started = list.iter().any(|d| {
+                                d.mirroring
+                                    && !self.devices.iter().any(|o| o.serial == d.serial && o.mirroring)
+                            });
                             self.devices = list;
                             self.push_sync_targets();
+                            if started && self.options.one_window && !gridview::is_open() {
+                                if let Err(e) = gridview::open(self.grid_phones()) {
+                                    self.set_toast(false, e);
+                                }
+                            }
 
                             // A wanted mirror that is gone: read why from its scrcpy log.
                             // A real drop (e.g. Xiaomi HyperOS lockscreen unlock reset) is
@@ -1320,6 +1361,10 @@ impl eframe::App for MirrorApp {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_events();
+        if gridview::is_open() {
+            // Names, battery and Group Control in its labels; cheap when nothing changed.
+            gridview::update(self.grid_phones());
+        }
         self.diagnostics_frame(ctx);
         self.picture_capture_window(ctx);
         self.backup_window(ctx);
@@ -1487,6 +1532,9 @@ impl eframe::App for MirrorApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Give docked phones their own windows back first: closing the all-phones window with
+        // them inside would end their mirrors.
+        gridview::close();
         self.flush_automations();
         // Close fast input (adb child, forward, monkey on the phone) so nothing can use it
         // after MirrorPilot is gone.
@@ -1566,6 +1614,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(MirrorApp::new(cc)))),
     );
     // Also on paths that skip `on_exit` (for example, the window failed to start).
+    gridview::close();
     adb_mirror::sync::shutdown();
     result
 }

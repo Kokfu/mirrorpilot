@@ -110,6 +110,7 @@ impl MirrorApp {
         let mut open_add = false;
         let mut mirror_all = false;
         let mut stop_all = false;
+        let mut one_window = false;
         shell::top_bar(ui, &p, "Devices", |ui| {
             if ready_unmirrored > 0 || mirroring == 0 {
                 mirror_all = Btn::primary("Mirror all")
@@ -125,6 +126,19 @@ impl MirrorApp {
                     .show(ui)
                     .on_hover_text("Close every mirror window")
                     .clicked();
+                one_window = if adb_mirror::gridview::is_open() {
+                    Btn::secondary("Separate windows")
+                        .icon(Icon::Tile)
+                        .show(ui)
+                        .on_hover_text("Give each phone its own mirror window again")
+                        .clicked()
+                } else {
+                    Btn::secondary("One window")
+                        .icon(Icon::Tile)
+                        .show(ui)
+                        .on_hover_text("Show every mirrored phone together in one window")
+                        .clicked()
+                };
             }
             open_add = Btn::secondary("Add device")
                 .icon(Icon::Plus)
@@ -152,6 +166,9 @@ impl MirrorApp {
         }
         if stop_all {
             self.send(WorkerCmd::StopAll);
+        }
+        if one_window {
+            self.toggle_one_window();
         }
 
         // ── Floating selection bar ─────────────────────────────────────────────────
