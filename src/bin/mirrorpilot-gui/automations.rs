@@ -592,10 +592,13 @@ impl MirrorApp {
                     &menu,
                     egui::PopupCloseBehavior::CloseOnClick,
                     |ui| {
-                        ui.set_min_width(250.0);
+                        // A label wraps at the width it's given (its own wrap width is
+                        // ignored), so the menu's width is where the descriptions wrap.
+                        let w = MENU_TEXT_W.min(ui.ctx().screen_rect().width() - 40.0);
+                        ui.set_width(w);
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                             for (step, tip) in group.entries {
-                                let item = add_step_item(ui, step.kind_label(), tip);
+                                let item = add_step_item(step.kind_label(), tip);
                                 if ui.add_enabled(enabled, item).clicked() {
                                     add_step = Some(step);
                                 }
@@ -1311,8 +1314,11 @@ fn add_step_groups(picture: &str) -> [AddStepGroup; 4] {
     ]
 }
 
+/// Width of an "Add a step" menu, where its descriptions wrap.
+const MENU_TEXT_W: f32 = 300.0;
+
 /// A two-line entry of an "Add a step" menu: the step's name, and what it does in small print.
-fn add_step_item(ui: &egui::Ui, name: &str, tip: &str) -> egui::SelectableLabel {
+fn add_step_item(name: &str, tip: &str) -> egui::SelectableLabel {
     let p = theme::cur();
     let mut job = egui::text::LayoutJob::default();
     job.append(
@@ -1325,7 +1331,6 @@ fn add_step_item(ui: &egui::Ui, name: &str, tip: &str) -> egui::SelectableLabel 
         0.0,
         egui::TextFormat { font_id: theme::body(11.0), color: p.faint, ..Default::default() },
     );
-    job.wrap.max_width = 300.0_f32.min(ui.ctx().screen_rect().width() - 40.0);
     egui::SelectableLabel::new(false, job)
 }
 
