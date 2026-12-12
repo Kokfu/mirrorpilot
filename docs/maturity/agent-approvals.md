@@ -123,9 +123,11 @@ front; a click in the first 0.7 s after a prompt appears is ignored (one test cl
 there and did nothing); **Only for** saves `every: false, control: true` and the last ticked
 box can't be unticked; turning the switch off saves all four flags off, removes `gui.json` and
 stops the watcher, and calls go straight through again; Recent activity lists every outcome.
-The taskbar flash (`RequestUserAttention`) was sent while the window was unfocused but not
-looked at on the taskbar (no screen capture of the taskbar while another session had the
-computer).
+Taskbar flash, checked with computer use on Windows 11: with the demo window minimised and
+not in front, an agent request turned its taskbar button to the highlighted "needs attention"
+look with an orange-red bar under it within 2 s. It stayed that way until the button was
+clicked; with the window in front the button showed the normal active look again. Closing the
+window while the agent waited answered the call with `APPROVAL_UNAVAILABLE` within a second.
 
 ## Performance
 
