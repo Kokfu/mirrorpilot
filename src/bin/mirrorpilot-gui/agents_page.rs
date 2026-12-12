@@ -73,6 +73,12 @@ pub(super) struct AgentsUi {
     /// also answer.
     focused_at: Option<Instant>,
     was_focused: bool,
+    /// The prompt card's and the waiting list's buttons in the last frame, so keyboard
+    /// focus can be taken off them when another request takes their place.
+    card_buttons: Vec<egui::Id>,
+    list_buttons: Vec<egui::Id>,
+    /// Some widget had keyboard focus when this frame began.
+    focused_at_start: bool,
     ctx: egui::Context,
 }
 
@@ -96,7 +102,60 @@ fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
+/// Takes keyboard focus off `buttons` (they now stand for another request), so a Space
+/// or Enter meant for the old request can't answer the new one.
+fn drop_focus_from(ctx: &egui::Context, buttons: &[egui::Id]) {
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused().filter(|id| buttons.contains(id)) {
+            m.surrender_focus(id);
+        }
+    });
+}
+
+/// Whether Tab and Shift+Tab may reach the prompt card's buttons: only while keyboard
+/// focus is on some widget (`focused_at_start`: when the frame began; a Tab clears it
+/// while moving it). With nothing focused (as after a request was answered or ran out
+/// of time), Shift+Tab would otherwise jump straight to the card's last button, Deny,
+/// the last thing in the tab order.
+fn card_takes_keys(focused_at_start: bool, ctx: &egui::Context) -> bool {
+    focused_at_start || ctx.memory(|m| m.focused().is_some())
+}
+
+/// Where the prompt card floats: over every page, top centre. Clicks on the card stay
+/// on it, but the card itself isn't a stop for Tab (egui's default would make it one).
+fn prompt_area() -> egui::Area {
+    egui::Area::new(egui::Id::new("agent-approval"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 18.0))
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .sense(Sense::CLICK)
+}
+
+/// The app the rail card names and the time of its last action: the newest action by
+/// an app that is still connected, else the app that connected last, with no time.
+/// `activity` is newest first, `clients` oldest first.
+fn status_subject<'a>(
+    clients: &'a [ClientSession],
+    activity: &'a [ActivityEntry],
+) -> Option<(&'a str, Option<u64>)> {
+    let last = clients.last()?;
+    Some(
+        match activity
+            .iter()
+            .find(|a| clients.iter().any(|c| c.client == a.client))
+        {
+            Some(a) => (a.client.as_str(), Some(a.t_ms)),
+            None => (last.client.as_str(), None),
+        },
+    )
+}
+
 impl AgentsUi {
+    /// Call first thing each frame, before any widget.
+    pub fn frame_start(&mut self, ctx: &egui::Context) {
+        self.focused_at_start = ctx.memory(|m| m.focused().is_some());
+    }
+
     /// Notes when the window comes to the front (call once a frame).
     fn note_focus(&mut self, focused: bool) {
         if focused && !self.was_focused {
@@ -146,6 +205,9 @@ impl AgentsUi {
             list_order: (Vec::new(), Instant::now()),
             focused_at: None,
             was_focused: false,
+            card_buttons: Vec::new(),
+            list_buttons: Vec::new(),
+            focused_at_start: false,
             ctx: ctx.clone(),
         };
         s.refresh();
@@ -230,10 +292,10 @@ impl AgentsUi {
 
     /// "Claude Desktop · last action 12 s ago" for the rail card, if any app is connected.
     pub fn status_line(&self) -> Option<String> {
-        let c = self.clients.last()?;
-        let name = agents::client_display_name(&c.client);
-        Some(match self.activity.first() {
-            Some(a) => format!("{name} · last action {}", ago(a.t_ms)),
+        let (client, last) = status_subject(&self.clients, &self.activity)?;
+        let name = agents::client_display_name(client);
+        Some(match last {
+            Some(t_ms) => format!("{name} · last action {}", ago(t_ms)),
             None => format!("{name} is connected"),
         })
     }
@@ -870,10 +932,17 @@ impl MirrorApp {
         self.agents_ui.approvals.retain(|r| r.expires_ms > now);
         let Some(req) = self.agents_ui.approvals.first().cloned() else {
             self.agents_ui.front = None;
+            drop_focus_from(ctx, &std::mem::take(&mut self.agents_ui.card_buttons));
             return;
         };
         let p = theme::pal(ctx);
         let more = self.agents_ui.approvals.len() - 1;
+        let changed = !matches!(&self.agents_ui.front, Some((id, _)) if *id == req.id);
+        if changed {
+            // Answered, ran out of time or gone: nothing on the next card is focused
+            // until the person clicks it or tabs to it.
+            drop_focus_from(ctx, &self.agents_ui.card_buttons);
+        }
         let front = self.agents_ui.front_since(&req.id);
         let wait = arm_wait(&[
             self.agents_ui.shown_at.get(&req.id).copied(),
@@ -881,28 +950,33 @@ impl MirrorApp {
             self.agents_ui.focused_at,
         ]);
         let armed = wait.is_zero();
+        let keys = card_takes_keys(self.agents_ui.focused_at_start, ctx);
         let mut decision = None;
-        egui::Area::new(egui::Id::new("agent-approval"))
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 18.0))
-            .order(egui::Order::Foreground)
-            .interactable(true)
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(p.card)
-                    .stroke(Stroke::new(1.5_f32, p.sky))
-                    .corner_radius(CornerRadius::same(theme::R_LG))
-                    .inner_margin(Margin::symmetric(16, 14))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 8],
-                        blur: 28,
-                        spread: 0,
-                        color: p.shadow,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(440.0);
-                        decision = self.approval_card(ui, &p, &req, armed, more);
-                    });
-            });
+        let mut buttons = Vec::new();
+        prompt_area().show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(p.card)
+                .stroke(Stroke::new(1.5_f32, p.sky))
+                .corner_radius(CornerRadius::same(theme::R_LG))
+                .inner_margin(Margin::symmetric(16, 14))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 28,
+                    spread: 0,
+                    color: p.shadow,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(440.0);
+                    // Buttons get their ids from the request, so focus left on
+                    // one can't carry over to the same button of the next request.
+                    decision = ui
+                        .push_id(&req.id, |ui| {
+                            self.approval_card(ui, &p, &req, armed, keys, more, &mut buttons)
+                        })
+                        .inner;
+                });
+        });
+        self.agents_ui.card_buttons = buttons;
         if let Some(d) = decision {
             self.answer_approval(&req, d);
         }
@@ -927,14 +1001,18 @@ impl MirrorApp {
         }
     }
 
-    /// One request with its three answers. Returns the answer clicked, if any.
+    /// One request with its three answers. Returns the answer clicked, if any; the
+    /// buttons' ids go into `buttons`. `keys`: Tab and Shift+Tab may reach the buttons.
+    #[allow(clippy::too_many_arguments)]
     fn approval_card(
         &self,
         ui: &mut egui::Ui,
         p: &Palette,
         req: &Request,
         armed: bool,
+        keys: bool,
         more: usize,
+        buttons: &mut Vec<egui::Id>,
     ) -> Option<Decision> {
         let app = agents::client_display_name(&req.client);
         let mut decision = None;
@@ -972,26 +1050,33 @@ impl MirrorApp {
         ui.add(egui::Label::new(egui::RichText::new(phones).size(12.5).color(p.muted)).wrap());
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if Btn::primary("Allow").enabled(armed).show(ui).clicked() {
+            let allow = Btn::primary("Allow")
+                .enabled(armed)
+                .focusable(keys)
+                .show(ui);
+            buttons.push(allow.id);
+            if allow.clicked() {
                 decision = Some(Decision::Allow);
             }
-            if Btn::secondary("Allow for 5 minutes")
+            let for_a_while = Btn::secondary("Allow for 5 minutes")
                 .enabled(armed)
+                .focusable(keys)
                 .show(ui)
                 .on_hover_text(format!(
                     "Also allow \u{201c}{}\u{201d} from {app} without asking, for {} minutes",
                     req.group.label(),
                     approvals::GRANT_MINUTES
-                ))
-                .clicked()
-            {
+                ));
+            buttons.push(for_a_while.id);
+            if for_a_while.clicked() {
                 decision = Some(Decision::AllowFor5Minutes);
             }
-            if Btn::new(Kind::Danger, "Deny")
+            let deny = Btn::new(Kind::Danger, "Deny")
                 .enabled(armed)
-                .show(ui)
-                .clicked()
-            {
+                .focusable(keys)
+                .show(ui);
+            buttons.push(deny.id);
+            if deny.clicked() {
                 decision = Some(Decision::Deny);
             }
         });
@@ -1116,10 +1201,14 @@ impl MirrorApp {
 
         // Requests waiting (the same ones the prompt shows, one at a time).
         let waiting = self.agents_ui.approvals.clone();
-        let order_since = self
-            .agents_ui
-            .list_order_since(waiting.iter().map(|r| r.id.clone()).collect());
+        let ids: Vec<String> = waiting.iter().map(|r| r.id.clone()).collect();
+        if ids != self.agents_ui.list_order.0 {
+            // A row was answered, ran out of time or moved: take focus off the rows.
+            drop_focus_from(ui.ctx(), &self.agents_ui.list_buttons);
+        }
+        let order_since = self.agents_ui.list_order_since(ids);
         let mut answer: Option<(Request, Decision)> = None;
+        let mut buttons = Vec::new();
         if !waiting.is_empty() {
             ui.add_space(6.0);
             widgets::pill(
@@ -1134,40 +1223,43 @@ impl MirrorApp {
                     self.agents_ui.focused_at,
                 ])
                 .is_zero();
-                ui.horizontal(|ui| {
-                    let mut text = format!(
-                        "{}: {}",
-                        agents::client_display_name(&req.client),
-                        action_words(&req.tool)
-                    );
-                    if !req.detail.is_empty() {
-                        text.push_str(&format!(" \u{b7} {}", self.pretty_target(&req.detail)));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Btn::new(Kind::Danger, "Deny")
-                            .small()
-                            .enabled(armed)
-                            .show(ui)
-                            .clicked()
-                        {
-                            answer = Some((req.clone(), Decision::Deny));
-                        }
-                        if Btn::primary("Allow")
-                            .small()
-                            .enabled(armed)
-                            .show(ui)
-                            .clicked()
-                        {
-                            answer = Some((req.clone(), Decision::Allow));
-                        }
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(text).size(12.0).color(p.text))
-                                .truncate(),
+                // Ids from the request, so a row's focus doesn't pass to the row below.
+                ui.push_id(&req.id, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut text = format!(
+                            "{}: {}",
+                            agents::client_display_name(&req.client),
+                            action_words(&req.tool)
                         );
-                    });
+                        if !req.detail.is_empty() {
+                            text.push_str(&format!(" \u{b7} {}", self.pretty_target(&req.detail)));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let deny = Btn::new(Kind::Danger, "Deny")
+                                .small()
+                                .enabled(armed)
+                                .show(ui);
+                            buttons.push(deny.id);
+                            if deny.clicked() {
+                                answer = Some((req.clone(), Decision::Deny));
+                            }
+                            let allow = Btn::primary("Allow").small().enabled(armed).show(ui);
+                            buttons.push(allow.id);
+                            if allow.clicked() {
+                                answer = Some((req.clone(), Decision::Allow));
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(text).size(12.0).color(p.text),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    })
                 });
             }
         }
+        self.agents_ui.list_buttons = buttons;
         // "Allow for 5 minutes" still in force.
         let now = agents::now_ms();
         let grants: Vec<Grant> = self
@@ -1220,5 +1312,160 @@ mod tests {
         assert!(arm_wait(&[Some(long_ago), Some(just_now)]) > Duration::from_millis(500));
         assert!(arm_wait(&[Some(long_ago), None, Some(just_now)]) > Duration::from_millis(500));
         assert_eq!(arm_wait(&[None, None]), ARM_DELAY, "nothing known: wait the full delay");
+    }
+
+    fn client(name: &str, started_ms: u64) -> ClientSession {
+        ClientSession {
+            pid: 1,
+            client: name.into(),
+            started_ms,
+        }
+    }
+
+    fn action(name: &str, t_ms: u64) -> ActivityEntry {
+        ActivityEntry {
+            t_ms,
+            client: name.into(),
+            tool: "press_key".into(),
+            target: String::new(),
+            ok: true,
+            note: String::new(),
+            approval: String::new(),
+        }
+    }
+
+    #[test]
+    fn status_names_the_app_that_acted() {
+        // X connected and acted, then Y connected and did nothing: the card is about X.
+        let clients = [client("agent-x", 1), client("agent-y", 5)];
+        let activity = [action("agent-x", 3), action("agent-x", 2)];
+        assert_eq!(
+            status_subject(&clients, &activity),
+            Some(("agent-x", Some(3)))
+        );
+        // Y's action is newer: now it's Y, with Y's time.
+        let activity = [action("agent-y", 6), action("agent-x", 3)];
+        assert_eq!(
+            status_subject(&clients, &activity),
+            Some(("agent-y", Some(6)))
+        );
+    }
+
+    #[test]
+    fn status_without_actions_names_who_is_connected() {
+        let clients = [client("agent-x", 1), client("agent-y", 5)];
+        assert_eq!(status_subject(&clients, &[]), Some(("agent-y", None)));
+        // Actions by an app that has since gone away don't count.
+        let activity = [action("agent-gone", 9)];
+        assert_eq!(status_subject(&clients, &activity), Some(("agent-y", None)));
+        let activity = [action("agent-gone", 9), action("agent-x", 3)];
+        assert_eq!(
+            status_subject(&clients, &activity),
+            Some(("agent-x", Some(3)))
+        );
+        assert_eq!(status_subject(&[], &activity), None, "nobody connected");
+    }
+
+    /// A page with two buttons and, above it, a card with three, drawn like the prompt
+    /// card (last in the tab order). Returns (page ids, card ids, focused).
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        rule: bool,
+    ) -> (Vec<egui::Id>, Vec<egui::Id>, Option<egui::Id>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let (mut page, mut card) = (Vec::new(), Vec::new());
+        let _ = ctx.run(input, |ctx| {
+            let at_start = ctx.memory(|m| m.focused().is_some());
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page.push(Btn::secondary("Page A").show(ui).id);
+                page.push(Btn::secondary("Page B").show(ui).id);
+            });
+            let keys = !rule || card_takes_keys(at_start, ctx);
+            prompt_area().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for label in ["Allow", "Allow for 5 minutes", "Deny"] {
+                        card.push(Btn::secondary(label).focusable(keys).show(ui).id);
+                    }
+                });
+            });
+        });
+        (page, card, ctx.memory(|m| m.focused()))
+    }
+
+    /// A window-less context with the fonts the app's buttons use.
+    fn test_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let plain = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(theme::semibold(), plain);
+        ctx.set_fonts(fonts);
+        ctx
+    }
+
+    fn tab(shift: bool) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            },
+        }]
+    }
+
+    /// Shift+Tab with nothing focused, then a quiet frame; where focus ends up.
+    fn shift_tab_from_nothing(rule: bool) -> (Vec<egui::Id>, Vec<egui::Id>, Option<egui::Id>) {
+        let ctx = test_ctx();
+        frame(&ctx, vec![], rule);
+        frame(&ctx, vec![], rule);
+        frame(&ctx, tab(true), rule);
+        frame(&ctx, vec![], rule)
+    }
+
+    #[test]
+    fn shift_tab_from_nothing_skips_the_card() {
+        // Without the rule, egui wraps to the last button there is: the card's Deny.
+        let (_, card, focused) = shift_tab_from_nothing(false);
+        assert_eq!(focused, Some(card[2]));
+        // With it, focus goes to the page's last button instead.
+        let (page, _, focused) = shift_tab_from_nothing(true);
+        assert_eq!(focused, Some(page[1]));
+    }
+
+    #[test]
+    fn the_card_can_still_be_tabbed_to_and_left() {
+        let ctx = test_ctx();
+        let (page, card, _) = frame(&ctx, vec![], true);
+        ctx.memory_mut(|m| m.request_focus(page[1]));
+        frame(&ctx, vec![], true);
+        // Tab from the page's last button reaches the card's first.
+        frame(&ctx, tab(false), true);
+        let (_, _, focused) = frame(&ctx, vec![], true);
+        assert_eq!(focused, Some(card[0]));
+        frame(&ctx, tab(false), true);
+        let (_, _, focused) = frame(&ctx, vec![], true);
+        assert_eq!(focused, Some(card[1]));
+        // Taking focus off the card's buttons leaves nothing focused, and the next
+        // Shift+Tab doesn't land on the card.
+        drop_focus_from(&ctx, &card);
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+        frame(&ctx, vec![], true);
+        frame(&ctx, tab(true), true);
+        let (_, _, focused) = frame(&ctx, vec![], true);
+        assert_eq!(focused, Some(page[1]));
+        // Focus elsewhere is left alone.
+        drop_focus_from(&ctx, &card);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(page[1]));
     }
 }

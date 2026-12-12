@@ -1404,6 +1404,7 @@ impl eframe::App for MirrorApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.agents_ui.frame_start(ctx);
         self.poll_events();
         if gridview::is_open() {
             // Names, battery and Group Control in its labels; cheap when nothing changed.
