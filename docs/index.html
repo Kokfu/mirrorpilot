@@ -97,9 +97,10 @@
     --chip-text: #6E4600;
     --tile-focus: #0B7A68;
 
-    --band: #0E1525;
-    --band-line: #223049;
-    --band-code: #121A2B;
+    /* The AI band goes darker than the page so it still reads as its own place. */
+    --band: #05080F;
+    --band-line: #1C2840;
+    --band-code: #111A2B;
 
     --paused-bg: rgba(245, 165, 36, .16);
     --paused-text: #F5C26B;
@@ -140,6 +141,7 @@ h2 {
 }
 h3 { font-size: 1.1875rem; line-height: 1.3; font-stretch: 105%; }
 p { margin: 0; }
+p, li, dd, figcaption { text-wrap: pretty; }
 .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gut); }
 .wrap > *, .grid > * { min-width: 0; }
 .skip { position: absolute; left: -9999px; top: 0; }
@@ -152,12 +154,14 @@ p { margin: 0; }
   background: var(--ground);
   border-bottom: 1px solid var(--line);
 }
-.top .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
-.brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 720; font-stretch: 110%; font-size: 1.125rem; letter-spacing: -.01em; }
+.top .wrap { position: relative; display: flex; align-items: center; gap: 28px; height: 60px; }
+.brand { flex: none; display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 720; font-stretch: 110%; font-size: 1.125rem; letter-spacing: -.01em; }
 .brand img { width: 28px; height: 28px; }
 .nav { display: flex; gap: 22px; margin-left: auto; }
 .nav a { color: var(--muted); text-decoration: none; font-size: .9375rem; font-weight: 500; padding: 6px 0; }
-.nav a:hover { color: var(--text); }
+.nav a:hover, .nav a[aria-current="true"] { color: var(--text); }
+.nav a[aria-current="true"] { text-decoration: underline; text-decoration-color: var(--link); text-decoration-thickness: 2px; text-underline-offset: 8px; }
+.nav .gh-in-menu { display: none; }
 .top .gh { color: var(--text); font-size: .9375rem; font-weight: 600; text-decoration: none; border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 12px; }
 .top .gh:hover { border-color: var(--text); }
 .top .get {
@@ -170,32 +174,73 @@ p { margin: 0; }
 .top .get:hover { background: var(--go-hover); }
 .top .get svg { width: 17px; height: 17px; flex: none; }
 .top .get + .gh { margin-left: -14px; }
-@media (max-width: 980px) { .nav { display: none; } .top .wrap { gap: 20px; } .top .get { margin-left: auto; } .top .get + .gh { margin-left: -8px; } }
-@media (max-width: 360px) { .top .gh { display: none; } }
+.menu {
+  display: none; align-items: center; gap: 8px;
+  font: inherit; font-size: .9375rem; font-weight: 600; color: var(--text);
+  background: none; border: 1px solid var(--line-strong); border-radius: 8px;
+  padding: 0 12px; min-height: 44px; cursor: pointer;
+}
+.menu svg { width: 18px; height: 18px; flex: none; }
+.menu[aria-expanded="true"] { background: var(--sunken); }
+@media (max-width: 980px) {
+  .top .wrap { gap: 12px; }
+  .top .get { margin-left: auto; min-height: 44px; }
+  .top .gh { display: none; }
+  /* Without JavaScript the section links wrap onto a second header row. */
+  html:not(.js) .top .wrap { flex-wrap: wrap; height: auto; padding-top: 8px; padding-bottom: 8px; }
+  html:not(.js) .nav { order: 5; width: 100%; flex-wrap: wrap; margin-left: 0; gap: 4px 18px; }
+  .js .menu { display: inline-flex; }
+  .js .nav { display: none; }
+  .js .nav.open {
+    display: flex; flex-direction: column; gap: 0;
+    position: absolute; top: 60px; left: 0; right: 0;
+    background: var(--ground); border-bottom: 1px solid var(--line);
+    padding: 6px var(--gut) 14px;
+    box-shadow: 0 18px 30px -20px rgba(14, 21, 37, .45);
+  }
+  .js .nav.open a { padding: 12px 0; font-size: 1.0625rem; border-top: 1px solid var(--line); color: var(--text); }
+  .js .nav.open a:first-child { border-top: 0; }
+  .nav .gh-in-menu { display: block; }
+  .nav a[aria-current="true"] { text-decoration: none; }
+}
+@media (max-width: 430px) {
+  .menu { padding: 0 12px; }
+  .menu span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@media (max-width: 340px) { .brand { font-size: 1rem; } .top .get svg { display: none; } }
 
 /* ---------- Hero ---------- */
-.hero { padding: clamp(36px, 4.5vw, 60px) 0 0; }
+.hero { padding: clamp(36px, 4.5vw, 60px) 0 clamp(56px, 7vw, 96px); }
 .hero h1 {
-  font-size: clamp(2.4rem, 1.3rem + 2.9vw, 3.65rem);
-  font-stretch: 114%;
+  font-size: clamp(2.2rem, 1.1rem + 2.6vw, 3.1rem);
+  font-stretch: 112%;
   font-weight: 760;
-  line-height: 1;
+  line-height: 1.02;
   letter-spacing: -.03em;
   margin-bottom: clamp(20px, 2.4vw, 28px);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
-@media (max-width: 900px) { .hero h1 { text-wrap: balance; } }
-.hero-row {
+.hero-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 24rem);
-  gap: clamp(28px, 5vw, 72px);
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "pitch tile" "demo tile";
+  gap: clamp(28px, 3.5vw, 40px) clamp(28px, 5vw, 72px);
   align-items: start;
 }
-.lead { font-size: clamp(1.125rem, 1rem + .45vw, 1.3125rem); line-height: 1.55; max-width: 36em; }
+.pitch { grid-area: pitch; }
+.hero-grid > .tile { grid-area: tile; }
+.demo { grid-area: demo; margin: 0; }
+.lead { font-size: clamp(1.125rem, 1rem + .45vw, 1.3125rem); line-height: 1.55; max-width: 34em; }
 .lead b { font-weight: 650; }
-.facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 22px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .9375rem; }
+.facts { display: grid; grid-template-columns: repeat(2, max-content); gap: 8px 28px; margin: 24px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .9375rem; }
 .facts li { display: flex; align-items: center; gap: 8px; }
 .facts li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--yes); flex: none; }
+@media (max-width: 900px) {
+  .hero-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "pitch" "demo" "tile"; }
+  .hero-grid > .tile { max-width: 32rem; }
+}
+@media (max-width: 480px) { .facts { grid-template-columns: minmax(0, 1fr); } }
 
 /* The get-it tile */
 .tile {
@@ -245,9 +290,19 @@ p { margin: 0; }
   margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--tile-line);
   font-size: .875rem;
 }
-.tile .alt p + p { margin-top: 8px; }
-.tile .alt a, .tile .warn a { color: var(--tile-text); }
-.tile p.warn { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--chip-text); }
+.tile .alt p { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.tile .alt a, .tile .warn a, .tile .on-phone a { color: var(--tile-text); }
+.tile p.warn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--chip-bg); }
+.tile p.warn strong { color: var(--tile-text); }
+.tile .on-phone { display: none; margin-top: 6px; }
+@media (hover: none) and (pointer: coarse) { .tile .on-phone { display: block; } }
+.share {
+  font: inherit; font-size: .875rem; font-weight: 650;
+  color: var(--tile-text); background: none;
+  border: 1px solid var(--tile-muted); border-radius: 8px;
+  padding: 0 12px; min-height: 40px; margin-top: 8px; cursor: pointer;
+}
+.share[hidden] { display: none; }
 .tile:target { animation: called 1.4s var(--ease); }
 @keyframes called { 0%, 30% { box-shadow: 0 0 0 4px var(--go), var(--shadow); } }
 .chip {
@@ -258,20 +313,151 @@ p { margin: 0; }
   white-space: nowrap;
 }
 .chip.page { background: var(--paused-bg); color: var(--paused-text); }
-@media (max-width: 900px) {
-  .hero-row { grid-template-columns: minmax(0, 1fr); }
-  .tile { max-width: 32rem; }
-}
 @media (max-width: 420px) {
   .tile { padding: 22px 18px 18px; border-radius: 18px; }
   .dl { font-size: 1rem; padding: 13px 12px; }
 }
 
-/* ---------- Screen viewer ---------- */
-.viewer { margin-top: clamp(36px, 4.5vw, 56px); }
-.viewer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin-bottom: 16px; }
-.viewer-head .tabs { margin: 0; min-width: 0; }
-.viewer-head p { color: var(--muted); font-size: .9375rem; }
+/* ---------- Demo and screenshots ---------- */
+.window {
+  position: relative;
+  border-radius: 12px; overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.demo .window video { width: 100%; aspect-ratio: 1280 / 720; object-fit: cover; background: #0E1525; }
+.demo figcaption { margin-top: 14px; color: var(--muted); font-size: .9375rem; max-width: 33rem; }
+.demo figcaption b { color: var(--text); font-weight: 650; }
+.play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  display: inline-flex; align-items: center; gap: 12px;
+  font: inherit; font-weight: 700; font-size: 1.0625rem; font-stretch: 105%;
+  color: #0E1525; background: #19D3B4;
+  border: 0; border-radius: 999px; padding: 14px 24px 14px 18px; cursor: pointer;
+  box-shadow: 0 10px 30px -8px rgba(0, 0, 0, .6);
+  transition: background-color .2s var(--ease), transform .2s var(--ease);
+  white-space: nowrap;
+}
+.play:hover { background: #47E2C8; }
+.play:active { transform: translate(-50%, calc(-50% + 1px)); }
+.play:focus-visible { outline: 3px solid #FFFFFF; outline-offset: 3px; }
+.play svg { width: 22px; height: 22px; flex: none; }
+.play[hidden] { display: none; }
+@media (max-width: 560px) { .play { font-size: .9375rem; padding: 11px 18px 11px 14px; } }
+
+.shot { margin: 0; justify-self: start; width: fit-content; max-width: 100%; }
+.shot .window img { width: auto; max-width: 100%; }
+/* The Group Control picture only exists in the light theme; take the glare off it on dark pages. */
+@media (prefers-color-scheme: dark) { .shot.light-only img { filter: brightness(.88); } }
+
+/* ---------- Sections ---------- */
+section { padding: clamp(64px, 9vw, 112px) 0; }
+.head { max-width: 46rem; margin-bottom: clamp(32px, 4vw, 48px); }
+.head p { color: var(--muted); font-size: 1.125rem; margin-top: 14px; max-width: 40rem; }
+.raised { background: var(--surface); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.raised .window { background: var(--ground); }
+
+/* What it does: three features shown with the part of the app they're about, then a spec list */
+.feat {
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 24px clamp(32px, 5vw, 64px); align-items: center;
+  padding: clamp(32px, 4vw, 48px) 0;
+  border-top: 2px solid var(--text);
+}
+.feat + .feat { border-top: 1px solid var(--line); }
+.feat h3 { font-size: clamp(1.375rem, 1.1rem + .8vw, 1.75rem); font-stretch: 110%; letter-spacing: -.015em; line-height: 1.15; margin-bottom: 12px; }
+.feat p { color: var(--muted); }
+.feat p + p { margin-top: 10px; }
+.feat b { color: var(--text); font-weight: 600; }
+@media (max-width: 860px) { .feat { grid-template-columns: minmax(0, 1fr); } }
+
+.also { margin-top: clamp(40px, 5vw, 64px); }
+.also > h3 { margin-bottom: 14px; }
+.spec { margin: 0; border-top: 2px solid var(--text); }
+.spec > div {
+  display: grid; grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  gap: 8px 40px; padding: 22px 0; border-bottom: 1px solid var(--line);
+}
+.spec dt { font-weight: 720; font-size: 1.1875rem; font-stretch: 108%; line-height: 1.3; }
+.spec dd { margin: 0; color: var(--muted); max-width: 37rem; }
+.spec dd p + p, .spec dd p + pre { margin-top: 10px; }
+.spec dd b { color: var(--text); font-weight: 600; }
+.spec pre {
+  margin: 12px 0 0; padding: 14px 16px; border-radius: 10px;
+  background: var(--band); color: var(--band-text);
+  overflow-x: auto; line-height: 1.6;
+}
+@media (max-width: 700px) { .spec > div { grid-template-columns: minmax(0, 1fr); } }
+
+/* AI agents band */
+.band { background: var(--band); color: var(--band-text); }
+.band .head p, .band p, .band li, .band dd { color: var(--band-muted); }
+.band h2, .band h3, .band b, .band strong, .band dt { color: var(--band-text); }
+.band a { color: var(--band-link); }
+.band :focus-visible { outline-color: #19D3B4; }
+.band p code, .band li code, .band summary code { background: var(--band-code); color: var(--band-text); }
+.band .window { border-color: var(--band-line); background: var(--band-code); }
+.ask { margin-top: 18px; color: var(--band-text) !important; font-size: 1.0625rem; }
+.ask q { font-style: italic; }
+.agents { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(36px, 5vw, 72px); align-items: start; }
+.charge .shot { margin: 16px 0 6px; }
+.charge h3 { margin: 16px 0 0; }
+.charge ul { margin: 0; padding: 0; list-style: none; }
+.charge li { padding: 12px 0; border-top: 1px solid var(--band-line); }
+.charge li:last-child { border-bottom: 1px solid var(--band-line); }
+.connect h3 { margin-bottom: 12px; }
+.connect ol { margin: 0; padding: 0; list-style: none; counter-reset: c; }
+.connect ol > li { counter-increment: c; display: grid; grid-template-columns: 28px 1fr; gap: 12px; padding: 8px 0; }
+.connect ol > li::before {
+  content: counter(c);
+  width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid var(--band-muted);
+  display: grid; place-items: center; font-size: .8125rem; font-weight: 650; color: var(--band-text);
+}
+.band .tabs { background: var(--band-code); }
+.band .tabs button { color: var(--band-muted); }
+.band .tabs button:hover { color: var(--band-text); }
+.band .tabs button[aria-selected="true"] { background: #2A3852; color: #FFFFFF; box-shadow: none; }
+.panel[hidden] { display: none; }
+.panel p { font-size: .9375rem; }
+.snippet { position: relative; margin-top: 12px; }
+.snippet pre {
+  margin: 0; padding: 16px 18px; padding-right: 84px;
+  background: var(--band-code); border: 1px solid var(--band-line); border-radius: 12px;
+  color: var(--band-text); line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.snippet .copy { position: absolute; top: 10px; right: 10px; background: var(--band); }
+@media (max-width: 560px) { .snippet pre { padding: 56px 14px 14px; font-size: .8125rem; } }
+.tools { margin: 28px 0 0; }
+.tools > div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 4px 16px; padding: 10px 0; border-top: 1px solid var(--band-line); font-size: .9375rem; }
+.tools > div:last-child { border-bottom: 1px solid var(--band-line); }
+.tools dt { font-weight: 650; }
+.tools dd { margin: 0; }
+.status {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--paused-bg); color: var(--paused-text);
+  font-size: .875rem; font-weight: 650; padding: 4px 12px 4px 10px; border-radius: 999px;
+}
+.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+@media (max-width: 900px) { .agents { grid-template-columns: minmax(0, 1fr); } }
+
+/* Disclosure blocks: install details, manual MCP setup */
+.more { margin-top: 22px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.band .more { border-color: var(--band-line); }
+.more > summary {
+  cursor: pointer; list-style: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 14px 0; min-height: 48px; font-weight: 650;
+}
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::after { content: "+"; font-weight: 400; font-size: 1.5rem; line-height: 1; color: var(--muted); transition: transform .25s var(--ease); }
+.band .more > summary::after { color: var(--band-muted); }
+.more[open] > summary::after { transform: rotate(45deg); }
+.more > .in { padding: 4px 0 20px; }
+.more .tabs { margin-top: 4px; }
+
+/* Tabs (AI app snippets) */
 .tabs {
   display: flex; gap: 4px; flex-wrap: wrap;
   padding: 4px; margin: 0 0 16px;
@@ -287,53 +473,20 @@ p { margin: 0; }
 }
 .tabs button:hover { color: var(--text); }
 .tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(14, 21, 37, .12); }
-.screen { margin: 0; }
-.screen + .screen { margin-top: 40px; }
-.screen[hidden] { display: none; }
-.js .screen + .screen { margin-top: 0; }
-.js .screen.enter { animation: enter .45s var(--ease) both; }
-@keyframes enter { from { opacity: 0; transform: translateY(8px); } }
-.window {
-  border-radius: 12px; overflow: hidden;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: var(--shadow);
-}
-.window img, .window video { width: 100%; aspect-ratio: 1280 / 721; object-fit: cover; }
-.screen figcaption { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: 6px 28px; margin-top: 18px; max-width: 62rem; }
-.screen figcaption h3 { font-size: 1.0625rem; }
-.screen figcaption p { color: var(--muted); }
 @media (max-width: 700px) {
-  .screen figcaption { grid-template-columns: minmax(0, 1fr); }
-  .tabs { flex-wrap: nowrap; overflow-x: auto; width: auto; scrollbar-width: none; position: relative; overscroll-behavior-x: contain; }
-  .tabs::-webkit-scrollbar { display: none; }
-  .tabs button { white-space: nowrap; }
-  /* Fade the edge the strip can still scroll towards, so it's clear there are more tabs. */
-  .tabs.more-l, .tabs.more-r {
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fl, 0px), #000 calc(100% - var(--fr, 0px)), transparent);
-    mask-image: linear-gradient(to right, transparent, #000 var(--fl, 0px), #000 calc(100% - var(--fr, 0px)), transparent);
-  }
-  .tabs.more-l { --fl: 36px; }
-  .tabs.more-r { --fr: 36px; }
+  .tabs button { min-height: 44px; }
 }
-
-/* ---------- Sections ---------- */
-section { padding: clamp(64px, 9vw, 112px) 0; }
-.head { max-width: 46rem; margin-bottom: clamp(32px, 4vw, 48px); }
-.head p { color: var(--muted); font-size: 1.125rem; margin-top: 14px; }
-.raised { background: var(--surface); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 
 /* Start */
-.start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 5vw, 64px); }
+.start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 5vw, 64px); align-items: start; }
 .start h3 { margin-bottom: 10px; }
-.start > div > p { color: var(--muted); }
-.start > div > p + p { margin-top: 12px; }
 .start .need { margin: 0; padding: 0; list-style: none; }
 .start .need li { padding: 12px 0; border-top: 1px solid var(--line); color: var(--muted); }
 .start .need li:last-child { border-bottom: 1px solid var(--line); }
 .start .need b { color: var(--text); font-weight: 650; }
+.start .shot figcaption { margin-top: 14px; color: var(--muted); font-size: .9375rem; max-width: 33rem; }
+.start .shot figcaption b { color: var(--text); font-weight: 650; }
 .files { width: 100%; border-collapse: collapse; font-size: .9375rem; }
-.files caption { text-align: left; font-weight: 720; font-size: 1.1875rem; font-stretch: 105%; padding-bottom: 12px; }
 .files th, .files td { text-align: left; vertical-align: top; padding: 11px 12px 11px 0; border-top: 1px solid var(--line); }
 .files tr:last-child > * { border-bottom: 1px solid var(--line); }
 .files th { font-family: var(--mono); font-weight: 600; font-size: .8125rem; white-space: nowrap; padding-top: 13px; }
@@ -342,6 +495,8 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
 .files tr.run th, .files tr.run td { color: var(--text); }
 .files tr.run th { color: var(--link); }
 .files tr.run td b { font-weight: 650; }
+.install { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px clamp(28px, 4vw, 56px); }
+.install h4 { margin: 0 0 10px; font-size: 1rem; font-weight: 700; }
 .cmd {
   position: relative;
   display: flex; align-items: center; gap: 12px;
@@ -357,8 +512,10 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
 }
 .copy:hover { opacity: 1; }
 .copy:focus-visible { outline-color: #19D3B4; }
-.note { color: var(--muted); font-size: .9375rem; margin-top: 18px; max-width: 42rem; }
+@media (max-width: 700px) { .copy { min-height: 44px; min-width: 64px; } }
+.note { color: var(--muted); font-size: .9375rem; margin-top: 18px; max-width: 38rem; }
 .note .chip { vertical-align: 1px; }
+.note.first { margin-top: 0; }
 @media (max-width: 560px) {
   .files tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
   .files tbody tr:last-child { border-bottom: 1px solid var(--line); }
@@ -366,78 +523,39 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
   .files td:not(.size) { grid-column: 1 / -1; grid-row: 2; }
   .files td.size { grid-column: 2; grid-row: 1; }
 }
-@media (max-width: 860px) { .start { grid-template-columns: minmax(0, 1fr); } }
-
-/* What it does: a spec list, not a card grid */
-.spec { margin: 0; border-top: 2px solid var(--text); }
-.spec > div {
-  display: grid; grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
-  gap: 8px 40px; padding: 24px 0; border-bottom: 1px solid var(--line);
-}
-.spec dt { font-weight: 720; font-size: 1.1875rem; font-stretch: 108%; line-height: 1.3; }
-.spec dd { margin: 0; color: var(--muted); max-width: 37rem; }
-.spec dd p + p, .spec dd p + pre { margin-top: 10px; }
-.spec dd b { color: var(--text); font-weight: 600; }
-.spec pre {
-  margin: 12px 0 0; padding: 14px 16px; border-radius: 10px;
-  background: var(--band); color: var(--band-text);
-  overflow-x: auto; line-height: 1.6;
-}
-@media (max-width: 700px) { .spec > div { grid-template-columns: minmax(0, 1fr); } }
-
-/* AI agents band */
-.band { background: var(--band); color: var(--band-text); }
-.band .head p, .band p, .band li { color: var(--band-muted); }
-.band h2, .band h3, .band b, .band strong { color: var(--band-text); }
-.band a { color: var(--band-link); }
-.band :focus-visible { outline-color: #19D3B4; }
-.band p code, .band li code { background: var(--band-code); color: var(--band-text); }
-.agents { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(32px, 5vw, 64px); }
-.band .tabs { background: var(--band-code); }
-.band .tabs button { color: var(--band-muted); }
-.band .tabs button:hover { color: var(--band-text); }
-.band .tabs button[aria-selected="true"] { background: #2A3852; color: #FFFFFF; box-shadow: none; }
-.panel[hidden] { display: none; }
-.panel p { font-size: .9375rem; }
-.snippet { position: relative; margin-top: 12px; }
-.snippet pre {
-  margin: 0; padding: 16px 18px; padding-right: 84px;
-  background: var(--band-code); border: 1px solid var(--band-line); border-radius: 12px;
-  color: var(--band-text); line-height: 1.55;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.snippet .copy { position: absolute; top: 10px; right: 10px; background: var(--band); }
-@media (max-width: 560px) { .snippet pre { padding: 48px 14px 14px; font-size: .8125rem; } }
-.swipe { display: none; color: var(--muted); font-size: .875rem; margin: 0 0 10px; }
-@media (max-width: 760px) { .swipe { display: block; } }
-.status {
-  display: inline-flex; align-items: center; gap: 8px;
-  background: var(--paused-bg); color: var(--paused-text);
-  font-size: .875rem; font-weight: 650; padding: 4px 12px 4px 10px; border-radius: 999px;
-}
-.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.charge h3 { margin: 16px 0 6px; }
-.charge ul { margin: 0; padding: 0; list-style: none; }
-.charge li { padding: 12px 0; border-top: 1px solid var(--band-line); }
-.charge li:last-child { border-bottom: 1px solid var(--band-line); }
-.tools { margin-top: 22px; font-size: .9375rem; }
-.tools p + p { margin-top: 6px; }
-@media (max-width: 900px) { .agents { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 860px) { .start, .install { grid-template-columns: minmax(0, 1fr); } }
 
 /* Compare */
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
 table.cmp { width: 100%; min-width: 720px; border-collapse: collapse; font-size: .9375rem; }
 .cmp th, .cmp td { text-align: left; vertical-align: top; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .cmp tbody tr:last-child > * { border-bottom: 0; }
-.cmp thead th { font-weight: 720; font-stretch: 105%; font-size: 1rem; background: var(--sunken); }
+.cmp thead th, .cmp thead td { font-weight: 720; font-stretch: 105%; font-size: 1rem; background: var(--sunken); }
 .cmp tbody th { font-weight: 600; color: var(--text); width: 22%; }
 .cmp td { color: var(--muted); }
 .cmp .us { background: var(--tint); color: var(--text); }
 .cmp thead .us { background: var(--tint); }
 .cmp .y { color: var(--text); font-weight: 600; }
 .cmp .y::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--yes); margin-right: 8px; vertical-align: 2px; }
-.cmp tbody th { position: sticky; left: 0; background: var(--surface); }
-.after { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(28px, 4vw, 56px); margin-top: 40px; }
+/* On phones each feature becomes a small card listing all four answers, so nothing scrolls sideways. */
+@media (max-width: 700px) {
+  .table-wrap { overflow: visible; border: 0; border-radius: 0; background: none; }
+  table.cmp { min-width: 0; }
+  .cmp thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cmp, .cmp tbody, .cmp tr, .cmp th, .cmp td { display: block; width: auto; }
+  .cmp tbody tr { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+  .cmp tbody tr + tr { margin-top: 10px; }
+  .cmp tbody th { width: auto; padding: 9px 14px; background: var(--sunken); border-bottom: 1px solid var(--line); font-weight: 700; }
+  .cmp td { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); gap: 12px; padding: 5px 14px; border: 0; line-height: 1.4; }
+  .cmp td:last-child { padding-bottom: 11px; }
+  .cmp td.us { padding-top: 9px; padding-bottom: 9px; }
+  .cmp td::before, .cmp .y::before {
+    content: attr(data-label); display: block; width: auto; height: auto; margin: 0;
+    border-radius: 0; background: none; vertical-align: baseline;
+    color: var(--text); font-weight: 600; font-size: .875rem;
+  }
+}
+.after { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(28px, 4vw, 56px); margin-bottom: clamp(36px, 4.5vw, 52px); }
 .after h3 { margin-bottom: 10px; }
 .after ul { margin: 0; padding-left: 1.1em; color: var(--muted); }
 .after li + li { margin-top: 8px; }
@@ -446,12 +564,14 @@ table.cmp { width: 100%; min-width: 720px; border-collapse: collapse; font-size:
 
 /* FAQ */
 .faq { max-width: 50rem; }
+.faq h3 { font-size: 1rem; font-weight: 700; color: var(--muted); margin: 0 0 6px; }
+.faq .group + .group { margin-top: 40px; }
 .faq details { border-top: 1px solid var(--line); }
 .faq details:last-of-type { border-bottom: 1px solid var(--line); }
 .faq summary {
   cursor: pointer; list-style: none;
   display: flex; justify-content: space-between; gap: 20px;
-  padding: 18px 0; font-weight: 650; font-size: 1.0625rem;
+  padding: 16px 0; font-weight: 650; font-size: 1.0625rem;
 }
 .faq summary::-webkit-details-marker { display: none; }
 .faq summary::after { content: "+"; font-weight: 400; font-size: 1.5rem; line-height: 1; color: var(--muted); transition: transform .25s var(--ease); }
@@ -474,7 +594,7 @@ table.cmp { width: 100%; min-width: 720px; border-collapse: collapse; font-size:
 .again .go { display: grid; gap: 10px; justify-items: center; }
 .again .dl { margin: 0; padding: 14px 26px; }
 .again .go a:not(.dl), .again .tile p a { color: var(--tile-text); }
-.again .go a:not(.dl) { font-size: .875rem; }
+.again .go a:not(.dl) { font-size: .875rem; padding: 8px 0; }
 @media (max-width: 700px) {
   .again .tile { grid-template-columns: minmax(0, 1fr); }
   .again .go { justify-items: stretch; text-align: center; }
@@ -486,7 +606,11 @@ footer .wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2
 footer nav ul { display: grid; grid-template-columns: repeat(3, auto); gap: 8px 32px; margin: 0; padding: 0; list-style: none; }
 footer a { color: var(--text); }
 footer p + p { margin-top: 8px; }
-@media (max-width: 760px) { footer .wrap { grid-template-columns: minmax(0, 1fr); } footer nav ul { grid-template-columns: repeat(2, auto); justify-content: start; } }
+@media (max-width: 760px) {
+  footer .wrap { grid-template-columns: minmax(0, 1fr); }
+  footer nav ul { grid-template-columns: repeat(2, auto); justify-content: start; gap: 0 32px; }
+  footer nav a { display: inline-block; padding: 10px 0; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -499,29 +623,31 @@ footer p + p { margin-top: 8px; }
 <header class="top">
   <div class="wrap">
     <a class="brand" href="#main"><img src="assets/mirrorpilot-mark.svg" alt="" width="28" height="28">MirrorPilot</a>
-    <nav class="nav" aria-label="Sections">
-      <a href="#start">Get started</a>
+    <nav class="nav" id="nav" aria-label="Sections">
       <a href="#features">Features</a>
       <a href="#agents">AI agents</a>
+      <a href="#start">Get started</a>
       <a href="#compare">Compare</a>
       <a href="#faq">Questions</a>
+      <a class="gh-in-menu" href="https://github.com/Kokfu/mirrorpilot">GitHub</a>
     </nav>
     <a class="get" href="#get"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>Download</a>
     <a class="gh" href="https://github.com/Kokfu/mirrorpilot">GitHub</a>
+    <button class="menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
   </div>
 </header>
 
 <main id="main" tabindex="-1">
   <div class="hero">
     <div class="wrap">
-      <div class="hero-row">
-        <div>
-          <h1>See and control&nbsp;your Android&nbsp;phones from&nbsp;Windows.</h1>
-          <p class="lead">MirrorPilot is a <b>small, free Windows app</b> for one Android phone or a whole bench of them. Mirror their screens, use them with your mouse and keyboard, tap on all of them at once, and run automations without writing code. It's built on <a href="https://github.com/Genymobile/scrcpy">scrcpy</a>, and its built-in MCP server lets AI agents like Claude, Cursor and Codex help, starting <b>paused</b> until you let them.</p>
+      <div class="hero-grid">
+        <div class="pitch">
+          <h1>See, control and automate your Android phones from&nbsp;Windows.</h1>
+          <p class="lead">A <b>small, free Windows app</b> for one Android phone or a whole bench of them. Mirror their screens, use them with your mouse and keyboard, tap all of them at once, run automations without writing code, and let AI apps like Claude help, <b>only when you allow it</b>.</p>
           <ul class="facts">
-            <li>Free, MIT licence</li>
+            <li>Free and open source (MIT)</li>
             <li>No account, no telemetry</li>
-            <li>Nothing installed on the phone, no root</li>
+            <li>Nothing to install on the phone, no root</li>
             <li>USB or Wi-Fi</li>
           </ul>
         </div>
@@ -536,6 +662,10 @@ footer p + p { margin-top: 8px; }
                 Download for Windows
               </a>
               <p>3.7 MiB · Windows 10 or 11, 64-bit</p>
+              <div class="on-phone">
+                <p>On a phone? MirrorPilot runs on a Windows PC, so open this page there to download it.</p>
+                <button class="share" type="button" hidden>Send this page to my PC</button>
+              </div>
             </li>
             <li>
               <strong>Unzip it</strong>
@@ -548,92 +678,205 @@ footer p + p { margin-top: 8px; }
             </li>
           </ol>
           <div class="alt">
-            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes and checksum</a></p>
+            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes and checksum</a> <a href="#start">System requirements</a> <a href="#connect">AI app setup</a></p>
           </div>
         </aside>
-      </div>
 
-      <div class="viewer" id="screens">
-        <h2 class="visually-hidden">What it looks like</h2>
-        <div class="viewer-head">
-        <div class="tabs" role="tablist" aria-label="App pages" data-tabs="screens" hidden>
-          <button role="tab" id="st-devices" aria-controls="sp-devices">Devices</button>
-          <button role="tab" id="st-group" aria-controls="sp-group">Group Control</button>
-          <button role="tab" id="st-auto" aria-controls="sp-auto">Automations</button>
-          <button role="tab" id="st-agents" aria-controls="sp-agents">AI Agents</button>
-          <button role="tab" id="st-settings" aria-controls="sp-settings">Settings</button>
-          <button role="tab" id="st-setup" aria-controls="sp-setup">First run</button>
-          <button role="tab" id="st-demo" aria-controls="sp-demo">32 s demo</button>
-        </div>
-        <p>The real app, with three made-up demo phones.</p>
-        </div>
-
-        <figure class="screen" role="tabpanel" id="sp-devices" aria-labelledby="st-devices">
+        <figure class="demo" id="demo">
           <div class="window">
-            <picture>
-              <source srcset="assets/screens/devices-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/devices-light.png" width="1280" height="721" fetchpriority="high" alt="MirrorPilot's Devices page: three phones, two on Wi-Fi and one on USB, all mirroring, each with its battery level, a Stop button and a screenshot button, and a One window button at the top.">
-            </picture>
+            <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/all-phones-dark.png" controls muted loop playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot, no sound"></video>
+            <button class="play" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"/></svg>Play the 32-second demo</button>
           </div>
-          <figcaption><h3>Devices</h3><p>Every phone on USB or Wi-Fi, with battery, nickname and a one-click <b>Mirror</b>. <b>One window</b> shows every mirror live side by side, or give each phone its own window and let <b>Tile windows</b> line them up.</p></figcaption>
-        </figure>
-
-        <figure class="screen" role="tabpanel" id="sp-group" aria-labelledby="st-group">
-          <div class="window">
-            <picture>
-              <source srcset="assets/screens/group-control-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/group-control-light.png" width="1280" height="721" loading="lazy" alt="Group Control page: three demo phones ticked as part of the group, quick keys for Unlock, Wake, Home, Back and Recent apps, a box to tap a button by its text, and game keys.">
-            </picture>
-          </div>
-          <figcaption><h3>Group Control</h3><p>Tick the phones and start controlling them together. Taps, swipes, scrolling and typing in one mirror window are repeated on the others, scaled to each screen.</p></figcaption>
-        </figure>
-
-        <figure class="screen" role="tabpanel" id="sp-auto" aria-labelledby="st-auto">
-          <div class="window">
-            <picture>
-              <source srcset="assets/screens/automations-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/automations-light.png" width="1280" height="721" loading="lazy" alt="Automations page: a routine called Morning app check on three phones, with steps such as unlock and open an app, an If picture shown block with an Else branch, and the Picture menu of Add a step open.">
-            </picture>
-          </div>
-          <figcaption><h3>Automations</h3><p>Plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap if shown</i> and <i>Wait for text</i>, or press <b>Record</b> and use a phone. Run them on any set of phones, or on a schedule, and look back at every run in <b>History</b>.</p></figcaption>
-        </figure>
-
-        <figure class="screen" role="tabpanel" id="sp-agents" aria-labelledby="st-agents">
-          <div class="window">
-            <picture>
-              <source srcset="assets/screens/ai-agents-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/ai-agents-light.png" width="1280" height="721" loading="lazy" alt="AI Agents page: an Ask me first request from Claude Desktop to run an automation, with Allow, Allow for 5 minutes and Deny buttons, a config to copy for Claude Desktop, and switches for what agents may do.">
-            </picture>
-          </div>
-          <figcaption><h3>AI Agents</h3><p>Copy the config for your AI app and test the connection. Agents start paused: they can look, but not touch, until you click <b>Let agents continue</b>. With <b>Ask me first</b> on, you approve each action.</p></figcaption>
-        </figure>
-
-        <figure class="screen" role="tabpanel" id="sp-settings" aria-labelledby="st-settings">
-          <div class="window">
-            <picture>
-              <source srcset="assets/screens/settings-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/settings-light.png" width="1280" height="721" loading="lazy" alt="Settings page: the theme, live previews on phone cards and all phones in one window, then mirroring switches such as keep the phone awake, turn its screen off, mute its sound and type with your PC keyboard.">
-            </picture>
-          </div>
-          <figcaption><h3>Settings</h3><p>Show the phone screen, a second screen or a camera, choose size and frame rate, and turn on Light, Dark or Match Windows.</p></figcaption>
-        </figure>
-
-        <figure class="screen" role="tabpanel" id="sp-setup" aria-labelledby="st-setup">
-          <div class="window">
-            <img src="assets/screens/first-run-dark.png" width="1280" height="721" loading="lazy" alt="Setup guide, step 2 of 4: let your computer talk to your phone, with tabs for Xiaomi, Samsung, OPPO, Huawei and others and three illustrated steps to turn on USB debugging.">
-          </div>
-          <figcaption><h3>First run</h3><p>Four steps: get the phone tools, allow USB debugging (with tips per brand), connect, and see your screen. It moves on by itself when your phone appears.</p></figcaption>
-        </figure>
-
-        <figure class="screen" role="tabpanel" id="sp-demo" aria-labelledby="st-demo">
-          <div class="window">
-            <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/devices-ready-dark.png" controls muted loop playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot"></video>
-          </div>
-          <figcaption><h3>32-second demo</h3><p>Mirror three phones, run an automation with an If block, allow an AI agent's request with Ask me first, then see the run in History. No sound.</p></figcaption>
+          <figcaption><b>32 seconds, no sound:</b> mirror three phones in one window, run an automation with an If block, allow an AI agent's request with Ask me first, then see the run in History. The real app, with three made-up demo phones.</figcaption>
         </figure>
       </div>
     </div>
   </div>
+
+  <section id="features" class="raised">
+    <div class="wrap">
+      <div class="head">
+        <h2>What it does</h2>
+        <p>One app for one phone or a whole bench. Beginners never need a command; experts can script all of it.</p>
+      </div>
+
+      <article class="feat">
+        <div>
+          <h3>Every phone in one list</h3>
+          <p>USB and Wi-Fi, mixed brands and screen sizes, each with battery, nickname, an encrypted PIN for <b>Unlock</b> and a one-click <b>Mirror</b>.</p>
+          <p>Show every mirror live side by side in <b>One window</b>, or give each phone its own window and let <b>Tile windows</b> line them up. Drop an APK on MirrorPilot to install it on the selected phones, or any other file to copy it to them.</p>
+        </div>
+        <figure class="shot">
+          <div class="window">
+            <picture>
+              <source srcset="assets/screens/crop-devices-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="assets/screens/crop-devices-light.png" width="689" height="290" loading="lazy" alt="Part of the Devices page: 3 phones online, 1 on USB and 2 on Wi-Fi, all 3 mirroring. Cards for Test phone A and Test phone B show the model, Android version, Mirroring, Wi-Fi, battery level and a Stop button.">
+            </picture>
+          </div>
+        </figure>
+      </article>
+
+      <article class="feat">
+        <div>
+          <h3>Group Control: one tap, every phone</h3>
+          <p>Tick the phones and click <b>Start controlling together</b>. Taps, swipes, scrolling and typing in one mirror window are repeated on the others, scaled to each screen: 26–39 ms on average per tap over Wi-Fi in our tests on three phones.</p>
+          <p>Quick keys and <i>tap a button by its text</i> work on every phone in the group, mirrored or not.</p>
+        </div>
+        <figure class="shot light-only">
+          <div class="window">
+            <img src="assets/screens/crop-group-light.png" width="660" height="348" loading="lazy" alt="Part of the Group Control page: Test phone A, Test phone B and Bench phone ticked under Phones in the group; quick keys for Unlock, Wake, Home, Back and Recent apps; and a box to tap a button by its text on all phones.">
+          </div>
+        </figure>
+      </article>
+
+      <article class="feat">
+        <div>
+          <h3>Automations without code</h3>
+          <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap text</i>, <i>Wait for text</i>, <i>Type</i> and <i>Screenshot</i>, or press <b>Record</b> and use a phone. <b>Tap picture</b> finds a button that has no text by its look, and <b>If picture shown</b> or <b>If text shown</b>, with an optional <b>Else</b>, lets each phone take its own path.</p>
+          <p>Run it on any set of phones, up to 20 times or every 5–60 minutes. <b>History</b> keeps every run, with each phone's result and the first step that failed.</p>
+        </div>
+        <figure class="shot">
+          <div class="window">
+            <picture>
+              <source srcset="assets/screens/crop-automations-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="assets/screens/crop-automations-light.png" width="610" height="334" loading="lazy" alt="Part of the Automations page: numbered steps Unlock, App or game, Tap if shown, If picture shown and Tap picture, with the Picture menu of Add a step open, offering Tap picture, Watch picture, If picture shown and Wait until picture gone.">
+            </picture>
+          </div>
+        </figure>
+      </article>
+
+      <div class="also">
+        <h3>Also in the app</h3>
+        <dl class="spec">
+          <div>
+            <dt>Game keys</dt>
+            <dd><p>A PC key taps, holds, swipes or turbo-taps a spot on the phone, and WASD or the arrow keys steer a direction pad. Place the keys on a screenshot of the phone and keep several layouts as key sets; with Group Control on, the whole group follows. The switch starts off each time the app opens, so typing is never taken over by surprise.</p></dd>
+          </div>
+          <div>
+            <dt>Camera and second screen</dt>
+            <dd><p>Show a phone's camera, or a new virtual display to run apps on without touching the phone's own screen. Taps, automations, Group Control and game keys work on the second screen too. The camera needs scrcpy 2.2 or newer and the second screen 3.0 or newer; Settings shows your version.</p></dd>
+          </div>
+          <div>
+            <dt>A command line for scripts</dt>
+            <dd><p>Everything the app does is also a command, and every command answers in JSON with <code>--json</code>, so PowerShell and other tools can drive your phones.</p>
+<pre><code>mirrorpilot status --json
+mirrorpilot start --all --record session.mp4
+mirrorpilot broadcast click-text "Allow"
+mirrorpilot run "Morning app check" --json</code></pre></dd>
+          </div>
+          <div>
+            <dt>Private and small</dt>
+            <dd><p>No account and no telemetry: it only talks to your phones through adb on your PC. PINs are encrypted by Windows (DPAPI). About 7.3 MiB of programs and 42–47 MiB of memory when idle (<a href="https://github.com/Kokfu/mirrorpilot/tree/main/docs/benchmarks">measured</a>). Native Rust, no browser engine inside. MIT licence, no paid tier.</p></dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="agents" class="band">
+    <div class="wrap">
+      <div class="head">
+        <h2>Let an AI app use your phones, on your terms</h2>
+        <p>MirrorPilot has a built-in MCP server, the standard way AI apps such as Claude Desktop, Claude Code, Cursor, Codex and Antigravity use tools on your PC. An agent can see your phones, tap and type, open apps and run your automations, and you decide when.</p>
+        <p class="ask">For example, ask Claude: <q>Open the Settings app on all my test phones and tell me which Android versions they run.</q></p>
+      </div>
+      <div class="agents">
+        <div class="charge">
+          <span class="status">Agents paused</span>
+          <h3>You stay in charge</h3>
+          <figure class="shot">
+            <div class="window">
+              <picture>
+                <source srcset="assets/screens/crop-approval-dark.png" media="(prefers-color-scheme: dark)">
+                <img src="assets/screens/crop-approval-light.png" width="490" height="176" loading="lazy" alt="An Ask me first request: Claude Desktop wants to run an automation called Back to the home screen, on every phone it may use, with Allow, Allow for 5 minutes and Deny buttons. No answer means no.">
+              </picture>
+            </div>
+          </figure>
+          <ul>
+            <li><b>Paused by default.</b> On a new install, agents can look (list phones, screenshots, screen contents, logs) but every tap, key, install or automation is refused until you click <b>Let agents continue</b>.</li>
+            <li><b>Ask me first.</b> Turn it on and MirrorPilot asks you before an agent acts: before every action, or only to control phones, install apps and run automations, or open links and apps. <b>Allow</b>, <b>Deny</b> or <b>Allow for 5 minutes</b>; no answer means no.</li>
+            <li><b>Take over, any time.</b> The button is always in the left rail. One click pauses agents again, and you carry on by hand.</li>
+            <li><b>Limits and a log.</b> Switches for controlling phones and for installing apps and running automations, an optional list of the only phones agents may touch, and a log of every action. Typed text is logged only as its length.</li>
+          </ul>
+        </div>
+
+        <div class="connect" id="connect">
+          <h3>Connect your AI app</h3>
+          <ol>
+            <li><p>Open <b>AI Agents</b> in MirrorPilot and pick your app.</p></li>
+            <li><p>Click <b>Copy</b> and paste where the page says. The app fills in the full path for you.</p></li>
+            <li><p>Click <b>Test connection</b>.</p></li>
+          </ol>
+
+          <details class="more">
+            <summary>Or set it up by hand</summary>
+            <div class="in">
+              <p>With <code>mirrorpilot</code> on your PATH (the installer adds it):</p>
+              <div class="tabs" role="tablist" aria-label="AI app" data-tabs="agents" hidden>
+                <button role="tab" id="at-claude" aria-controls="ap-claude">Claude Desktop</button>
+                <button role="tab" id="at-cc" aria-controls="ap-cc">Claude Code</button>
+                <button role="tab" id="at-cursor" aria-controls="ap-cursor">Cursor</button>
+                <button role="tab" id="at-codex" aria-controls="ap-codex">Codex</button>
+                <button role="tab" id="at-ag" aria-controls="ap-ag">Antigravity</button>
+              </div>
+              <div class="panel" role="tabpanel" id="ap-claude" aria-labelledby="at-claude">
+                <p><b>Claude Desktop</b>: Settings › Developer › Edit Config, add this, then quit and reopen Claude.</p>
+                <div class="snippet"><pre><code id="s-claude">{
+  "mcpServers": {
+    "mirrorpilot": {
+      "command": "mirrorpilot",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre><button class="copy" type="button" data-copy="s-claude">Copy</button></div>
+              </div>
+              <div class="panel" role="tabpanel" id="ap-cc" aria-labelledby="at-cc">
+                <p><b>Claude Code</b>: run this in a terminal.</p>
+                <div class="snippet"><pre><code id="s-cc">claude mcp add --scope user mirrorpilot -- mirrorpilot mcp</code></pre><button class="copy" type="button" data-copy="s-cc">Copy</button></div>
+              </div>
+              <div class="panel" role="tabpanel" id="ap-cursor" aria-labelledby="at-cursor">
+                <p><b>Cursor</b>: Settings › MCP › Add new global MCP server (<code>%USERPROFILE%\.cursor\mcp.json</code>).</p>
+                <div class="snippet"><pre><code id="s-cursor">{
+  "mcpServers": {
+    "mirrorpilot": {
+      "command": "mirrorpilot",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre><button class="copy" type="button" data-copy="s-cursor">Copy</button></div>
+              </div>
+              <div class="panel" role="tabpanel" id="ap-codex" aria-labelledby="at-codex">
+                <p><b>OpenAI Codex</b> (app, CLI and IDE extension): add to <code>%USERPROFILE%\.codex\config.toml</code> and restart Codex.</p>
+                <div class="snippet"><pre><code id="s-codex">[mcp_servers.mirrorpilot]
+command = "mirrorpilot"
+args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex">Copy</button></div>
+              </div>
+              <div class="panel" role="tabpanel" id="ap-ag" aria-labelledby="at-ag">
+                <p><b>Google Antigravity</b>: agent panel › … › MCP Servers › Manage MCP Servers › View raw config.</p>
+                <div class="snippet"><pre><code id="s-ag">{
+  "mcpServers": {
+    "mirrorpilot": {
+      "command": "mirrorpilot",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre><button class="copy" type="button" data-copy="s-ag">Copy</button></div>
+              </div>
+              <p class="note">Any other MCP app: the command is <code>mirrorpilot</code> with the argument <code>mcp</code>. Configs that still say <code>adb-mirror</code> keep working.</p>
+            </div>
+          </details>
+
+          <h3 class="visually-hidden">The 22 tools</h3>
+          <dl class="tools">
+            <div><dt>See</dt><dd>List devices, status, screenshots, screen contents, current app, logs, automations and their past runs, saved pictures.</dd></div>
+            <div><dt>Control</dt><dd>Mirror, unlock, tap by text or position, scroll, type, keys, open a link or app.</dd></div>
+            <div><dt>Install and run</dt><dd>Install an APK, run an automation.</dd></div>
+          </dl>
+          <p class="note">22 tools in all. The <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> covers each one and every agent setting.</p>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <section id="start">
     <div class="wrap">
@@ -653,9 +896,19 @@ footer p + p { margin-top: 8px; }
             </li>
           </ul>
         </div>
-        <div>
+        <figure class="shot">
+          <div class="window">
+            <img src="assets/screens/crop-setup-dark.png" width="792" height="484" loading="lazy" alt="The setup guide, step 2 of 4: Let your computer talk to your phone, with tabs for Xiaomi / Redmi, Samsung, OPPO / OnePlus, Huawei / Honor and others, and three illustrated steps to turn on USB debugging.">
+          </div>
+          <figcaption><b>The setup guide:</b> get the phone tools, allow USB debugging (with tips per brand), connect, and see your screen. It moves on by itself when your phone appears.</figcaption>
+        </figure>
+      </div>
+
+      <details class="more">
+        <summary>What's in the zip, and how to install it instead</summary>
+        <div class="in install">
           <table class="files">
-            <caption>What's in the zip</caption>
+            <caption class="visually-hidden">What's in the zip</caption>
             <tbody>
               <tr class="run"><th scope="row">mirrorpilot-gui.exe</th><td><b>The app. Double-click this.</b></td><td class="size">4.3 MiB</td></tr>
               <tr><th scope="row">mirrorpilot.exe</th><td>Command line, and the MCP server for AI apps</td><td class="size">2.3 MiB</td></tr>
@@ -665,179 +918,24 @@ footer p + p { margin-top: 8px; }
               <tr><th scope="row">GUIDE.md, examples\</th><td>The manual, and a sample PowerShell script</td><td class="size"></td></tr>
             </tbody>
           </table>
-          <p class="note">To install instead of running it from the folder, right-click <code>install.ps1</code> › <b>Run with PowerShell</b>. Run it again to upgrade. Your data lives in <code>%LOCALAPPDATA%\adb-mirror</code> either way.</p>
-          <p class="note"><b>WinGet</b> <span class="chip page">Coming soon</span> Once the package is accepted, <code>winget install Kokfu.MirrorPilot</code> will install it too.</p>
+          <div>
+            <h4>Install instead of running from the folder</h4>
+            <p class="note first">Right-click <code>install.ps1</code> › <b>Run with PowerShell</b>. Run it again to upgrade. Your data lives in <code>%LOCALAPPDATA%\adb-mirror</code> either way.</p>
+            <p class="note"><b>WinGet</b> <span class="chip page">Coming soon</span> Once the package is accepted, <code>winget install Kokfu.MirrorPilot</code> will install it too.</p>
+            <p class="note">Every setting and command is in the <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">full guide</a>.</p>
+          </div>
         </div>
-      </div>
+      </details>
     </div>
   </section>
 
-  <section id="features" class="raised">
-    <div class="wrap">
-      <div class="head">
-        <h2>What it does</h2>
-        <p>One app for one phone or a whole bench. Beginners never need a command; experts can script all of it.</p>
-      </div>
-      <dl class="spec">
-        <div>
-          <dt>Many phones, one list</dt>
-          <dd><p>USB and Wi-Fi, mixed brands and screen sizes. Battery, nickname, an encrypted PIN for <b>Unlock</b>, and a one-click mirror for each phone. Show every mirror live in <b>One window</b>, or each in its own. Drop an APK on MirrorPilot to install it on the selected phones, or any other file to copy it to them.</p></dd>
-        </div>
-        <div>
-          <dt>Group Control</dt>
-          <dd><p>Tap, swipe, scroll and type in one mirror window and every phone in the group does the same, scaled to its screen. 26–39 ms average per tap over Wi-Fi in our tests on three phones. Quick keys and <i>tap a button by its text</i> work on every phone in the group, mirrored or not.</p></dd>
-        </div>
-        <div>
-          <dt>Game keys</dt>
-          <dd><p>A PC key taps, holds, swipes or turbo-taps a spot on the phone, and WASD or the arrow keys steer a direction pad. Place the keys on a screenshot of the phone and keep several layouts as key sets; with Group Control on, the whole group follows. The switch starts off each time the app opens, so typing is never taken over by surprise.</p></dd>
-        </div>
-        <div>
-          <dt>Automations without code</dt>
-          <dd><p>Build a routine from steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap text</i>, <i>Wait for text</i>, <i>Type</i> and <i>Screenshot</i>, or press <b>Record</b> and use a phone. <b>Tap picture</b> finds a button that has no text by its look, on any screen size, and <b>Watch picture</b> catches one that is on screen only for a moment. <b>If picture shown</b> or <b>If text shown</b>, with an optional <b>Else</b>, lets each phone take its own path.</p>
-          <p>Repeat up to 20 times or run every 5–60 minutes. <b>History</b> keeps every run, whoever started it, with each phone's result and the first step that failed. The same automations run from the command line and for AI agents.</p></dd>
-        </div>
-        <div>
-          <dt>Camera and second screen</dt>
-          <dd><p>Show a phone's camera, or a new virtual display to run apps on without touching the phone's own screen. Taps, automations, Group Control and game keys work on the second screen too. Also sharper H.265 video and locking the phone when its window closes. The camera needs scrcpy 2.2 or newer and the second screen 3.0 or newer; Settings shows your version and marks one that's too old.</p></dd>
-        </div>
-        <div>
-          <dt>AI agents, with you in charge</dt>
-          <dd><p>A built-in MCP server with 22 tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, with <b>Ask me first</b> to approve each action, permission switches, a list of allowed phones, an activity log and a <b>Take over</b> button. <a href="#agents">How to connect one</a>.</p></dd>
-        </div>
-        <div>
-          <dt>A command line for scripts</dt>
-          <dd><p>Everything the app does is also a command, and every command answers in JSON with <code>--json</code>, so PowerShell and other tools can drive your phones.</p>
-<pre><code>mirrorpilot status --json
-mirrorpilot start --all --record session.mp4
-mirrorpilot broadcast click-text "Allow"
-mirrorpilot run "Morning app check" --json</code></pre></dd>
-        </div>
-        <div>
-          <dt>Private and small</dt>
-          <dd><p>No account and no telemetry: it only talks to your phones through adb on your PC. PINs are encrypted with Windows DPAPI. About 7.3 MiB of programs and 42–47 MiB of memory when idle (<a href="https://github.com/Kokfu/mirrorpilot/tree/main/docs/benchmarks">measured</a>). Native Rust, no browser engine inside. MIT licence, no paid tier.</p></dd>
-        </div>
-      </dl>
-    </div>
-  </section>
-
-  <section id="agents" class="band">
-    <div class="wrap">
-      <div class="head">
-        <h2>Let an AI agent help, on your terms</h2>
-        <p>The easiest way: open <b>AI Agents</b> in MirrorPilot, pick your app, click <b>Copy</b>, paste, and press <b>Test connection</b>. The app fills in the full path for you. To set it up by hand, with <code>mirrorpilot</code> on your PATH (the installer adds it):</p>
-      </div>
-      <div class="agents">
-        <div>
-          <div class="tabs" role="tablist" aria-label="AI app" data-tabs="agents" hidden>
-            <button role="tab" id="at-claude" aria-controls="ap-claude">Claude Desktop</button>
-            <button role="tab" id="at-cc" aria-controls="ap-cc">Claude Code</button>
-            <button role="tab" id="at-cursor" aria-controls="ap-cursor">Cursor</button>
-            <button role="tab" id="at-codex" aria-controls="ap-codex">Codex</button>
-            <button role="tab" id="at-ag" aria-controls="ap-ag">Antigravity</button>
-          </div>
-          <div class="panel" role="tabpanel" id="ap-claude" aria-labelledby="at-claude">
-            <p><b>Claude Desktop</b>: Settings › Developer › Edit Config, add this, then quit and reopen Claude.</p>
-            <div class="snippet"><pre><code id="s-claude">{
-  "mcpServers": {
-    "mirrorpilot": {
-      "command": "mirrorpilot",
-      "args": ["mcp"]
-    }
-  }
-}</code></pre><button class="copy" type="button" data-copy="s-claude">Copy</button></div>
-          </div>
-          <div class="panel" role="tabpanel" id="ap-cc" aria-labelledby="at-cc">
-            <p><b>Claude Code</b>: run this in a terminal.</p>
-            <div class="snippet"><pre><code id="s-cc">claude mcp add --scope user mirrorpilot -- mirrorpilot mcp</code></pre><button class="copy" type="button" data-copy="s-cc">Copy</button></div>
-          </div>
-          <div class="panel" role="tabpanel" id="ap-cursor" aria-labelledby="at-cursor">
-            <p><b>Cursor</b>: Settings › MCP › Add new global MCP server (<code>%USERPROFILE%\.cursor\mcp.json</code>).</p>
-            <div class="snippet"><pre><code id="s-cursor">{
-  "mcpServers": {
-    "mirrorpilot": {
-      "command": "mirrorpilot",
-      "args": ["mcp"]
-    }
-  }
-}</code></pre><button class="copy" type="button" data-copy="s-cursor">Copy</button></div>
-          </div>
-          <div class="panel" role="tabpanel" id="ap-codex" aria-labelledby="at-codex">
-            <p><b>OpenAI Codex</b> (app, CLI and IDE extension): add to <code>%USERPROFILE%\.codex\config.toml</code> and restart Codex.</p>
-            <div class="snippet"><pre><code id="s-codex">[mcp_servers.mirrorpilot]
-command = "mirrorpilot"
-args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex">Copy</button></div>
-          </div>
-          <div class="panel" role="tabpanel" id="ap-ag" aria-labelledby="at-ag">
-            <p><b>Google Antigravity</b>: agent panel › … › MCP Servers › Manage MCP Servers › View raw config.</p>
-            <div class="snippet"><pre><code id="s-ag">{
-  "mcpServers": {
-    "mirrorpilot": {
-      "command": "mirrorpilot",
-      "args": ["mcp"]
-    }
-  }
-}</code></pre><button class="copy" type="button" data-copy="s-ag">Copy</button></div>
-          </div>
-          <div class="tools">
-            <p><b>22 tools.</b> See: list devices, status, screenshots, screen contents, current app, logs, automations and their past runs, saved pictures. Control: mirror, unlock, tap by text or position, scroll, type, keys, open a link or app. Plus install an APK and run an automation.</p>
-            <p>Any other MCP app: the command is <code>mirrorpilot</code> with the argument <code>mcp</code>. Configs that still say <code>adb-mirror</code> keep working.</p>
-          </div>
-        </div>
-
-        <div class="charge">
-          <span class="status">Agents paused</span>
-          <h3>You stay in charge</h3>
-          <ul>
-            <li><b>Ask me first.</b> Turn it on and MirrorPilot asks you before an agent acts: before every action, or only to control phones, install apps and run automations, or open links and apps. <b>Allow</b>, <b>Deny</b> or <b>Allow for 5 minutes</b>; no answer means no.</li>
-            <li><b>Paused by default.</b> On a new install, agents can look (list phones, screenshots, screen contents, logs) but every tap, key, install or automation is refused until you click <b>Let agents continue</b>.</li>
-            <li><b>Take over, any time.</b> The button is always in the left rail. One click pauses agents again, and you carry on by hand.</li>
-            <li><b>Limits and a log.</b> Switches for controlling phones and for installing apps and running automations, an optional list of the only phones agents may touch, and a log of every action. Typed text is logged only as its length.</li>
-          </ul>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="compare">
+  <section id="compare" class="raised">
     <div class="wrap">
       <div class="head">
         <h2>How it compares</h2>
-        <p>All four use scrcpy to show and control the phone. MirrorPilot adds a device list, group control, automations and a supervised AI-agent connection around it. Features come from each project's own README, checked on 11 December 2026.</p>
+        <p>All four use scrcpy to show and control the phone. MirrorPilot adds a device list, Group Control, automations and a supervised AI-agent connection around it. Features come from each project's own README, checked on 11 December 2026.</p>
       </div>
-      <p class="swipe" aria-hidden="true">Swipe the table sideways to see scrcpy, QtScrcpy and Escrcpy.</p>
-      <div class="table-wrap" role="region" aria-label="Comparison table, scrolls sideways" tabindex="0">
-        <table class="cmp">
-          <thead>
-            <tr><td></td><th scope="col" class="us">MirrorPilot</th><th scope="col">scrcpy</th><th scope="col">QtScrcpy</th><th scope="col">Escrcpy</th></tr>
-          </thead>
-          <tbody>
-            <tr><th scope="row">Runs on</th><td class="us">Windows (x64)</td><td>Windows, macOS, Linux</td><td>Windows, macOS, Linux</td><td>Windows, macOS, Linux</td></tr>
-            <tr><th scope="row">Built with</th><td class="us">Rust, native</td><td>C / SDL</td><td>C++ / Qt</td><td>Electron</td></tr>
-            <tr><th scope="row">Windows download</th><td class="us">3.7 MiB, plus scrcpy</td><td>10.7 MiB</td><td>30.9 MiB</td><td>116–162 MiB</td></tr>
-            <tr><th scope="row">Group control</th><td class="us y">Yes</td><td>No</td><td class="y">Yes</td><td class="y">Yes</td></tr>
-            <tr><th scope="row">All phones in one window</th><td class="us y">Yes, or a window each</td><td>No</td><td>No</td><td class="y">Yes</td></tr>
-            <tr><th scope="row">Game key mapping</th><td class="us y">Yes: tap, hold, swipe, direction pad, turbo</td><td>No</td><td class="y">Yes</td><td class="y">Yes</td></tr>
-            <tr><th scope="row">No-code automations</th><td class="us y">Yes: steps, If / Else, recorder, schedule, run history</td><td>No</td><td>No</td><td class="y">Yes: visual workflows</td></tr>
-            <tr><th scope="row">Find and tap by image</th><td class="us y">Yes</td><td>No</td><td>No</td><td class="y">Yes</td></tr>
-            <tr><th scope="row">Camera / virtual display</th><td class="us y">Yes</td><td class="y">Yes</td><td>Not listed</td><td>Not listed</td></tr>
-            <tr><th scope="row">AI agents (MCP)</th><td class="us y">Built-in server: 22 tools, paused by default, Ask me first, permissions, log</td><td>No</td><td>No</td><td class="y">In-app copilot built on MCP</td></tr>
-            <tr><th scope="row">Command line with JSON</th><td class="us y">Yes</td><td>Flags, no JSON</td><td>No</td><td>No</td></tr>
-            <tr><th scope="row">Licence</th><td class="us">MIT, all free</td><td>Apache-2.0</td><td>Apache-2.0</td><td>Apache-2.0, some features paid</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="note">Download sizes are each project's official Windows x64 release file, as listed by the GitHub Releases API on 11 December 2026; we didn't download or measure them. Only MirrorPilot's own numbers are our measurements. Sources and method: <a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
-
       <div class="after">
-        <div>
-          <h3>Pick something else if you need</h3>
-          <ul>
-            <li><b>Mac or Linux.</b> MirrorPilot is Windows-only; the other three run on all three.</li>
-            <li><b>Game keys with several fingers at once</b>, to move and shoot at the same moment: QtScrcpy or Escrcpy. MirrorPilot's game keys use one finger at a time.</li>
-            <li><b>A visual workflow editor or an in-app AI:</b> Escrcpy.</li>
-            <li><b>Every scrcpy option</b>, or years of releases and a large community: scrcpy itself. MirrorPilot is new.</li>
-          </ul>
-        </div>
         <div>
           <h3>Pick MirrorPilot for</h3>
           <ul>
@@ -847,33 +945,78 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
             <li>Everything free, with no paid tier.</li>
           </ul>
         </div>
+        <div>
+          <h3>Pick something else if you need</h3>
+          <ul>
+            <li><b>Mac or Linux.</b> MirrorPilot is Windows-only; the other three run on all three.</li>
+            <li><b>Game keys with several fingers at once</b>, to move and shoot at the same moment: QtScrcpy or Escrcpy. MirrorPilot's game keys use one finger at a time.</li>
+            <li><b>A visual workflow editor or an in-app AI:</b> Escrcpy.</li>
+            <li><b>Every scrcpy option</b>, or years of releases and a large community: scrcpy itself. MirrorPilot is new.</li>
+          </ul>
+        </div>
       </div>
+      <div class="table-wrap" role="region" aria-label="Comparison table" tabindex="0">
+        <table class="cmp">
+          <thead>
+            <tr><td></td><th scope="col" class="us">MirrorPilot</th><th scope="col">scrcpy</th><th scope="col">QtScrcpy</th><th scope="col">Escrcpy</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Runs on</th><td class="us" data-label="MirrorPilot">Windows (x64)</td><td data-label="scrcpy">Windows, macOS, Linux</td><td data-label="QtScrcpy">Windows, macOS, Linux</td><td data-label="Escrcpy">Windows, macOS, Linux</td></tr>
+            <tr><th scope="row">Built with</th><td class="us" data-label="MirrorPilot">Rust, native</td><td data-label="scrcpy">C / SDL</td><td data-label="QtScrcpy">C++ / Qt</td><td data-label="Escrcpy">Electron</td></tr>
+            <tr><th scope="row">Windows download</th><td class="us" data-label="MirrorPilot">3.7 MiB, plus scrcpy</td><td data-label="scrcpy">10.7 MiB</td><td data-label="QtScrcpy">30.9 MiB</td><td data-label="Escrcpy">116–162 MiB</td></tr>
+            <tr><th scope="row">Group Control</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr><th scope="row">All phones in one window</th><td class="us y" data-label="MirrorPilot">Yes, or a window each</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr><th scope="row">Game key mapping</th><td class="us y" data-label="MirrorPilot">Yes: tap, hold, swipe, direction pad, turbo</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr><th scope="row">No-code automations</th><td class="us y" data-label="MirrorPilot">Yes: steps, If / Else, recorder, schedule, run history</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes: visual workflows</td></tr>
+            <tr><th scope="row">Find and tap by image</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr><th scope="row">Camera / virtual display</th><td class="us y" data-label="MirrorPilot">Yes</td><td class="y" data-label="scrcpy">Yes</td><td data-label="QtScrcpy">Not listed</td><td data-label="Escrcpy">Not listed</td></tr>
+            <tr><th scope="row">AI agents (MCP)</th><td class="us y" data-label="MirrorPilot">Built-in server: 22 tools, paused by default, Ask me first, permissions, log</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">In-app copilot built on MCP</td></tr>
+            <tr><th scope="row">Command line with JSON</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">Flags, no JSON</td><td data-label="QtScrcpy">No</td><td data-label="Escrcpy">No</td></tr>
+            <tr><th scope="row">Licence</th><td class="us" data-label="MirrorPilot">MIT, all free</td><td data-label="scrcpy">Apache-2.0</td><td data-label="QtScrcpy">Apache-2.0</td><td data-label="Escrcpy">Apache-2.0, some features paid</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Download sizes are each project's official Windows x64 release file, as listed by the GitHub Releases API on 11 December 2026; we didn't download or measure them. Only MirrorPilot's own numbers are our measurements. Sources and method: <a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
+
     </div>
   </section>
 
-  <section id="faq" class="raised">
+  <section id="faq">
     <div class="wrap">
       <div class="head"><h2>Questions</h2></div>
       <div class="faq">
-        <details><summary>Is it free? Is there a catch?</summary><p>It's free and open source under the MIT licence. No account, no ads, no telemetry, no paid version. It only talks to your phones, through adb on your own PC.</p></details>
-        <details><summary>Do I need to install anything on the phone, or root it?</summary><p>No. You turn on USB debugging once. scrcpy copies a small helper to the phone while mirroring and leaves nothing installed.</p></details>
-        <details id="smartscreen"><summary>Windows says "Windows protected your PC".</summary><div class="a">
-          <p>That's Microsoft Defender SmartScreen. It shows this for programs that aren't code-signed, and MirrorPilot isn't, so Windows can't tell who published it and names the publisher as unknown. Click <b>More info</b>, then <b>Run anyway</b>.</p>
-          <p>To be sure the file is the one that was published, check it against its <code>.sha256</code> first, as in the next question.</p>
-        </div></details>
-        <details id="genuine"><summary>How do I know the download is genuine?</summary><div class="a">
-          <p>Each release has a <code>.sha256</code> file next to the zip with its SHA-256 checksum. Download both into the same folder and run this in PowerShell there; it must print <b>True</b>:</p>
-          <div class="cmd"><code id="c-hash">$zip = ".\mirrorpilot-v0.9.0-windows-x64.zip"
+        <div class="group">
+          <h3>Before you download</h3>
+          <details><summary>Is it free? Is there a catch?</summary><p>It's free and open source under the MIT licence. No account, no ads, no telemetry, no paid version. It only talks to your phones, through adb on your own PC. The one exception is an optional update check, off by default, which only asks GitHub for the latest version numbers.</p></details>
+          <details><summary>Do I need to install anything on the phone, or root it?</summary><p>No. You turn on USB debugging once. scrcpy copies a small helper to the phone while mirroring and leaves nothing installed.</p></details>
+          <details id="smartscreen"><summary>Windows says "Windows protected your PC".</summary><div class="a">
+            <p>That's Microsoft Defender SmartScreen. It shows this for programs that aren't code-signed, and MirrorPilot isn't, so Windows can't tell who published it and names the publisher as unknown. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+            <p>To be sure the file is the one that was published, check it against its <code>.sha256</code> first, as in the next question.</p>
+            <p><a href="#get">Back to the download</a></p>
+          </div></details>
+          <details id="genuine"><summary>How do I know the download is genuine?</summary><div class="a">
+            <p>Each release has a <code>.sha256</code> file next to the zip with its SHA-256 checksum. Download both into the same folder and run this in PowerShell there; it must print <b>True</b>:</p>
+            <div class="cmd"><code id="c-hash">$zip = ".\mirrorpilot-v0.9.0-windows-x64.zip"
 (Get-FileHash $zip).Hash <span class="nw">-eq</span> (Get-Content "$zip.sha256").Trim()</code><button class="copy" type="button" data-copy="c-hash">Copy</button></div>
-          <p>Both files are on the <a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">release page</a>, and the source is all on GitHub.</p>
-        </div></details>
-        <details><summary>My phone shows as "unauthorized".</summary><p>Unlock the phone and look for <i>Allow USB debugging?</i>. Tick <i>Always allow from this computer</i> and tap <b>Allow</b>. No prompt? Replug the cable, try another cable or port (some only charge), or turn USB debugging off and on.</p></details>
-        <details><summary>I can see the screen but taps don't work (Xiaomi, Redmi, POCO).</summary><p>Xiaomi phones need a second switch: Developer options › <b>USB debugging (Security settings)</b>. Turn it on, then restart the phone once.</p></details>
-        <details><summary>Can I use Wi-Fi instead of a cable?</summary><p>Yes. Plug in once and choose <b>Switch to Wi-Fi</b> on the phone's card, then unplug. On Android 11 and newer you can skip the cable: <b>Add device › Pair with code</b>, using the code from the phone's <i>Wireless debugging</i> screen.</p></details>
-        <details><summary>How many phones can I run at once?</summary><p>We measured up to three. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, and about 4 Mbit/s of Wi-Fi each. For big benches use powered USB hubs or 5 GHz Wi-Fi, lower the size in Settings, or run automations without mirror windows from the command line.</p></details>
-        <details><summary>I used ADB Mirror before. What changes?</summary><p>Only the name. MirrorPilot reads the same data folder, so phone names, saved PINs and automations carry over, and the <code>adb-mirror</code> command keeps working. Run the new <code>install.ps1</code> to replace the old program.</p></details>
-        <details><summary>Mac or Linux?</summary><p>No, MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy all run on Mac and Linux.</p></details>
-        <details><summary>Where is the full manual?</summary><p>The <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> covers every setting, lock-screen and Wi-Fi tips, scrcpy shortcuts and the full command list.</p></details>
+            <p>Both files are on the <a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">release page</a>, and the source is all on GitHub. <a href="#get">Back to the download</a></p>
+          </div></details>
+          <details><summary>Mac or Linux?</summary><p>No, MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy all run on Mac and Linux.</p></details>
+        </div>
+
+        <div class="group">
+          <h3>Using it</h3>
+          <details><summary>Can I use Wi-Fi instead of a cable?</summary><p>Yes. Plug in once and choose <b>Switch to Wi-Fi</b> on the phone's card, then unplug. On Android 11 and newer you can skip the cable: <b>Add device › Pair with code</b>, using the code from the phone's <i>Wireless debugging</i> screen.</p></details>
+          <details><summary>How many phones can I run at once?</summary><p>We measured up to three. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, and about 4 Mbit/s of Wi-Fi each. For big benches use powered USB hubs or 5 GHz Wi-Fi, lower the size in Settings, or run automations without mirror windows from the command line.</p></details>
+          <details><summary>Can an AI agent do something I didn't allow?</summary><p>Not through MirrorPilot: while agents are paused, every action is refused, and when they're allowed they're limited by the switches on the AI Agents page. If you find a way around that, please <a href="https://github.com/Kokfu/mirrorpilot/blob/main/SECURITY.md">report it privately</a>.</p></details>
+          <details><summary>I used ADB Mirror before. What changes?</summary><p>Only the name. MirrorPilot reads the same data folder, so phone names, saved PINs and automations carry over, and the <code>adb-mirror</code> command keeps working. Run the new <code>install.ps1</code> to replace the old program.</p></details>
+        </div>
+
+        <div class="group">
+          <h3>If something doesn't work</h3>
+          <details><summary>My phone doesn't appear, or shows as "unauthorized".</summary><p>Unlock the phone and look for <i>Allow USB debugging?</i>. Tick <i>Always allow from this computer</i> and tap <b>Allow</b>. No prompt? Replug the cable, try another cable or port (some only charge), or turn USB debugging off and on.</p></details>
+          <details><summary>I can see the screen but taps don't work (Xiaomi, Redmi, POCO).</summary><p>Xiaomi phones need a second switch: Developer options › <b>USB debugging (Security settings)</b>. Turn it on, then restart the phone once.</p></details>
+          <details><summary>Where is the full manual?</summary><p>The <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> covers every setting, lock-screen and Wi-Fi tips, scrcpy shortcuts and the full command list. Something else wrong? <a href="https://github.com/Kokfu/mirrorpilot/issues/new/choose">Report a problem</a>.</p></details>
+        </div>
       </div>
     </div>
   </section>
@@ -920,44 +1063,85 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
 (function () {
   document.documentElement.classList.add('js');
 
-  // Tabs: the screen viewer and the AI app snippets. Without JavaScript every panel simply shows.
+  // Section menu on narrow screens.
+  var menu = document.querySelector('.menu'), nav = document.getElementById('nav');
+  function setMenu(open) {
+    nav.classList.toggle('open', open);
+    menu.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  menu.addEventListener('click', function () { setMenu(menu.getAttribute('aria-expanded') !== 'true'); });
+  nav.addEventListener('click', function (e) { if (e.target.closest('a')) setMenu(false); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') { setMenu(false); menu.focus(); }
+  });
+  document.addEventListener('click', function (e) {
+    if (menu.getAttribute('aria-expanded') === 'true' && !e.target.closest('.top')) setMenu(false);
+  });
+
+  // Mark the section in view in the header.
+  if ('IntersectionObserver' in window) {
+    var links = {};
+    nav.querySelectorAll('a[href^="#"]').forEach(function (a) { links[a.getAttribute('href').slice(1)] = a; });
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        var a = links[en.target.id];
+        if (!a) return;
+        if (en.isIntersecting) {
+          Object.keys(links).forEach(function (k) { links[k].removeAttribute('aria-current'); });
+          a.setAttribute('aria-current', 'true');
+        } else if (a.getAttribute('aria-current')) {
+          a.removeAttribute('aria-current');
+        }
+      });
+    }, { rootMargin: '-45% 0px -50% 0px' });
+    Object.keys(links).forEach(function (id) { var s = document.getElementById(id); if (s) io.observe(s); });
+  }
+
+  // Demo: a clear play button over the poster; the video's own controls take over once it plays.
+  var video = document.querySelector('.demo video'), play = document.querySelector('.play');
+  if (video && play) {
+    video.controls = false;
+    play.hidden = false;
+    play.addEventListener('click', function () {
+      play.hidden = true;
+      video.controls = true;
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {});
+      video.focus();
+    });
+  }
+
+  // On a phone: send the page to a PC.
+  var share = document.querySelector('.share');
+  if (share) {
+    var url = 'https://kokfu.github.io/mirrorpilot/';
+    if (navigator.share) {
+      share.hidden = false;
+      share.addEventListener('click', function () {
+        navigator.share({ title: 'MirrorPilot for Windows', url: url }).catch(function () {});
+      });
+    } else if (navigator.clipboard && window.isSecureContext) {
+      share.textContent = 'Copy the link';
+      share.hidden = false;
+      share.addEventListener('click', function () {
+        navigator.clipboard.writeText(url).then(function () { share.textContent = 'Link copied'; });
+      });
+    }
+  }
+
+  // Tabs: the AI app snippets. Without JavaScript every panel simply shows.
   document.querySelectorAll('[data-tabs]').forEach(function (list) {
     var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
     var panels = tabs.map(function (t) { return document.getElementById(t.getAttribute('aria-controls')); });
     list.hidden = false;
-    // On narrow screens the strip scrolls sideways: fade the edges it can scroll towards,
-    // and keep the selected tab in view.
-    function edges() {
-      var max = list.scrollWidth - list.clientWidth;
-      list.classList.toggle('more-l', max > 1 && list.scrollLeft > 1);
-      list.classList.toggle('more-r', max > 1 && list.scrollLeft < max - 1);
-    }
-    function reveal(t) {
-      if (list.scrollWidth <= list.clientWidth) return;
-      var pad = 40, x = list.scrollLeft;
-      var start = t.offsetLeft - pad, end = t.offsetLeft + t.offsetWidth + pad - list.clientWidth;
-      if (start < x) x = start; else if (end > x) x = end;
-      var smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      list.scrollTo({ left: Math.max(0, x), behavior: smooth ? 'smooth' : 'auto' });
-    }
-    list.addEventListener('scroll', edges, { passive: true });
-    window.addEventListener('resize', edges);
     function select(i, focus) {
       tabs.forEach(function (t, j) {
         var on = i === j;
         t.setAttribute('aria-selected', on ? 'true' : 'false');
         t.tabIndex = on ? 0 : -1;
         panels[j].hidden = !on;
-        if (!on) {
-          var v = panels[j].querySelector('video');
-          if (v) v.pause();
-        }
       });
-      panels[i].classList.remove('enter');
-      void panels[i].offsetWidth;
-      panels[i].classList.add('enter');
-      if (focus) tabs[i].focus({ preventScroll: true });
-      reveal(tabs[i]);
+      if (focus) tabs[i].focus();
     }
     tabs.forEach(function (t, i) {
       t.type = 'button';
@@ -977,7 +1161,6 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
       panels[j].hidden = j !== 0;
       panels[j].tabIndex = 0;
     });
-    edges();
   });
 
   // A link to a question opens its answer.
