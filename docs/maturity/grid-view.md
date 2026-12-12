@@ -97,7 +97,14 @@ game keys on, and with input sent by `SendInput`-style mouse and key events.
 | Closing the window | both mirrors still running, in their own windows |
 | Killing the host process | scrcpy keeps running but its window is gone (see Left over) |
 | Layout, 1–16 phones, mixed shapes, odd sizes | 9 unit tests (`gridview::tests`) |
-| In the app: button, setting, auto-open, focus from the phone card | IN_APP_RESULT |
+| In the app (release build, scratch profile, emulator started with `mirrorpilot start emulator-5554`): **One window** docks the phone with its bar; the first swipe after opening goes through | works |
+| In the app: scrcpy shortcut `Alt`+`H` on a docked phone, also right after another window took the foreground | works (Home) |
+| In the app: `Alt`+`F` (fullscreen) on a docked phone | nothing happens; the phone stays in place |
+| In the app: **Pop out**, then **Put back** from the bar at the top (shown with "Every phone is in its own window") | works |
+| In the app: **Separate windows** | window closes, the mirror is back in its own window, still running |
+| In the app: Settings switch on while mirroring | window opens; `one_window: true` saved in `config.json` |
+| In the app: `mirrorpilot stop emulator-5554` (another process) while docked | scrcpy closed cleanly in 0.66 s; window shows "No phone is mirroring yet" |
+| In the app: setting on, window closed, `mirrorpilot start emulator-5554` | window opens by itself and the phone docks |
 
 ## Performance
 
@@ -109,8 +116,12 @@ and running the emulator).
 | `mirrorpilot-gui.exe` | 4,103,168 bytes | 4,160,512 bytes (+56 KiB) |
 | `mirrorpilot.exe` | 2,129,408 bytes | 2,130,432 bytes (+1 KiB) |
 | All 4 programs | 6,992,896 bytes (6.67 MiB) | 7,051,264 bytes (6.72 MiB, +0.8%) |
-| GUI idle, 3 made-up phones, window not opened | IDLE_BEFORE | IDLE_AFTER |
-| GUI with the all-phones window open | — | OPEN_COST |
+| GUI idle, 3 made-up phones, window not opened (`scripts/bench/Measure-Idle.ps1 -Phones 3 -Seconds 20`, base 5 runs, branch 6 runs, interleaved; median, range) | CPU 1.17% of one core (0.62–1.56), private memory 45.3 MiB (45.1–45.7), 12–13 threads, 0.55 adb calls/s | CPU 1.09% of one core (0.70–1.17), private memory 45.5 MiB (45.0–45.5, one run 52.6), 12–13 threads, 0.55 adb calls/s |
+| GUI with one emulator mirror, all-phones window open vs closed (same GUI, 20 s each) | closed: private 49.7 MiB, CPU 0.09% of the whole PC | open: private 49.8 MiB, CPU 0.08% of the whole PC |
+| `mirrorpilot stop` of a docked phone | — | 0.66 s |
+
+The idle runs overlap completely: the difference is noise from the busy PC. Opening the window
+costs one thread and about 0.1 MiB; with it open and nothing happening, it uses no CPU.
 
 Unused, it adds no thread, timer or polling: the GUI only checks an atomic flag each frame.
 Mirroring speed and Group Control input are untouched: video and input stay scrcpy's own, and
@@ -122,8 +133,10 @@ press, only while Group Control or game keys are on).
 - **If MirrorPilot crashes** with phones in the window, Windows destroys the docked windows with
   it: the scrcpy processes keep running without a window. **Stop** and **Mirror** fix it. A normal
   exit gives the windows back first.
-- **Several monitors with different scaling**: `WM_DPICHANGED` is handled, but only one monitor
-  (150%) was available to test.
+- **Several monitors with different scaling**: `WM_DPICHANGED` is handled, but moving the window
+  between monitors with different scaling was not tested.
+- **Focus from a phone card** ("show window" for a docked phone brings the all-phones window
+  forward) is wired in `focus_mirror_window` but was not clicked in the app.
 - **scrcpy's own resize shortcuts** (`Alt`+`w`, `Alt`+`g`) are undone by the layout while docked.
 - **Older scrcpy (SDL 2) windows** were not tried; docking is allowed across DPI modes, but the
   picture may be scaled by Windows.

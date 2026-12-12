@@ -38,7 +38,7 @@ With several phones mirrored, a window each gets crowded. **`One window`** (top 
 
 - **Labels.** Each phone has a bar above it with its name, battery (⚡ while charging) and **Group** when it's in the Group Control group. The phone you're typing on has a blue bar.
 - **Layout.** The phones fill the window and rearrange when you resize it. A phone turned sideways gets a wider place.
-- **Control.** Click a phone and use it as in its own window: tap, swipe, scroll, type, right-click for Back, middle-click for Home, and scrcpy's shortcuts (such as `Alt`+`↓` for volume down). Typing goes to the phone you clicked last. Group Control, game keys and the automation recorder work the same.
+- **Control.** Click a phone and use it as in its own window: tap, swipe, scroll, type, right-click for Back, middle-click for Home, and scrcpy's shortcuts (such as `Alt`+`H` for Home). Typing goes to the phone you clicked last. Group Control, game keys and the automation recorder work the same.
 - **Pop out.** **`Pop out`** on a phone's bar (or double-click its name) gives it its own window again, where it was. It shows at the top of the window under **In their own windows**; **`Put back`** brings it back in.
 - **Closing.** **`Separate windows`** on the Devices page, or closing the window, gives every phone its own window again. The mirrors keep running.
 - **Always.** Turn on **Settings › Appearance › All phones in one window** to open it whenever a phone starts mirroring. Turning it off gives every phone its own window again.
