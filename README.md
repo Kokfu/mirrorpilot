@@ -37,7 +37,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
 | 🤖 **AI agents, supervised** | 22 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
 | ⌨️ **Scriptable** | Every CLI command answers in JSON (`--json`) and returns cleanly when piped. |
-| 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 6.6 MiB of programs and 42 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
+| 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 7.3 MiB of programs and 42–46 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
 
 ## Contents
 
@@ -678,6 +678,8 @@ scrcpy 5.0.1 decodes on the GPU (D3D11VA) by default, so it uses about two-third
 | Programs on disk, local release builds (4 files) | 6.31 MiB | 5.81 MiB (−8%) |
 
 Start-up time and idle memory stayed the same (within ±10 ms and −0.6 MiB).
+
+**The seven features added after that** (one window for all phones, pictures manager, editor upgrades, run history, clear mirror failures, Ask me first, second screen everywhere) add 608 KiB to the programs: 6.67 → 7.27 MiB for the 4 local release builds. Idle with 3 made-up phones (3 rounds each, old and new in turn): private memory 45.9–47.2 MiB before and 45.9–46.5 MiB after, the same threads and adb calls. Idle CPU (0.7–3.5% before, 0.9–1.8% after) was within the noise of a busy PC. Nothing new runs until you use it.
 
 **Estimate, not measured beyond 3 phones:** total memory ≈ 70 MiB (app + adb) + N × 60–85 MiB per mirrored phone at 1024 px (lower on scrcpy 4.x, higher on 5.x), i.e. roughly 0.7–0.9 GiB for 10 phones.
 
