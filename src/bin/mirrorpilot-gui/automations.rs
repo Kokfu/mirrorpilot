@@ -92,18 +92,11 @@ impl MirrorApp {
                 .small()
                 .enabled(!self.auto_running)
                 .show(ui)
-                .on_hover_text("Copy this automation as shareable JSON to clipboard")
+                .on_hover_text("Copy this automation, with the pictures its steps use, as shareable JSON to clipboard")
                 .clicked()
             {
-                // A shared copy never carries a custom Unlock PIN.
-                let shared = adb_mirror::automation::without_pins(
-                    std::slice::from_ref(&self.automations[self.selected_auto_idx]),
-                    adb_mirror::automation::HIDDEN_PIN,
-                );
-                if let Ok(json) = serde_json::to_string_pretty(&shared[0]) {
-                    ctx.copy_text(json);
-                    self.set_toast(true, "Copied automation JSON to clipboard");
-                }
+                // A shared copy never carries a custom Unlock PIN (pictures_manager.rs).
+                self.export_selected_automation(ctx);
             }
 
             if Btn::secondary("Import")
@@ -114,6 +107,15 @@ impl MirrorApp {
                 .clicked()
             {
                 self.show_import_box = !self.show_import_box;
+            }
+
+            if Btn::secondary("Pictures")
+                .small()
+                .show(ui)
+                .on_hover_text("See, rename and delete saved pictures, and which automations use each")
+                .clicked()
+            {
+                self.open_pictures_manager();
             }
 
             if self.automations.len() > 1
@@ -900,49 +902,9 @@ impl MirrorApp {
 }
 
 impl MirrorApp {
-    /// Adds the automations in `text`: one exported automation, a list of them, or a whole
-    /// automations.json. Each gets a new id. Returns true when something was imported.
+    /// Adds the automations in `text`, with their pictures (see pictures_manager.rs).
     fn import_automations_json(&mut self, text: &str) -> bool {
-        let text = text.trim().trim_start_matches('\u{feff}');
-        let parsed: Result<Vec<Automation>, String> = match serde_json::from_str::<Automation>(text) {
-            Ok(one) => Ok(vec![one]),
-            Err(e) => serde_json::from_str::<Vec<Automation>>(text)
-                .or_else(|_| {
-                    serde_json::from_str::<adb_mirror::automation::AutomationStore>(text)
-                        .map(|store| store.automations)
-                })
-                .map_err(|_| format!("Invalid JSON: {e}")),
-        };
-        let list = match parsed {
-            Ok(list) if !list.is_empty() => list,
-            Ok(_) => {
-                self.set_toast(false, "That file has no automations in it.");
-                return false;
-            }
-            Err(e) => {
-                self.set_toast(false, e);
-                return false;
-            }
-        };
-        let base = now_ms_id();
-        let count = list.len();
-        let first_name = list[0].name.clone();
-        for (i, mut auto) in list.into_iter().enumerate() {
-            auto.id = format!("auto-{}", base + i as u128);
-            if auto.schedule_mins > 0 {
-                self.schedule_last_run.insert(auto.id.clone(), Instant::now());
-            }
-            self.automations.push(auto);
-        }
-        self.selected_auto_idx = self.automations.len() - count;
-        self.persist_automations();
-        self.show_import_box = false;
-        if count == 1 {
-            self.set_toast(true, format!("Imported '{first_name}'"));
-        } else {
-            self.set_toast(true, format!("Imported {count} automations"));
-        }
-        true
+        self.import_shared_json(text)
     }
 }
 

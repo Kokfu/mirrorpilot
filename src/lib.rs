@@ -8,6 +8,7 @@ pub mod imagematch;
 pub mod keymap;
 pub mod automation;
 pub mod mcp;
+pub mod pictures;
 pub mod sync;
 pub mod updates;
 

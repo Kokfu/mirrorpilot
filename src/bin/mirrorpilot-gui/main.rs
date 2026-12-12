@@ -36,6 +36,7 @@ mod mark_raster;
 mod onboarding;
 mod pages;
 mod pictures;
+mod pictures_manager;
 mod shell;
 mod theme;
 mod widgets;
@@ -231,6 +232,10 @@ struct MirrorApp {
     /// Saved pictures for "Tap picture" steps, and the cut-out window when open.
     pictures: Vec<String>,
     picture_cap: Option<pictures::PictureCapture>,
+    /// Automations › Pictures, when open.
+    pictures_mgr: Option<pictures_manager::PicturesManager>,
+    /// An import waiting for "Pictures with the same name": the import and those names.
+    picture_import: Option<(adb_mirror::pictures::Import, Vec<String>)>,
     /// Settings › Backup: file dialogs in progress and the restore window.
     backup_ui: backup_ui::BackupUi,
     /// Live previews on device cards (Settings > Appearance), refreshed one phone at a time.
@@ -777,6 +782,8 @@ impl MirrorApp {
             renaming_profile: None,
             pictures: adb_mirror::imagematch::list_pictures(),
             picture_cap: None,
+            pictures_mgr: None,
+            picture_import: None,
             backup_ui: backup_ui::BackupUi::default(),
             previews: HashMap::new(),
             preview_last: HashMap::new(),
@@ -1208,6 +1215,7 @@ impl eframe::App for MirrorApp {
         self.poll_events();
         self.diagnostics_frame(ctx);
         self.picture_capture_window(ctx);
+        self.pictures_manager_window(ctx);
         self.backup_window(ctx);
 
         // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time

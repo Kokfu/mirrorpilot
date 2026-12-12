@@ -118,6 +118,11 @@ fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
+            "name": "list_pictures",
+            "description": "List the saved pictures that \"Tap picture\" and other picture steps look for: name, size in pixels and bytes, whether it has colour, and which automations use it (unused pictures have an empty used_by). Read-only: renaming and deleting pictures is left to the person, in the app or the CLI.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
             "name": "start_mirror",
             "description": "Start scrcpy screen mirroring for a specific device serial or all online devices concurrently (non-blocking). Shows the phone screen unless `show` asks for a second screen or a camera; H.265 and lock-on-close follow the user's Settings unless given. Nothing given here is saved.",
             "inputSchema": {
@@ -611,6 +616,15 @@ fn call_tool_scoped(
             }
             Ok(ToolOutcome::json(body))
         }
+        "list_pictures" => {
+            let automations = load_automations();
+            let pictures = crate::pictures::list_pictures(&automations);
+            let missing: Vec<Value> = crate::pictures::missing_pictures(&automations, &pictures)
+                .into_iter()
+                .map(|(name, used_by)| json!({ "name": name, "used_by": used_by }))
+                .collect();
+            Ok(ToolOutcome::json(json!({ "pictures": pictures, "missing": missing })))
+        }
         "start_mirror" => {
             let mut opts = load_config();
             crate::MirrorOverrides::from_mcp_args(args)?.apply(&mut opts);
@@ -1045,7 +1059,7 @@ mod tests {
         }))
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 21);
 
         // Notifications must not emit a response
         assert!(handle_jsonrpc_request(&json!({
