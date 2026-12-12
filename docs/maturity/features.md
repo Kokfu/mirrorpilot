@@ -77,6 +77,9 @@ Ordered by value for the launch.
 | X12 | **Clear mirror failures**: when H.265 or the camera can't start, say why (read the scrcpy log) and offer H.264 instead of reconnecting three times. Keep scrcpy logs from the last two starts. | M | M | `src/lib.rs` (`start_mirror` error path), GUI `main.rs` | done ([mirror-failures.md](mirror-failures.md)) |
 | X13 | **Picture matching, more robust**: per-step match strictness (new field), a few scales, optional colour check, search region. | M | M | `src/imagematch.rs`, `src/automation.rs`, GUI | done |
 | X14 | **Integration tests with the fake adb/scrcpy** for the CLI (`start`, `run`, `broadcast`, exit codes). | M | M | `tests/`, `Cargo.toml` (test-only), `scripts/demo/fake_adb.rs` | done |
+| X15 | **All phones in one window**: dock every mirror into one MirrorPilot window (Win32 `SetParent`, scrcpy's own video and input), pop out / put back. | H | L | `src/gridview.rs`, GUI | done ([grid-view.md](grid-view.md)) |
+| X16 | **Automation run history**: every run recorded (app, schedule, CLI, agents), History view, `mirrorpilot history`, MCP `list_runs`. | M | M | `src/history.rs`, GUI `history.rs` | done ([run-history.md](run-history.md)) |
+| X17 | **Ask me first for AI agents**: gated MCP actions wait for Allow / Deny / Allow for 5 minutes in the app; `DENIED_BY_HUMAN`, `APPROVAL_TIMEOUT`, `APPROVAL_UNAVAILABLE`. | H | M | `src/agents.rs`, `src/mcp.rs`, GUI `agents_page.rs` | done ([agent-approvals.md](agent-approvals.md)) |
 
 ## Handed to the other leads
 
@@ -102,6 +105,10 @@ All go-ahead items (A1–D5) and every item picked for the launch (X1, X2, X3, X
 **Not yet checked in the running app** (needs the user's OK for desktop control, or a look by the user): Settings (tool versions, Camera / Second screen size, Backup, Updates, Diagnostics), the crash notice, Automations (If/Else indentation, Match menu, Duplicate, delete confirm, import from file, red notes), Cut out (replace question, colour picture + cut spot), Group Control key editor on a screenshot, phone-card preview click.
 
 **Merging with the main checkout's uncommitted work**: it applies cleanly to `CHANGELOG.md`, `src/mcp.rs`, `src/sync.rs`, the CLI and GUI `automations.rs`; it conflicts (neighbouring lines) in `src/automation.rs` (new step arms after `Screenshot`, `readable_by_07`), `src/lib.rs` (new `MirrorOptions` fields and the block after `optional_feature_args`) and GUI `main.rs` (`MirrorApp::new`: key sets now load right after automations).
+
+## Seven new features merged (2026-12-12)
+
+X6, X9, X10, X12 and X15–X17 were built in parallel sessions, one branch each, and merged into `claude/features-merge` (cut from `claude/maturity-integration` at `c521ac4`). After the merge: `cargo clippy --all-targets` is clean and `cargo test` passes (242 library tests, CLI integration tests on the demo fakes). Checked together on `emulator-5554` through the CLI and MCP, on an adb server port that saw only the emulator: the H.265 → H.264 fallback (which needed a pause before the second try, now added), a second screen (an app opened there, its UI tree and screenshot), a turned-off step being skipped, run history from the CLI and an agent, `list_pictures`, 22 MCP tools, and `APPROVAL_UNAVAILABLE` from Ask me first with the app closed. Release programs: 6,996,480 → 7,618,560 bytes (+8.9 %). The GUI parts were checked by each feature's own session, not again after the merge.
 
 ## Refresh before launch
 
