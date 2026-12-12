@@ -27,6 +27,7 @@ pub struct Btn<'a> {
     enabled: bool,
     min_width: f32,
     menu: bool,
+    focusable: bool,
 }
 
 impl<'a> Btn<'a> {
@@ -39,6 +40,7 @@ impl<'a> Btn<'a> {
             enabled: true,
             min_width: 0.0,
             menu: false,
+            focusable: true,
         }
     }
     pub fn primary(text: &'a str) -> Self {
@@ -62,6 +64,12 @@ impl<'a> Btn<'a> {
     /// A small down chevron after the text, for a button that opens a menu.
     pub fn menu(mut self) -> Self {
         self.menu = true;
+        self
+    }
+    /// Whether Tab and Shift+Tab can reach the button (on by default). Off, it still
+    /// works with the mouse.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
     pub fn min_width(mut self, w: f32) -> Self {
@@ -88,8 +96,10 @@ impl<'a> Btn<'a> {
             w += CHEVRON_GAP + CHEVRON_W;
         }
         let w = w.max(self.min_width);
-        let sense = if self.enabled {
+        let sense = if self.enabled && self.focusable {
             Sense::click()
+        } else if self.enabled {
+            Sense::CLICK
         } else {
             Sense::hover()
         };
