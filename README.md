@@ -624,6 +624,17 @@ Every number says how it was measured. Raw data: [`docs/benchmarks/`](docs/bench
 
 scrcpy 5.0.1 decodes on the GPU (D3D11VA) by default, so it uses about two-thirds less CPU but 25–35% more memory. All MirrorPilot switches work with both versions.
 
+**Since v0.8.0 (unreleased; local release builds, 2026-12-12, alternating old and new on the same PC; details in [`docs/maturity/performance.md`](docs/maturity/performance.md), raw: [`2026-12-12-performance-branch.json`](docs/benchmarks/2026-12-12-performance-branch.json)):**
+
+| Metric | Before | After |
+| :--- | :-: | :-: |
+| Picture match ("Tap picture", "Watch picture"), 1080×2400 screen, 100×100 picture | 12.8–13.2 ms | 3.0–3.6 ms (about 4× faster) |
+| Desktop app waiting for a phone, window minimized | 4.4–4.8% of one CPU core | 0.5% |
+| `mirrorpilot broadcast tap` / `current-app`, 3 phones | 13 / 13 adb processes | 7 / 4 adb processes |
+| Programs on disk, local release builds (4 files) | 6.31 MiB | 5.81 MiB (−8%) |
+
+Start-up time and idle memory stayed the same (within ±10 ms and −0.6 MiB).
+
 **Estimate, not measured beyond 3 phones:** total memory ≈ 70 MiB (app + adb) + N × 60–85 MiB per mirrored phone at 1024 px (lower on scrcpy 4.x, higher on 5.x), i.e. roughly 0.7–0.9 GiB for 10 phones.
 
 ---
