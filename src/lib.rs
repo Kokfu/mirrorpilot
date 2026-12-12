@@ -2437,6 +2437,11 @@ fn stopped_start(serial: &str, failure: Option<mirrorlog::MirrorFailure>) -> Sta
     failed_start(serial, failure.message.clone(), Some(failure))
 }
 
+/// How long a second try waits: the failed scrcpy's server on the phone needs a moment to
+/// let go of its connection, or the next start fails with "Server connection failed"
+/// (seen on the Android 11 emulator right after an H.265 failure).
+const SECOND_TRY_PAUSE: Duration = Duration::from_millis(800);
+
 /// What to do after a checked start failed: try once more (a real drop, a busy port) or
 /// switch the phone to H.264 (when Settings allow it), with the note for the message.
 fn second_try(res: &StartResult, opts: &MirrorOptions) -> Option<(MirrorOptions, &'static str)> {
@@ -2446,7 +2451,7 @@ fn second_try(res: &StartResult, opts: &MirrorOptions) -> Option<(MirrorOptions,
             let _ = remember_h264_phone(&res.serial);
             let mut o = opts.clone();
             o.h264_phones.push(res.serial.clone());
-            Some((o, "This phone can't do H.265, so it now uses H.264 (Settings › Mirror can reset this). "))
+            Some((o, "This phone can't do H.265, so it now uses H.264 (Settings › Mirroring can reset this). "))
         }
         Disconnected | PhoneOffline | PhoneNotFound | PortInUse => Some((opts.clone(), "")),
         _ => None,
@@ -2473,6 +2478,7 @@ pub fn start_mirror_checked(
     let Some((opts2, note)) = second_try(&res, opts) else {
         return res;
     };
+    std::thread::sleep(SECOND_TRY_PAUSE);
     let mut again = confirm_start(
         start_mirror_result(serial, label, &opts2, true),
         START_CHECK_LIMIT,
@@ -2504,6 +2510,7 @@ pub fn start_all(opts: &MirrorOptions, force: bool) -> Result<Vec<StartResult>, 
         let Some((opts2, note)) = second_try(res, opts) else {
             continue;
         };
+        std::thread::sleep(SECOND_TRY_PAUSE);
         let label = online
             .iter()
             .find(|d| d.serial == res.serial)
