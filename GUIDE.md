@@ -27,7 +27,7 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 | **`Mirror all`** / **`Stop all`** | Open a mirror window for every ready phone, or close every mirror window (closing cleanly, so recordings are finished). |
 | **`One window`** / **`Separate windows`** | Show every mirrored phone together in one window, or give each its own window again. See [All phones in one window](#all-phones-in-one-window). |
 | **`Add device`** | Connect over Wi-Fi: switch a plugged-in phone to Wi-Fi, type an address, reconnect to a phone you used before, or pair an Android 11+ phone with a code. |
-| **Phone card** | Name (click to rename; empty resets to the model), battery, connection, and **`Mirror`** / **`Stop`**. **`Use over Wi-Fi`** on a USB phone switches it to wireless so you can unplug it. |
+| **Phone card** | Name (click to rename; empty resets to the model), battery, connection, and **`Mirror`** / **`Stop`**. **⋯ › Switch to Wi-Fi** on a USB phone (or **`Use over Wi-Fi`** under **Add device**) switches it to wireless so you can unplug it. |
 | **Note / PIN** | A private note or unlock PIN per phone, hidden by default and encrypted for your Windows account (DPAPI). **`Unlock`** uses it. |
 | **Selection bar** | With phones selected: **`Control together`**, **`Unlock`**, **`Install APK…`** and **`Tile windows`** (arrange mirror windows side by side). |
 | **Drag & drop** | Drop an `.apk` on the window to install it on the selected phones, or another file to copy it to `/sdcard/Download/`. If a phone refuses, the message says why in plain words (a newer version is already installed, not enough space, the app needs a newer Android…). |
@@ -99,10 +99,10 @@ Open **Automations** to build routines that run on several phones at once:
 4. **Record:** click **`Record`**, then tap, swipe, scroll, right-click (Back), middle-click (Home) or type in any mirror window. Steps appear as you go; click **`Stop recording`** when done.
 5. **Add steps by hand** under **Add a step**:
    - **Website**: opens a link in Chrome (skips browser and dual-app choosers).
-   - **App or game**: opens an app by package name. Easiest: open the app on the phone and click **`Use Open App`** on the step, or **`Load apps from phone`** to pick from a list.
+   - **App or game**: opens an app by package name. Easiest: open the app on the phone and click **`Use app open on phone`** on the step, or **`Load apps from phone`** to pick from a list.
    - **Tap text** / **Tap if shown** / **Wait for text**: find buttons by their visible label, so they work on any screen size. *Tap if shown* skips quietly when the text isn't there (handy for pop-ups).
    - **Tap picture**: for buttons with no text (game buttons, icons). Click **`Cut out…`**: MirrorPilot takes a screenshot of the first phone and you drag a box around the button. The step waits up to the time you set (10 s by default) for that picture to appear and taps its centre. It still finds the picture on phones with a different screen size. Tick **Skip if not seen** for optional pop-ups. Pictures are kept in the data folder's `pictures` folder. Cutting out a picture under a name that's already saved asks first, because every step that uses that name will look for the new picture.
-   - **Watch picture (fast)**: for things on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it the moment it shows. Open the phone's mirror first: it then reads the mirror window, which is much quicker than screenshots over Wi-Fi. Tick **Keep tapping** for falling or moving things: it taps every time the picture shows until it's been gone for 3 seconds. A step can watch for up to an hour, and **`Stop`** ends it at once.
+   - **Watch picture**: for things on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it the moment it shows. Open the phone's mirror first: it then reads the mirror window, which is much quicker than screenshots over Wi-Fi. Tick **Keep tapping** for falling or moving things: it taps every time the picture shows until it's been gone for 3 seconds. A step can watch for up to an hour, and **`Stop`** ends it at once.
    - **Fine-tuning a picture step**: both picture steps have a **Match** menu.
      - **Match: Loose / Normal / Strict** sets how alike the screen has to look (0.70, 0.80, 0.90). When a picture isn't found, the run log says how close it got, for example "not seen on 1 (best match 0.74, needs 0.80)": a best match just under the bar means Loose will find it; if a step taps the wrong thing, choose Strict.
      - **Other sizes**: a picture that shows a little smaller or bigger than where you cut it (another display size, bigger text, a game that scales) is still found: Tap picture tries a few other sizes when the usual one misses, and Watch picture tries one now and then so it keeps looking quickly.
@@ -148,7 +148,7 @@ Open **Automations** to build routines that run on several phones at once:
 | Setting | What it does | Needs |
 | :--- | :--- | :--- |
 | **Show: Phone screen** | The normal mirror (default). | |
-| **Show: Second screen** | Opens a new, empty virtual display on the phone, without disturbing the phone's own screen. Launch apps on it with MirrorPilot's **Launch app** (or the phone's launcher, where it shows one). Screenshots, taps, automations, Group Control and game keys then act on the second screen too (see below). | scrcpy 3.0+, Android 10+ |
+| **Show: Second screen** | Opens a new, empty virtual display on the phone, without disturbing the phone's own screen. Open apps on it with an **App or game** step or `mirrorpilot broadcast launch` (or the phone's launcher, where it shows one). Screenshots, taps, automations, Group Control and game keys then act on the second screen too (see below). | scrcpy 3.0+, Android 10+ |
 | **Second screen size** *(with Second screen)* | **Same as the phone** (default), or 1280 x 720, 1920 x 1080 or 2560 x 1440. Bigger sizes give apps more room, like a tablet. | scrcpy 3.0+ |
 | **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.2+, Android 12+ |
 | **Camera** *(with Camera)* | **Phone's pick** (the first camera the phone lists, default), **Front** or **Back**. | scrcpy 2.2+ |
@@ -156,14 +156,14 @@ Open **Automations** to build routines that run on several phones at once:
 | **If a phone can't do H.265, use H.264** *(on)* | When a phone's H.265 fails, switches just that phone to H.264, starts it again and remembers it. Off: the card offers **Try H.264** instead. **Phones using H.264 › Use H.265 again** clears the list (after a phone or scrcpy update). | |
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 
-If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). Click a preview to open that phone's mirror, or to bring its window to the front when it's already open. A black preview is labelled **Screen off or protected**: the screen is off, or what's on it blocks screenshots (see section 5).
+If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). Click a preview to open that phone's mirror, or to bring its window to the front when it's already open. A black preview is labelled **Screen off or protected**: the screen is off, or what's on it blocks screenshots (see section 5).
 
 ### The second screen and the rest of MirrorPilot
 
 When a phone's mirror shows a second screen, MirrorPilot acts on that screen, the one you see:
 
-- **Launch app**, **Open URL**, **Tap position**, **Swipe**, **Scroll**, **Type text** and **Press button** go to the second screen.
-- **Screenshots**, **Tap picture**, **Watch picture (fast)**, **If picture shown**, **Wait until picture gone**, **Cut out** and the live preview on the phone card copy the picture from the second screen's mirror window. Keep that window open. It can sit behind other windows, but not minimised: Android can't take a picture of a second screen itself on every version (Android 11 can't).
+- **App or game**, **Website**, **Tap screen**, **Swipe screen**, **Scroll**, **Type** and **Key** steps go to the second screen, and so do the same commands and agent tools.
+- **Screenshots**, **Tap picture**, **Watch picture**, **If picture shown**, **Wait until picture gone**, **Cut out** and the live preview on the phone card copy the picture from the second screen's mirror window. Keep that window open. It can sit behind other windows, but not minimised: Android can't take a picture of a second screen itself on every version (Android 11 can't).
 - **Tap text**, **Wait for text** and **If text shown** read the second screen's text. Android only reads the text of the screen that has its focus, so MirrorPilot first sends a key that does nothing to the second screen to move the focus there. That needs an app open on it: an empty second screen can't take the focus, and the step says so.
 - **Group Control** and **game keys** on a phone showing a second screen use Android's `input` command with the screen's number. That is slower than the fast input the phone's own screen uses: about 0.2–0.8 s per tap instead of 26–39 ms.
 - **Unlock** always works on the phone's own screen, where the lock screen is.
@@ -189,7 +189,7 @@ To act on the phone's own screen while its mirror shows a second screen, pick **
 
 1. **Smoother over Wi-Fi (on by default)**: in **Settings › Mirroring** it caps Wi-Fi streams to `1024px`, `4 Mbps`, and disables audio over Wi-Fi — cutting Wi-Fi bandwidth by ~60% so even 3+ wireless phones stay smooth with low latency.
 2. **Reconnect quickly**: every Wi-Fi address you connect to is listed under **Add device › Connected before**; click it to reconnect without retyping.
-3. **USB → Wi-Fi in one click**: plug in once, click **`Use over Wi-Fi`** on the phone card, wait for the confirmation, and unplug.
+3. **USB → Wi-Fi in one click**: plug in once, choose **⋯ › Switch to Wi-Fi** on the phone card (or **`Use over Wi-Fi`** under **Add device**), wait for the confirmation, and unplug.
 4. **Android 11+ wireless pairing (no cable)**: in **Add device**, open the pairing tab, enter the `IP:port` and 6-digit code from **Developer options → Wireless debugging → Pair device with pairing code**, click **`Pair`**, then connect to the main Wireless debugging `IP:port`.
 5. **Network tips**:
    - Connect PC + phones to **5 GHz Wi-Fi** (avoid crowded 2.4 GHz).
@@ -218,7 +218,7 @@ To act on the phone's own screen while its mirror shows a second screen, pick **
 
 ## 8. Using `mirrorpilot` with AI Agents, MCP & Scripts
 
-**Any AI app that supports MCP or shell commands** (Claude Desktop, Claude Code, Cursor, Antigravity, Codex, Windsurf, Gemini CLI, or PowerShell/Python scripts) can work with your phones. `mirrorpilot` is on your user `PATH`, shares live sessions with the GUI, supports **`--json`** on every command, includes a **21-tool MCP server (`mirrorpilot mcp`)** with optional `inline_image: true` screenshots, and never blocks the caller's pipes when it starts mirrors.
+**Any AI app that supports MCP or shell commands** (Claude Desktop, Claude Code, Cursor, Antigravity, Codex, Windsurf, Gemini CLI, or PowerShell/Python scripts) can work with your phones. `mirrorpilot` is on your user `PATH`, shares live sessions with the GUI, supports **`--json`** on every command, includes a **22-tool MCP server (`mirrorpilot mcp`)** with optional `inline_image: true` screenshots, and never blocks the caller's pipes when it starts mirrors.
 
 ### Supervising agents (AI Agents page)
 - **Paused by default** on a new install: agents can look (list phones, screenshots, screen contents, logs) but every other tool returns `PAUSED_BY_HUMAN` until you click **`Let agents continue`**. **`Take over`** pauses them again at any time. If the pause setting can't be read, agents are treated as paused.
@@ -243,34 +243,34 @@ mirrorpilot status --json
 mirrorpilot start --all --json
 
 # Mirror with options or hardware-encoded MP4 screen recording
-mirrorpilot start K7ENW19708002130 --always-on-top --keyboard-uhid --max-size 1280 --max-fps 60 --json
+mirrorpilot start DEMO7F3A21 --always-on-top --keyboard-uhid --max-size 1280 --max-fps 60 --json
 mirrorpilot start --all --record demo.mp4 --json
 
 # This start only (Settings stay as they are): back camera, or a 1920x1080 second screen in H.265
-mirrorpilot start K7ENW19708002130 --show camera --camera-facing back --json
-mirrorpilot start K7ENW19708002130 --show second-screen --display-size 1920x1080 --h265 --json
+mirrorpilot start DEMO7F3A21 --show camera --camera-facing back --json
+mirrorpilot start DEMO7F3A21 --show second-screen --display-size 1920x1080 --h265 --json
 
 # Gracefully stop one device or all active mirrors (finalizes recordings cleanly)
-mirrorpilot stop K7ENW19708002130 --json
+mirrorpilot stop DEMO7F3A21 --json
 mirrorpilot stop --all --json
 
 # Rename a device, save an encrypted local note/PIN, or tile windows
-mirrorpilot rename K7ENW19708002130 "Huawei Test 1" --json
-mirrorpilot note K7ENW19708002130 "PIN: 123456" --json
+mirrorpilot rename DEMO7F3A21 "Bench phone" --json
+mirrorpilot note DEMO7F3A21 "PIN: 123456" --json
 mirrorpilot tile --json
 
 # Wireless ADB helpers
-mirrorpilot wireless K7ENW19708002130 --port 5555 --json
+mirrorpilot wireless DEMO7F3A21 --port 5555 --json
 mirrorpilot pair 192.168.1.50:37123 123456 --json
 mirrorpilot connect 192.168.1.50:5555 --json
 mirrorpilot disconnect 192.168.1.50:5555 --json
 
 # Screenshots, UI tree inspection, foreground app & logcat
-mirrorpilot screenshot K7ENW19708002130 --out screen.png --json
+mirrorpilot screenshot DEMO7F3A21 --out screen.png --json
 mirrorpilot open-shots --json
-mirrorpilot ui-tree K7ENW19708002130 --json
+mirrorpilot ui-tree DEMO7F3A21 --json
 mirrorpilot current-app --json
-mirrorpilot logcat K7ENW19708002130 -n 80 --json
+mirrorpilot logcat DEMO7F3A21 -n 80 --json
 
 # Batch app & file operations across all online (or --serial) devices
 mirrorpilot install-apk app.apk --json
@@ -329,8 +329,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | Programs (`mirrorpilot*.exe`, `adb-mirror*.exe` launchers, `uninstall.ps1`) | `%LOCALAPPDATA%\Programs\MirrorPilot\` |
 | Options, device names, Wi-Fi addresses, encrypted notes/PINs | `%LOCALAPPDATA%\adb-mirror\config.json` |
 | Automations, and the previous version | `%LOCALAPPDATA%\adb-mirror\automations.json`, `automations.backup.json` |
-| Copy of your automations that 0.7 can read (only while you use Tap picture) | `%LOCALAPPDATA%\adb-mirror\automations.for-0.7.json` |
-| Pictures for Tap picture steps | `%LOCALAPPDATA%\adb-mirror\pictures\` |
+| Copy of your automations that 0.7 can read (only while you use steps 0.7 doesn't know, or a step is turned off) | `%LOCALAPPDATA%\adb-mirror\automations.for-0.7.json` |
+| Saved pictures for picture steps | `%LOCALAPPDATA%\adb-mirror\pictures\` |
 | Game key sets | `%LOCALAPPDATA%\adb-mirror\keymaps.json` |
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Ask me first requests and answers (small files, removed when answered) | `%LOCALAPPDATA%\adb-mirror\agent_approvals\` |

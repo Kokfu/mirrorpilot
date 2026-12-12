@@ -16,7 +16,7 @@
 
 [**⬇ Download for Windows**](https://github.com/Kokfu/mirrorpilot/releases/latest) · [Website](https://kokfu.github.io/mirrorpilot/) · [Guide](GUIDE.md) · [Changelog](CHANGELOG.md)
 
-<img src="docs/assets/mirrorpilot-demo.gif" width="880" alt="MirrorPilot demo: mirror three phones, open Group Control and Automations, let an AI agent continue, then take over again.">
+<img src="docs/assets/mirrorpilot-demo.gif" width="880" alt="MirrorPilot demo: mirror three phones, run an automation with an If block, allow an AI agent's request with Ask me first, then see the run in History.">
 
 <sub>The real app with three made-up demo phones, so no personal data shows. <a href="docs/assets/mirrorpilot-demo.mp4">MP4 version</a></sub>
 
@@ -32,10 +32,10 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | :-- | :-- |
 | 📱 **Many phones, one window** | USB and Wi-Fi, mixed brands and screen sizes. Battery, nickname, encrypted PIN and one-click mirror for each. Show every mirror live in one window, or each in its own. |
 | 👆 **Group Control** | Tap, swipe, scroll and type in one mirror window; every selected phone does the same, scaled to its screen. |
-| 🧩 **No-code automations** | Steps like *Unlock*, *Open app*, *Tap text*, *Tap picture*, *Watch picture*, *If picture shown … Else … End if*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
+| 🧩 **No-code automations** | Steps like *Unlock*, *App or game*, *Tap text*, *Tap picture*, *Watch picture*, *If picture shown … Else … End if*, *Wait for text*, *Type*, or press **Record**. Repeat or run every 5–60 min. |
 | 🎮 **Game keys** | A PC key taps, holds, swipes or turbo-taps a spot on the phone; WASD or the arrow keys steer a direction pad. Place keys on a phone screenshot. Named key sets; the whole group follows. |
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
-| 🤖 **AI agents, supervised** | 22 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, activity log, **Take over**. |
+| 🤖 **AI agents, supervised** | 22 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, **Ask me first** approvals, activity log, **Take over**. |
 | ⌨️ **Scriptable** | Every CLI command answers in JSON (`--json`) and returns cleanly when piped. |
 | 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 7.3 MiB of programs and 42–46 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
 
@@ -66,7 +66,7 @@ scrcpy 2.0 or newer is recommended; camera needs 2.2+, the second screen 3.0+. A
 **Option A: installer script (recommended).** Download `mirrorpilot-vX.Y.Z-windows-x64.zip` and its `.sha256` from the [latest release](https://github.com/Kokfu/mirrorpilot/releases/latest), check the download and extract it:
 
 ```powershell
-$zip = ".\mirrorpilot-v0.8.0-windows-x64.zip"
+$zip = ".\mirrorpilot-v0.9.0-windows-x64.zip"
 (Get-FileHash $zip -Algorithm SHA256).Hash -eq (Get-Content "$zip.sha256").Trim()   # must print True
 Expand-Archive $zip -DestinationPath .\mirrorpilot
 powershell -ExecutionPolicy Bypass -File .\mirrorpilot\install.ps1
@@ -121,6 +121,13 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 - **Tile windows** in the selection bar arranges all mirror windows on screen. Drop an `.apk` on MirrorPilot to install it on the selected phones, or any other file to copy it to `/sdcard/Download/`.
 - Inside a mirror window: right-click = Back, middle-click = Home, `Ctrl+C`/`Ctrl+V` share the clipboard.
 
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screens/all-phones-dark.png" alt="All phones in one window: three demo phones side by side, each with its name, battery and a Pop out button"><br><sub><b>All phones in one window</b>, with <b>Pop out</b> on each phone</sub></td>
+<td width="50%"><img src="docs/assets/screens/devices-light.png" alt="Devices page in the light theme with three phones mirroring and the One window button at the top"><br><sub><b>Devices</b>, light theme: three phones mirroring</sub></td>
+</tr>
+</table>
+
 ### Control many phones at once (Group Control)
 
 1. Mirror two or more phones and open **Group Control**.
@@ -140,7 +147,7 @@ A direction pad works like a joystick: WASD (or the arrow keys) push a finger fr
 <table>
 <tr>
 <td width="50%"><img src="docs/assets/screens/group-control-dark.png" alt="Group Control page with game keys"><br><sub><b>Group Control</b> and <b>Game keys</b></sub></td>
-<td width="50%"><img src="docs/assets/screens/automations-dark.png" alt="Automations page with a Tap picture step"><br><sub><b>Automations</b> with a <b>Tap picture</b> step</sub></td>
+<td width="50%"><img src="docs/assets/screens/automations-dark.png" alt="Automations page with an If picture shown block, an Else branch and the Picture menu of Add a step open"><br><sub><b>Automations</b> with an <b>If picture shown</b> block and the <b>Picture</b> menu</sub></td>
 </tr>
 </table>
 
@@ -153,13 +160,13 @@ A direction pad works like a joystick: WASD (or the arrow keys) push a finger fr
 | Step | What it does |
 | :-- | :-- |
 | **Unlock** | Wakes the phone, swipes up and enters its saved PIN (skipped when already unlocked). |
-| **Website** / **App or game** | Opens a link in Chrome, or an app by package name (**Use Open App** fills it in from the phone). |
+| **Website** / **App or game** | Opens a link in Chrome, or an app by package name (**Use app open on phone** fills it in from the phone). |
 | **Tap text** / **Tap if shown** / **Wait for text** | Finds a button by its visible label, on any screen size. *Tap if shown* skips quietly when it isn't there (pop-ups). |
 | **Tap picture** | For buttons without text (icons, game buttons). **Cut out…** takes a screenshot of the first phone and you drag a box around the button. The step waits up to N seconds for it, then taps its centre, also on phones with other screen sizes, and tries a few other sizes when it isn't found at the usual one. **Skip if not seen** makes it optional. **Match** sets how strict it is (Loose, Normal, Strict), **Check colour** (a red button isn't taken for a green one) and **Look in** (whole screen, a half, or around where the picture was cut out). |
-| **Watch picture (fast)** | For things on screen only briefly (a reward to catch, a button that flashes). Looks for a saved picture many times a second and taps it at once; fastest with the phone's mirror open. **Keep tapping** taps every time it shows until it's been gone for 3 s. Watches for up to an hour; **Stop** ends it at once. Same **Match** menu as Tap picture. |
+| **Watch picture** | For things on screen only briefly (a reward to catch, a button that flashes). Looks for a saved picture many times a second and taps it at once; fastest with the phone's mirror open. **Keep tapping** taps every time it shows until it's been gone for 3 s. Watches for up to an hour; **Stop** ends it at once. Same **Match** menu as Tap picture. |
 | **If picture shown** / **If text shown**, **Else**, **End if** | Runs the steps between **If** and **End if** only on the phones where the picture or text shows (it looks for up to 3 s by default); the steps after **Else** run on the other phones. Adding an **If** adds its **End if**; steps inside are indented. Blocks can sit inside each other. A step no phone reaches is skipped, not failed. |
 | **Wait until picture gone** | Waits until a picture is no longer on screen (a loading circle, a pop-up that closes by itself). |
-| **Tap / Swipe** | At a screen position in % (what **Record** produces). |
+| **Tap screen** / **Swipe screen** | At a screen position in % (what **Record** produces). |
 | **Scroll**, **Type**, **Key**, **Wait**, **Screenshot** | Page or scroll, type text, press Home/Back/Enter/…, pause, save a PNG per phone. |
 
 Drag a step by its handle to move it (into or out of an If too), untick it to turn it off without deleting it (runs skip it and say so), or use **▶** to **Run this step** or **Run from here** while you build. **Undo** / **Redo** (Ctrl+Z, Ctrl+Y) take back any change.
@@ -167,6 +174,13 @@ Drag a step by its handle to move it (into or out of an If too), untick it to tu
 Set **Repeat** (1–20×) and **Run every** (5–60 min) and click **Run on N phones**. A step that isn't set up yet (no picture, no text) says so in red, and the message at the end says how many steps failed. **Export** and **Import** (paste, or **From file…**) share automations as JSON, with the pictures their steps use inside (Import asks before replacing a picture with the same name). **Pictures** shows every saved picture with a small preview, its size and which automations use it; unused ones are marked, and you can rename one (its steps follow) or delete it (to the Recycle Bin). The same automations run from the command line (`mirrorpilot run`) and for AI agents (`run_automation`).
 
 **History** (top right of the Automations page) keeps every run: from the app, its schedule, the command line or an AI agent. Each run shows who started it, when, how long it took, and for each phone whether it passed, the first step that failed and why, and the screenshots it saved (small pictures; click one to open it). Filter by automation, by phone, or only runs that failed. **Run again** runs it on the same phones, **Open folder** shows its screenshots, and **Copy report** copies a short Markdown report. **Clear history** forgets the runs; the screenshots stay. The history keeps the newest runs up to 1 MB (roughly 800 to 1,500 runs, fewer when runs use many phones).
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screens/history-dark.png" alt="Automation History: three runs listed, one selected with each phone marked Passed and the screenshot it saved"><br><sub><b>History</b>: every run, each phone's result and screenshots</sub></td>
+<td width="50%"><img src="docs/assets/screens/pictures-dark.png" alt="Pictures window: four saved pictures with previews, sizes, which automation uses each, and one marked Not used"><br><sub><b>Pictures</b>: what each saved picture is used by</sub></td>
+</tr>
+</table>
 
 <details>
 <summary><strong>Example: an automation as JSON</strong> (what <b>Export</b> gives you)</summary>
@@ -199,7 +213,7 @@ In **Settings › Mirroring**:
 
 | Setting | Effect | Needs |
 | :-- | :-- | :-- |
-| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on without touching the phone's own screen, or show a phone camera. On a second screen, Launch app, screenshots, taps, picture and text steps, Group Control and game keys act on that screen ([details](GUIDE.md#the-second-screen-and-the-rest-of-mirrorpilot)). | scrcpy 3.0+ and Android 10+ (second screen), 2.2+ and Android 12+ (camera) |
+| **Show: Phone screen / Second screen / Camera** | Mirror the screen, open a new virtual display to run apps on without touching the phone's own screen, or show a phone camera. On a second screen, opening apps, screenshots, taps, picture and text steps, Group Control and game keys act on that screen ([details](GUIDE.md#the-second-screen-and-the-rest-of-mirrorpilot)). | scrcpy 3.0+ and Android 10+ (second screen), 2.2+ and Android 12+ (camera) |
 | **Second screen size** / **Camera** | Shown under the matching **Show** choice: the second screen's size (same as the phone, 720p, 1080p, 1440p), or the front or back camera. | scrcpy 3.0+ / 2.2+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate (not every phone can encode it). | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone screen off when you close its mirror. | scrcpy 1.21+ |
@@ -213,8 +227,8 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/screens/settings-light.png" alt="Settings page with mirroring options"><br><sub><b>Settings</b>, light theme</sub></td>
-<td width="50%"><img src="docs/assets/screens/ai-agents-dark.png" alt="AI Agents page with pause banner and permission switches"><br><sub><b>AI Agents</b>: setup, permissions, activity</sub></td>
+<td width="50%"><img src="docs/assets/screens/settings-light.png" alt="Settings page in the light theme: theme, live previews, all phones in one window, and mirroring options"><br><sub><b>Settings</b>, light theme</sub></td>
+<td width="50%"><img src="docs/assets/screens/ai-agents-dark.png" alt="AI Agents page with an Ask me first request from Claude Desktop to run an automation, with Allow, Allow for 5 minutes and Deny"><br><sub><b>AI Agents</b>: an <b>Ask me first</b> request, permissions</sub></td>
 </tr>
 </table>
 
@@ -312,7 +326,7 @@ Add `--serial <serial>` (repeatable) to target specific phones; without it, comm
     "scrcpy_version": "scrcpy 3.3.1 (demo stand-in)",
     "set_aside_files": [],
     "unauthorized_devices": 0,
-    "version": "0.8.0"
+    "version": "0.9.0"
   },
   "ok": true
 }
@@ -477,7 +491,7 @@ Requests (one JSON-RPC message per line on stdin) and the replies, shortened whe
 // → initialize
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"readme-demo","version":"1"}}}
 // ←
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"mirrorpilot","version":"0.8.0"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"mirrorpilot","version":"0.9.0"}}}
 
 // → a "see" tool works while agents are paused
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}
@@ -510,7 +524,7 @@ Everything stays on your PC. The data folder keeps its ADB Mirror name so upgrad
 | Settings, phone nicknames, Wi-Fi addresses, encrypted notes/PINs | `%LOCALAPPDATA%\adb-mirror\config.json` |
 | Automations, and the previous version | `…\adb-mirror\automations.json`, `automations.backup.json` |
 | Copy of automations that 0.7 can read (only while you use steps 0.7 doesn't know, or a step is turned off) | `…\adb-mirror\automations.for-0.7.json` |
-| Tap picture images / game key sets | `…\adb-mirror\pictures\`, `…\adb-mirror\keymaps.json` |
+| Saved pictures (for picture steps) / game key sets | `…\adb-mirror\pictures\`, `…\adb-mirror\keymaps.json` |
 | Agent pause, permissions, activity log | `…\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Ask me first requests and answers (removed once answered) | `…\adb-mirror\agent_approvals\` |
 | Automation run history (newest runs up to 1 MB) | `…\adb-mirror\run-history.jsonl` |
@@ -533,6 +547,8 @@ Everything stays on your PC. The data folder keeps its ADB Mirror name so upgrad
 - A real v0.7.0 `config.json` and `automations.json` load unchanged; this is covered by tests (`tests/fixtures/v0.7.0/`).
 
 > **Going back to 0.7?** ADB Mirror 0.7 can't read the new **Tap picture** step and would replace your whole `automations.json` with its starters. Before running 0.7 again, **Export** your automations, or copy `automations.for-0.7.json` over `automations.json` (it has the picture steps left out).
+
+> **Going back to MirrorPilot 0.8?** 0.8 can't read automations with the new **If** steps or **Wait until picture gone**, and it runs steps you turned off. **Export** your automations first; the [changelog](CHANGELOG.md#090---2026-12-13) lists what else to keep.
 
 ## Uninstall
 
@@ -668,7 +684,7 @@ Every number says how it was measured. Raw data: [`docs/benchmarks/`](docs/bench
 
 scrcpy 5.0.1 decodes on the GPU (D3D11VA) by default, so it uses about two-thirds less CPU but 25–35% more memory. All MirrorPilot switches work with both versions.
 
-**Since v0.8.0 (unreleased; local release builds, 2026-12-12, alternating old and new on the same PC; details in [`docs/maturity/performance.md`](docs/maturity/performance.md), raw: [`2026-12-12-performance-branch.json`](docs/benchmarks/2026-12-12-performance-branch.json)):**
+**New in v0.9.0, compared with v0.8.0 (local release builds, 2026-12-12, alternating old and new on the same PC; details in [`docs/maturity/performance.md`](docs/maturity/performance.md), raw: [`2026-12-12-performance-branch.json`](docs/benchmarks/2026-12-12-performance-branch.json)):**
 
 | Metric | Before | After |
 | :--- | :-: | :-: |
