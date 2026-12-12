@@ -186,31 +186,47 @@ fn pop_out_place(
     gap: i32,
     keep_clear: i32,
 ) -> Area {
-    let (mut cw, mut ch) = (client.0.max(1), client.1.max(1));
-    let room = (
-        (work.width() - frame.0).max(1),
-        (work.height() - frame.1).max(1),
-    );
-    if cw > room.0 || ch > room.1 {
+    // The picture's size when the window may be at most `max_w`×`max_h`, same shape.
+    let fit = |max_w: i32, max_h: i32| {
+        let (cw, ch) = (client.0.max(1), client.1.max(1));
+        let room = ((max_w - frame.0).max(1), (max_h - frame.1).max(1));
+        if cw <= room.0 && ch <= room.1 {
+            return (cw, ch);
+        }
         let k = (room.0 as f64 / cw as f64).min(room.1 as f64 / ch as f64);
-        cw = ((cw as f64 * k).floor() as i32).max(1);
-        ch = ((ch as f64 * k).floor() as i32).max(1);
-    }
-    let (w, h) = (cw + frame.0, ch + frame.1);
-    let fit_y = |y: i32| y.min(work.bottom - h).max(work.top);
+        (
+            ((cw as f64 * k).floor() as i32).max(1),
+            ((ch as f64 * k).floor() as i32).max(1),
+        )
+    };
+    let (cw, ch) = fit(work.width(), work.height());
+    let (mut w, mut h) = (cw + frame.0, ch + frame.1);
     let right_room = work.right - host.right - gap;
     let left_room = host.left - gap - work.left;
     let (x, y) = if w <= right_room {
-        (host.right + gap, fit_y(host.top))
+        (
+            host.right + gap,
+            host.top.min(work.bottom - h).max(work.top),
+        )
     } else if w <= left_room {
-        (host.left - gap - w, fit_y(host.top))
+        (
+            host.left - gap - w,
+            host.top.min(work.bottom - h).max(work.top),
+        )
     } else {
+        // It has to overlap the window: keep its top bar (title, "Put back") in view, even
+        // if that makes the phone smaller, unless that would leave less than half the monitor.
+        let below = host.top.max(work.top) + keep_clear;
+        if work.bottom - below >= work.height() / 2 && h > work.bottom - below {
+            let (cw, ch) = fit(work.width(), work.bottom - below);
+            (w, h) = (cw + frame.0, ch + frame.1);
+        }
         let x = if right_room >= left_room {
             work.right - w
         } else {
             work.left
         };
-        (x, fit_y(host.top.max(work.top) + keep_clear))
+        (x, below.min(work.bottom - h).max(work.top))
     };
     Area {
         left: x,
@@ -904,13 +920,13 @@ mod imp {
         SetParent(d.hwnd, std::ptr::null_mut());
         SetWindowLongPtrW(d.hwnd, GWL_STYLE, d.style);
         SetWindowLongPtrW(d.hwnd, GWL_EXSTYLE, d.exstyle);
-        let mut flags = SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+        let mut flags = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
         if !activate {
             flags |= SWP_NOACTIVATE;
         }
         SetWindowPos(
             d.hwnd,
-            HWND_TOP,
+            std::ptr::null_mut(),
             at.left,
             at.top,
             at.right - at.left,
@@ -919,6 +935,20 @@ mod imp {
         );
         if activate {
             SetForegroundWindow(d.hwnd);
+        } else {
+            // HWND_TOP doesn't lift a window above the one in front (it reports success and
+            // does nothing); making it topmost and then not lifts it without taking the keyboard.
+            for after in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                SetWindowPos(
+                    d.hwnd,
+                    after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
         }
     }
 
@@ -1487,6 +1517,18 @@ mod tests {
         let host = area(0, 0, 1920, 1040);
         let p = pop_out_place(host, WORK, (400, 800), (16, 39), 8, 70);
         assert_eq!(p, area(1920 - 416, 70, 1920, 909));
+        // A phone as tall as the monitor shrinks to stay below the window's top bar.
+        let p = pop_out_place(host, WORK, (480, 1000), (16, 39), 8, 70);
+        assert_eq!((p.top, p.bottom), (70, 1040), "{p:?}");
+        assert!((p.width() - 16) as f32 / (p.height() - 39) as f32 > 0.47);
+        // The roomier side is the left: against the left edge, chips still clear.
+        let host = area(200, 300, 1920, 1040);
+        let p = pop_out_place(host, WORK, (400, 800), (16, 39), 8, 70);
+        assert_eq!(
+            (p.left, p.top, p.bottom),
+            (0, 370, 1040),
+            "below the chips, made smaller to fit: {p:?}"
+        );
         // On a second monitor to the left (negative coordinates) too.
         let work = area(-1280, 0, 0, 1000);
         let p = pop_out_place(area(-1280, 0, 0, 1000), work, (400, 800), (16, 39), 8, 70);
