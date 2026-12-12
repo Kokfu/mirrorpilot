@@ -182,6 +182,8 @@ p, li, dd, figcaption { text-wrap: pretty; }
 }
 .menu svg { width: 18px; height: 18px; flex: none; }
 .menu[aria-expanded="true"] { background: var(--sunken); }
+.menu .i-close, .menu[aria-expanded="true"] .i-open { display: none; }
+.menu[aria-expanded="true"] .i-close { display: block; }
 @media (max-width: 980px) {
   .top .wrap { gap: 12px; }
   .top .get { margin-left: auto; min-height: 44px; }
@@ -201,7 +203,7 @@ p, li, dd, figcaption { text-wrap: pretty; }
   .js .nav.open a { padding: 12px 0; font-size: 1.0625rem; border-top: 1px solid var(--line); color: var(--text); }
   .js .nav.open a:first-child { border-top: 0; }
   .nav .gh-in-menu { display: block; }
-  .nav a[aria-current="true"] { text-decoration: none; }
+  .js .nav.open a[aria-current="true"] { text-decoration: none; color: var(--link); font-weight: 650; }
 }
 @media (max-width: 430px) {
   .menu { padding: 0 12px; }
@@ -290,17 +292,18 @@ p, li, dd, figcaption { text-wrap: pretty; }
   margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--tile-line);
   font-size: .875rem;
 }
-.tile .alt p { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.tile .alt p { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.tile .alt a { display: inline-block; padding: 6px 0; }
 .tile .alt a, .tile .warn a, .tile .on-phone a { color: var(--tile-text); }
-.tile p.warn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--chip-bg); }
+.tile p.warn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--tile-code); }
 .tile p.warn strong { color: var(--tile-text); }
-.tile .on-phone { display: none; margin-top: 6px; }
+.tile .on-phone { display: none; margin: 2px 0 12px; }
 @media (hover: none) and (pointer: coarse) { .tile .on-phone { display: block; } }
 .share {
   font: inherit; font-size: .875rem; font-weight: 650;
   color: var(--tile-text); background: none;
   border: 1px solid var(--tile-muted); border-radius: 8px;
-  padding: 0 12px; min-height: 40px; margin-top: 8px; cursor: pointer;
+  padding: 0 14px; min-height: 44px; margin-top: 10px; cursor: pointer;
 }
 .share[hidden] { display: none; }
 .tile:target { animation: called 1.4s var(--ease); }
@@ -348,6 +351,8 @@ p, li, dd, figcaption { text-wrap: pretty; }
 
 .shot { margin: 0; justify-self: start; width: fit-content; max-width: 100%; }
 .shot .window img { width: auto; max-width: 100%; }
+/* Crops that cut through a row of the app fade out at the right instead of ending mid-word. */
+.shot.fade-r img { -webkit-mask-image: linear-gradient(to right, #000 86%, transparent); mask-image: linear-gradient(to right, #000 86%, transparent); }
 /* The Group Control picture only exists in the light theme; take the glare off it on dark pages. */
 @media (prefers-color-scheme: dark) { .shot.light-only img { filter: brightness(.88); } }
 
@@ -391,7 +396,7 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
 @media (max-width: 700px) { .spec > div { grid-template-columns: minmax(0, 1fr); } }
 
 /* AI agents band */
-.band { background: var(--band); color: var(--band-text); }
+.band { background: var(--band); color: var(--band-text); border-top: 1px solid var(--band-line); border-bottom: 1px solid var(--band-line); }
 .band .head p, .band p, .band li, .band dd { color: var(--band-muted); }
 .band h2, .band h3, .band b, .band strong, .band dt { color: var(--band-text); }
 .band a { color: var(--band-link); }
@@ -429,7 +434,8 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
 }
 .snippet .copy { position: absolute; top: 10px; right: 10px; background: var(--band); }
 @media (max-width: 560px) { .snippet pre { padding: 56px 14px 14px; font-size: .8125rem; } }
-.tools { margin: 28px 0 0; }
+.tools-head { margin-top: 32px; }
+.tools { margin: 12px 0 0; }
 .tools > div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 4px 16px; padding: 10px 0; border-top: 1px solid var(--band-line); font-size: .9375rem; }
 .tools > div:last-child { border-bottom: 1px solid var(--band-line); }
 .tools dt { font-weight: 650; }
@@ -633,7 +639,7 @@ footer p + p { margin-top: 8px; }
     </nav>
     <a class="get" href="#get"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>Download</a>
     <a class="gh" href="https://github.com/Kokfu/mirrorpilot">GitHub</a>
-    <button class="menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
+    <button class="menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><svg class="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg><span>Menu</span></button>
   </div>
 </header>
 
@@ -657,15 +663,15 @@ footer p + p { margin-top: 8px; }
           <ol>
             <li>
               <strong>Download the zip</strong>
+              <div class="on-phone">
+                <p>On a phone? MirrorPilot runs on a Windows PC, so open this page there to download it.</p>
+                <button class="share" type="button" hidden>Send this page to my PC</button>
+              </div>
               <a class="dl" href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
                 Download for Windows
               </a>
               <p>3.7 MiB · Windows 10 or 11, 64-bit</p>
-              <div class="on-phone">
-                <p>On a phone? MirrorPilot runs on a Windows PC, so open this page there to download it.</p>
-                <button class="share" type="button" hidden>Send this page to my PC</button>
-              </div>
             </li>
             <li>
               <strong>Unzip it</strong>
@@ -687,7 +693,7 @@ footer p + p { margin-top: 8px; }
             <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/all-phones-dark.png" controls muted loop playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot, no sound"></video>
             <button class="play" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"/></svg>Play the 32-second demo</button>
           </div>
-          <figcaption><b>32 seconds, no sound:</b> mirror three phones in one window, run an automation with an If block, allow an AI agent's request with Ask me first, then see the run in History. The real app, with three made-up demo phones.</figcaption>
+          <figcaption><b>32 seconds, no sound:</b> mirror three phones at once, run an automation that checks what's on each screen, approve a request from an AI app, then look back at the run. The real app, with three made-up demo phones.</figcaption>
         </figure>
       </div>
     </div>
@@ -704,7 +710,7 @@ footer p + p { margin-top: 8px; }
         <div>
           <h3>Every phone in one list</h3>
           <p>USB and Wi-Fi, mixed brands and screen sizes, each with battery, nickname, an encrypted PIN for <b>Unlock</b> and a one-click <b>Mirror</b>.</p>
-          <p>Show every mirror live side by side in <b>One window</b>, or give each phone its own window and let <b>Tile windows</b> line them up. Drop an APK on MirrorPilot to install it on the selected phones, or any other file to copy it to them.</p>
+          <p>Show every mirror live side by side in <b>One window</b>, or give each phone its own window and let <b>Tile windows</b> line them up. Drop an app file (APK) on MirrorPilot to install it on the selected phones, or any other file to copy it to them. We've measured up to three phones at once; <a href="#faq-many">planning for more</a>.</p>
         </div>
         <figure class="shot">
           <div class="window">
@@ -722,7 +728,7 @@ footer p + p { margin-top: 8px; }
           <p>Tick the phones and click <b>Start controlling together</b>. Taps, swipes, scrolling and typing in one mirror window are repeated on the others, scaled to each screen: 26–39 ms on average per tap over Wi-Fi in our tests on three phones.</p>
           <p>Quick keys and <i>tap a button by its text</i> work on every phone in the group, mirrored or not.</p>
         </div>
-        <figure class="shot light-only">
+        <figure class="shot light-only fade-r">
           <div class="window">
             <img src="assets/screens/crop-group-light.png" width="660" height="348" loading="lazy" alt="Part of the Group Control page: Test phone A, Test phone B and Bench phone ticked under Phones in the group; quick keys for Unlock, Wake, Home, Back and Recent apps; and a box to tap a button by its text on all phones.">
           </div>
@@ -735,7 +741,7 @@ footer p + p { margin-top: 8px; }
           <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap text</i>, <i>Wait for text</i>, <i>Type</i> and <i>Screenshot</i>, or press <b>Record</b> and use a phone. <b>Tap picture</b> finds a button that has no text by its look, and <b>If picture shown</b> or <b>If text shown</b>, with an optional <b>Else</b>, lets each phone take its own path.</p>
           <p>Run it on any set of phones, up to 20 times or every 5–60 minutes. <b>History</b> keeps every run, with each phone's result and the first step that failed.</p>
         </div>
-        <figure class="shot">
+        <figure class="shot fade-r">
           <div class="window">
             <picture>
               <source srcset="assets/screens/crop-automations-dark.png" media="(prefers-color-scheme: dark)">
@@ -782,20 +788,20 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
       </div>
       <div class="agents">
         <div class="charge">
-          <span class="status">Agents paused</span>
+          <span class="status">Agents start paused</span>
           <h3>You stay in charge</h3>
           <figure class="shot">
             <div class="window">
               <picture>
                 <source srcset="assets/screens/crop-approval-dark.png" media="(prefers-color-scheme: dark)">
-                <img src="assets/screens/crop-approval-light.png" width="490" height="176" loading="lazy" alt="An Ask me first request: Claude Desktop wants to run an automation called Back to the home screen, on every phone it may use, with Allow, Allow for 5 minutes and Deny buttons. No answer means no.">
+                <img src="assets/screens/crop-approval-light.png" width="478" height="164" loading="lazy" alt="An Ask me first request: Claude Desktop wants to run an automation called Back to the home screen, on every phone it may use, with Allow, Allow for 5 minutes and Deny buttons. No answer means no.">
               </picture>
             </div>
           </figure>
           <ul>
             <li><b>Paused by default.</b> On a new install, agents can look (list phones, screenshots, screen contents, logs) but every tap, key, install or automation is refused until you click <b>Let agents continue</b>.</li>
             <li><b>Ask me first.</b> Turn it on and MirrorPilot asks you before an agent acts: before every action, or only to control phones, install apps and run automations, or open links and apps. <b>Allow</b>, <b>Deny</b> or <b>Allow for 5 minutes</b>; no answer means no.</li>
-            <li><b>Take over, any time.</b> The button is always in the left rail. One click pauses agents again, and you carry on by hand.</li>
+            <li><b>Take over, any time.</b> A <b>Take over</b> button is always in the app's sidebar. One click pauses agents again, and you carry on by hand.</li>
             <li><b>Limits and a log.</b> Switches for controlling phones and for installing apps and running automations, an optional list of the only phones agents may touch, and a log of every action. Typed text is logged only as its length.</li>
           </ul>
         </div>
@@ -811,7 +817,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
           <details class="more">
             <summary>Or set it up by hand</summary>
             <div class="in">
-              <p>With <code>mirrorpilot</code> on your PATH (the installer adds it):</p>
+              <p>These use the <code>mirrorpilot</code> command, which <code>install.ps1</code> puts on your PATH. Running from the unzipped folder instead? Put the full path to <code>mirrorpilot.exe</code> as the command, or use the app's <b>Copy</b> button, which fills it in.</p>
               <div class="tabs" role="tablist" aria-label="AI app" data-tabs="agents" hidden>
                 <button role="tab" id="at-claude" aria-controls="ap-claude">Claude Desktop</button>
                 <button role="tab" id="at-cc" aria-controls="ap-cc">Claude Code</button>
@@ -866,13 +872,13 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
             </div>
           </details>
 
-          <h3 class="visually-hidden">The 22 tools</h3>
+          <h3 class="tools-head">What an agent can do: 22 tools</h3>
           <dl class="tools">
             <div><dt>See</dt><dd>List devices, status, screenshots, screen contents, current app, logs, automations and their past runs, saved pictures.</dd></div>
             <div><dt>Control</dt><dd>Mirror, unlock, tap by text or position, scroll, type, keys, open a link or app.</dd></div>
             <div><dt>Install and run</dt><dd>Install an APK, run an automation.</dd></div>
           </dl>
-          <p class="note">22 tools in all. The <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> covers each one and every agent setting.</p>
+          <p class="note">The <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> covers each tool and every agent setting.</p>
         </div>
       </div>
     </div>
@@ -933,7 +939,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
     <div class="wrap">
       <div class="head">
         <h2>How it compares</h2>
-        <p>All four use scrcpy to show and control the phone. MirrorPilot adds a device list, Group Control, automations and a supervised AI-agent connection around it. Features come from each project's own README, checked on 11 December 2026.</p>
+        <p>All four use scrcpy, the free open-source tool that shows and controls an Android phone from a computer. MirrorPilot adds a device list, Group Control, automations and a supervised AI-agent connection around it. Features come from each project's own README, checked on 11 December 2026.</p>
       </div>
       <div class="after">
         <div>
@@ -1006,7 +1012,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
         <div class="group">
           <h3>Using it</h3>
           <details><summary>Can I use Wi-Fi instead of a cable?</summary><p>Yes. Plug in once and choose <b>Switch to Wi-Fi</b> on the phone's card, then unplug. On Android 11 and newer you can skip the cable: <b>Add device › Pair with code</b>, using the code from the phone's <i>Wireless debugging</i> screen.</p></details>
-          <details><summary>How many phones can I run at once?</summary><p>We measured up to three. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, and about 4 Mbit/s of Wi-Fi each. For big benches use powered USB hubs or 5 GHz Wi-Fi, lower the size in Settings, or run automations without mirror windows from the command line.</p></details>
+          <details id="faq-many"><summary>How many phones can I run at once?</summary><p>We measured up to three. As an estimate, plan on about 70 MiB for the app and adb plus 50–85 MiB per mirrored phone, and about 4 Mbit/s of Wi-Fi each. For big benches use powered USB hubs or 5 GHz Wi-Fi, lower the size in Settings, or run automations without mirror windows from the command line.</p></details>
           <details><summary>Can an AI agent do something I didn't allow?</summary><p>Not through MirrorPilot: while agents are paused, every action is refused, and when they're allowed they're limited by the switches on the AI Agents page. If you find a way around that, please <a href="https://github.com/Kokfu/mirrorpilot/blob/main/SECURITY.md">report it privately</a>.</p></details>
           <details><summary>I used ADB Mirror before. What changes?</summary><p>Only the name. MirrorPilot reads the same data folder, so phone names, saved PINs and automations carry over, and the <code>adb-mirror</code> command keeps working. Run the new <code>install.ps1</code> to replace the old program.</p></details>
         </div>
@@ -1162,6 +1168,15 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
       panels[j].tabIndex = 0;
     });
   });
+
+  // The comparison is a keyboard-scrollable region only while it actually scrolls (on phones it becomes cards).
+  var tw = document.querySelector('.table-wrap');
+  if (tw) {
+    var fit = function () {
+      if (tw.scrollWidth > tw.clientWidth + 1) tw.setAttribute('tabindex', '0'); else tw.removeAttribute('tabindex');
+    };
+    fit(); window.addEventListener('resize', fit);
+  }
 
   // A link to a question opens its answer.
   function openTarget(id) {
