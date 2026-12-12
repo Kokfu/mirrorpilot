@@ -132,6 +132,7 @@ p code, li > code, td code, summary code {
   padding: .1em .35em;
   white-space: nowrap;
 }
+kbd { background: var(--sunken); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: .05em .35em; color: var(--text); white-space: nowrap; }
 h1, h2, h3 { margin: 0; font-weight: 720; text-wrap: balance; }
 h2 {
   font-size: clamp(1.9rem, 1.25rem + 2.2vw, 3rem);
@@ -235,6 +236,8 @@ p, li, dd, figcaption { text-wrap: pretty; }
 .demo { grid-area: demo; margin: 0; }
 .lead { font-size: clamp(1.125rem, 1rem + .45vw, 1.3125rem); line-height: 1.55; max-width: 34em; }
 .lead b { font-weight: 650; }
+.for { margin-top: 14px; color: var(--muted); max-width: 36em; }
+.for b { color: var(--text); font-weight: 650; }
 .facts { display: grid; grid-template-columns: repeat(2, max-content); gap: 8px 28px; margin: 24px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .9375rem; }
 .facts li { display: flex; align-items: center; gap: 8px; }
 .facts li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--yes); flex: none; }
@@ -351,6 +354,17 @@ p, li, dd, figcaption { text-wrap: pretty; }
 
 .shot { margin: 0; justify-self: start; width: fit-content; max-width: 100%; }
 .shot .window img { width: auto; max-width: 100%; }
+.shot.phone { max-width: 220px; }
+@media (max-width: 600px) { .shot.phone { max-width: 170px; } }
+.shot.phone .window { border-radius: 10px; }
+.swipe-hint { margin-top: 8px; color: var(--muted); font-size: .875rem; }
+.band .swipe-hint { color: var(--band-muted); }
+@media (max-width: 600px) {
+  /* Phones: show app pictures at 72 % of real size so their text stays readable; wider ones scroll sideways. */
+  .shot:not(.phone) { width: 100%; }
+  .shot:not(.phone) .window { overflow-x: auto; overscroll-behavior-x: contain; }
+  .shot:not(.phone) .window img { max-width: none; width: max(100%, calc(var(--w) * .72px)); }
+}
 /* Crops that cut through a row of the app fade out at the right instead of ending mid-word. */
 .shot.fade-r img { -webkit-mask-image: linear-gradient(to right, #000 86%, transparent); mask-image: linear-gradient(to right, #000 86%, transparent); }
 /* The Group Control picture only exists in the light theme; take the glare off it on dark pages. */
@@ -405,7 +419,7 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
 .band .window { border-color: var(--band-line); background: var(--band-code); }
 .ask { margin-top: 18px; color: var(--band-text) !important; font-size: 1.0625rem; }
 .ask q { font-style: italic; }
-.agents { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(36px, 5vw, 72px); align-items: start; }
+.agents { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: clamp(36px, 5vw, 72px); align-items: start; }
 .charge .shot { margin: 16px 0 6px; }
 .charge h3 { margin: 16px 0 0; }
 .charge ul { margin: 0; padding: 0; list-style: none; }
@@ -472,7 +486,7 @@ section { padding: clamp(64px, 9vw, 112px) 0; }
 }
 .tabs[hidden] { display: none; }
 .tabs button {
-  font: inherit; font-size: .9375rem; font-weight: 550;
+  font: inherit; font-size: .9375rem; font-weight: 550; white-space: nowrap;
   color: var(--muted); background: none; border: 0; border-radius: 9px;
   padding: 8px 14px; cursor: pointer;
   transition: background-color .2s var(--ease), color .2s var(--ease);
@@ -561,6 +575,15 @@ table.cmp { width: 100%; min-width: 720px; border-collapse: collapse; font-size:
     color: var(--text); font-weight: 600; font-size: .875rem;
   }
 }
+.all-rows {
+  display: none; width: 100%; margin-top: 10px; min-height: 48px;
+  font: inherit; font-weight: 650; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; cursor: pointer;
+}
+@media (max-width: 700px) {
+  .js .cmp:not(.all) tr.minor { display: none; }
+  .js .all-rows:not([hidden]) { display: block; }
+}
 .after { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(28px, 4vw, 56px); margin-bottom: clamp(36px, 4.5vw, 52px); }
 .after h3 { margin-bottom: 10px; }
 .after ul { margin: 0; padding-left: 1.1em; color: var(--muted); }
@@ -587,6 +610,26 @@ table.cmp { width: 100%; min-width: 720px; border-collapse: collapse; font-size:
 .faq .a .cmd { margin: 12px 0; border: 1px solid var(--line); }
 .faq .a .cmd code { white-space: pre-wrap; overflow-wrap: break-word; }
 .nw { white-space: nowrap; }
+/* A sketch of the SmartScreen dialog: where to click, in two steps. */
+.ss { display: flex; align-items: center; gap: 12px; margin: 16px 0; flex-wrap: wrap; }
+.ss-box {
+  position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 7px;
+  width: 15.5rem; max-width: 100%; padding: 14px 16px 12px;
+  background: #0F4C8A; color: #FFFFFF; border-radius: 6px; font-size: .8125rem; line-height: 1.3;
+}
+.ss-title { font-size: .9375rem; font-weight: 650; }
+.ss-line { display: block; width: 100%; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .35); }
+.ss-line.short { width: 60%; }
+.ss-link { text-decoration: underline; font-weight: 650; padding: 1px 4px; margin-left: -4px; border-radius: 4px; outline: 2px solid #FFC83D; outline-offset: 1px; }
+.ss-btns { display: flex; gap: 6px; align-self: flex-end; }
+.ss-btn { align-self: flex-end; padding: 4px 12px; border: 1px solid rgba(255, 255, 255, .7); font-weight: 600; }
+.ss-btn.hl { outline: 2px solid #FFC83D; outline-offset: 2px; }
+.ss-n {
+  position: absolute; top: -10px; left: -10px; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; background: #FFC83D; color: #0E1525; font-weight: 700; font-size: .8125rem;
+}
+.ss-arrow { width: 24px; height: 24px; color: var(--muted); flex: none; }
+@media (max-width: 600px) { .ss { flex-direction: column; align-items: flex-start; } .ss-arrow { transform: rotate(90deg); margin-left: 6px; } }
 
 /* Closing download */
 .again { padding: clamp(56px, 7vw, 88px) 0; }
@@ -649,7 +692,8 @@ footer p + p { margin-top: 8px; }
       <div class="hero-grid">
         <div class="pitch">
           <h1>See, control and automate your Android phones from&nbsp;Windows.</h1>
-          <p class="lead">A <b>small, free Windows app</b> for one Android phone or a whole bench of them. Mirror their screens, use them with your mouse and keyboard, tap all of them at once, run automations without writing code, and let AI apps like Claude help, <b>only when you allow it</b>.</p>
+          <p class="lead">A <b>small, free Windows app</b> for one Android phone or many. Use them with your mouse and keyboard, tap all of them at once, automate them without code, and let AI apps like Claude help, <b>only when you allow it</b>.</p>
+          <p class="for"><b>Made for</b> testing an app on several phones, running the same routine on many phones, and letting an AI app use a phone while you watch.</p>
           <ul class="facts">
             <li>Free and open source (MIT)</li>
             <li>No account, no telemetry</li>
@@ -684,7 +728,7 @@ footer p + p { margin-top: 8px; }
             </li>
           </ol>
           <div class="alt">
-            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes and checksum</a> <a href="#start">System requirements</a> <a href="#connect">AI app setup</a></p>
+            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes</a> <a href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip.sha256">SHA-256 file</a> <a href="#start">System requirements</a> <a href="#connect">AI app setup</a></p>
           </div>
         </aside>
 
@@ -708,15 +752,28 @@ footer p + p { margin-top: 8px; }
 
       <article class="feat">
         <div>
+          <h3>Your phone, in a window on your PC</h3>
+          <p>Click <b>Mirror</b> and the phone's screen opens on your PC. Tap and swipe with the mouse, type with the keyboard, right-click for Back and middle-click for Home. <kbd>Ctrl</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> share the clipboard.</p>
+          <p>Over USB or Wi-Fi, with nothing installed on the phone.</p>
+        </div>
+        <figure class="shot phone">
+          <div class="window">
+            <img src="assets/screens/crop-mirror-dark.png" width="307" height="721" loading="lazy" alt="A mirror window titled Test phone A, showing the phone's home screen with its clock, app icons and search bar, battery at 82% and a Pop out button.">
+          </div>
+        </figure>
+      </article>
+
+      <article class="feat">
+        <div>
           <h3>Every phone in one list</h3>
-          <p>USB and Wi-Fi, mixed brands and screen sizes, each with battery, nickname, an encrypted PIN for <b>Unlock</b> and a one-click <b>Mirror</b>.</p>
-          <p>Show every mirror live side by side in <b>One window</b>, or give each phone its own window and let <b>Tile windows</b> line them up. Drop an app file (APK) on MirrorPilot to install it on the selected phones, or any other file to copy it to them. We've measured up to three phones at once; <a href="#faq-many">planning for more</a>.</p>
+          <p>USB and Wi-Fi, mixed brands and screen sizes, each with its battery, a nickname and a one-click <b>Mirror</b>. Show every mirror side by side in <b>One window</b>, or each in its own.</p>
+          <p>Drop an app file (APK) on MirrorPilot to install it on the selected phones. We've measured up to three phones at once; <a href="#faq-many">planning for more</a>.</p>
         </div>
         <figure class="shot">
           <div class="window">
             <picture>
               <source srcset="assets/screens/crop-devices-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/crop-devices-light.png" width="689" height="290" loading="lazy" alt="Part of the Devices page: 3 phones online, 1 on USB and 2 on Wi-Fi, all 3 mirroring. Cards for Test phone A and Test phone B show the model, Android version, Mirroring, Wi-Fi, battery level and a Stop button.">
+              <img src="assets/screens/crop-devices-light.png" style="--w:689" width="689" height="290" loading="lazy" alt="Part of the Devices page: 3 phones online, 1 on USB and 2 on Wi-Fi, all 3 mirroring. Cards for Test phone A and Test phone B show the model, Android version, Mirroring, Wi-Fi, battery level and a Stop button.">
             </picture>
           </div>
         </figure>
@@ -725,12 +782,12 @@ footer p + p { margin-top: 8px; }
       <article class="feat">
         <div>
           <h3>Group Control: one tap, every phone</h3>
-          <p>Tick the phones and click <b>Start controlling together</b>. Taps, swipes, scrolling and typing in one mirror window are repeated on the others, scaled to each screen: 26–39 ms on average per tap over Wi-Fi in our tests on three phones.</p>
-          <p>Quick keys and <i>tap a button by its text</i> work on every phone in the group, mirrored or not.</p>
+          <p>Tick the phones and start controlling them together: taps, swipes, scrolling and typing in one mirror window happen on all of them, scaled to each screen. 26–39 ms on average per tap over Wi-Fi in our tests on three phones.</p>
+          <p>Quick keys such as Home and Back, and <i>tap a button by its text</i>, work on the whole group too.</p>
         </div>
         <figure class="shot light-only fade-r">
           <div class="window">
-            <img src="assets/screens/crop-group-light.png" width="660" height="348" loading="lazy" alt="Part of the Group Control page: Test phone A, Test phone B and Bench phone ticked under Phones in the group; quick keys for Unlock, Wake, Home, Back and Recent apps; and a box to tap a button by its text on all phones.">
+            <img src="assets/screens/crop-group-light.png" style="--w:660" width="660" height="348" loading="lazy" alt="Part of the Group Control page: Test phone A, Test phone B and Bench phone ticked under Phones in the group; quick keys for Unlock, Wake, Home, Back and Recent apps; and a box to tap a button by its text on all phones.">
           </div>
         </figure>
       </article>
@@ -738,14 +795,14 @@ footer p + p { margin-top: 8px; }
       <article class="feat">
         <div>
           <h3>Automations without code</h3>
-          <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap text</i>, <i>Wait for text</i>, <i>Type</i> and <i>Screenshot</i>, or press <b>Record</b> and use a phone. <b>Tap picture</b> finds a button that has no text by its look, and <b>If picture shown</b> or <b>If text shown</b>, with an optional <b>Else</b>, lets each phone take its own path.</p>
-          <p>Run it on any set of phones, up to 20 times or every 5–60 minutes. <b>History</b> keeps every run, with each phone's result and the first step that failed.</p>
+          <p>Build a routine from plain steps such as <i>Unlock</i>, <i>Open app</i>, <i>Tap text</i> and <i>Wait for text</i>, or press <b>Record</b> and use a phone. Steps can find a button by its picture, and <i>If … Else</i> lets each phone take its own path.</p>
+          <p>Run it on any phones, up to 20 times or every 5–60 minutes, and see how each phone did in <b>History</b>.</p>
         </div>
         <figure class="shot fade-r">
           <div class="window">
             <picture>
               <source srcset="assets/screens/crop-automations-dark.png" media="(prefers-color-scheme: dark)">
-              <img src="assets/screens/crop-automations-light.png" width="610" height="334" loading="lazy" alt="Part of the Automations page: numbered steps Unlock, App or game, Tap if shown, If picture shown and Tap picture, with the Picture menu of Add a step open, offering Tap picture, Watch picture, If picture shown and Wait until picture gone.">
+              <img src="assets/screens/crop-automations-light.png" style="--w:610" width="610" height="334" loading="lazy" alt="Part of the Automations page: numbered steps Unlock, App or game, Tap if shown, If picture shown and Tap picture, with the Picture menu of Add a step open, offering Tap picture, Watch picture, If picture shown and Wait until picture gone.">
             </picture>
           </div>
         </figure>
@@ -756,11 +813,11 @@ footer p + p { margin-top: 8px; }
         <dl class="spec">
           <div>
             <dt>Game keys</dt>
-            <dd><p>A PC key taps, holds, swipes or turbo-taps a spot on the phone, and WASD or the arrow keys steer a direction pad. Place the keys on a screenshot of the phone and keep several layouts as key sets; with Group Control on, the whole group follows. The switch starts off each time the app opens, so typing is never taken over by surprise.</p></dd>
+            <dd><p>PC keys tap, hold, swipe or turbo-tap spots on the phone, and WASD or the arrow keys steer a direction pad. Keep several layouts; with Group Control on, the whole group follows.</p></dd>
           </div>
           <div>
             <dt>Camera and second screen</dt>
-            <dd><p>Show a phone's camera, or a new virtual display to run apps on without touching the phone's own screen. Taps, automations, Group Control and game keys work on the second screen too. The camera needs scrcpy 2.2 or newer and the second screen 3.0 or newer; Settings shows your version.</p></dd>
+            <dd><p>Show a phone's camera, or a second screen to run apps on without touching the phone's own one. Both need a recent scrcpy; Settings tells you if yours is too old.</p></dd>
           </div>
           <div>
             <dt>A command line for scripts</dt>
@@ -772,7 +829,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
           </div>
           <div>
             <dt>Private and small</dt>
-            <dd><p>No account and no telemetry: it only talks to your phones through adb on your PC. PINs are encrypted by Windows (DPAPI). About 7.3 MiB of programs and 42–47 MiB of memory when idle (<a href="https://github.com/Kokfu/mirrorpilot/tree/main/docs/benchmarks">measured</a>). Native Rust, no browser engine inside. MIT licence, no paid tier.</p></dd>
+            <dd><p>No account and no telemetry: it only talks to your phones, through Android's debugging connection (adb) on your PC. Saved PINs are encrypted by Windows. About 7.3 MiB of programs and 42–47 MiB of memory when idle (<a href="https://github.com/Kokfu/mirrorpilot/tree/main/docs/benchmarks">measured</a>), with no browser engine inside. MIT licence, no paid tier.</p></dd>
           </div>
         </dl>
       </div>
@@ -794,7 +851,7 @@ mirrorpilot run "Morning app check" --json</code></pre></dd>
             <div class="window">
               <picture>
                 <source srcset="assets/screens/crop-approval-dark.png" media="(prefers-color-scheme: dark)">
-                <img src="assets/screens/crop-approval-light.png" width="478" height="164" loading="lazy" alt="An Ask me first request: Claude Desktop wants to run an automation called Back to the home screen, on every phone it may use, with Allow, Allow for 5 minutes and Deny buttons. No answer means no.">
+                <img src="assets/screens/crop-approval-light.png" style="--w:478" width="478" height="164" loading="lazy" alt="An Ask me first request: Claude Desktop wants to run an automation called Back to the home screen, on every phone it may use, with Allow, Allow for 5 minutes and Deny buttons. No answer means no.">
               </picture>
             </div>
           </figure>
@@ -897,14 +954,15 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
             <li><b>A Windows 10 or 11 PC</b> (64-bit).</li>
             <li><b>An Android 5 or newer phone</b> with USB debugging on. The setup guide shows where the switch is for Xiaomi, Samsung, OPPO, Huawei, Pixel and others.</li>
             <li><b>A USB cable</b> for the first connection, or Wi-Fi pairing on Android 11 and newer.</li>
-            <li><b>The free phone tools</b> <code>adb</code> and <code>scrcpy</code>. The setup guide installs them for you, or run:
+            <li><b>The free phone tools</b> <code>adb</code> (Android's own connection tool) and <code>scrcpy</code> (the mirroring tool). The setup guide installs them for you, or run:
               <div class="cmd"><code id="c-tools">winget install Genymobile.scrcpy Google.PlatformTools</code><button class="copy" type="button" data-copy="c-tools">Copy</button></div>
             </li>
           </ul>
+          <p class="note stuck">Stuck? <a href="#faq-detect">Phone doesn't appear or says "unauthorized"</a> · <a href="#faq-xiaomi">Taps don't work on Xiaomi</a> · <a href="#faq-black">Black screen when locked</a></p>
         </div>
         <figure class="shot">
           <div class="window">
-            <img src="assets/screens/crop-setup-dark.png" width="792" height="484" loading="lazy" alt="The setup guide, step 2 of 4: Let your computer talk to your phone, with tabs for Xiaomi / Redmi, Samsung, OPPO / OnePlus, Huawei / Honor and others, and three illustrated steps to turn on USB debugging.">
+            <img src="assets/screens/crop-setup-dark.png" style="--w:792" width="792" height="484" loading="lazy" alt="The setup guide, step 2 of 4: Let your computer talk to your phone, with tabs for Xiaomi / Redmi, Samsung, OPPO / OnePlus, Huawei / Honor and others, and three illustrated steps to turn on USB debugging.">
           </div>
           <figcaption><b>The setup guide:</b> get the phone tools, allow USB debugging (with tips per brand), connect, and see your screen. It moves on by itself when your phone appears.</figcaption>
         </figure>
@@ -962,26 +1020,27 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
         </div>
       </div>
       <div class="table-wrap" role="region" aria-label="Comparison table" tabindex="0">
-        <table class="cmp">
+        <table class="cmp" id="cmp">
           <thead>
             <tr><td></td><th scope="col" class="us">MirrorPilot</th><th scope="col">scrcpy</th><th scope="col">QtScrcpy</th><th scope="col">Escrcpy</th></tr>
           </thead>
           <tbody>
             <tr><th scope="row">Runs on</th><td class="us" data-label="MirrorPilot">Windows (x64)</td><td data-label="scrcpy">Windows, macOS, Linux</td><td data-label="QtScrcpy">Windows, macOS, Linux</td><td data-label="Escrcpy">Windows, macOS, Linux</td></tr>
-            <tr><th scope="row">Built with</th><td class="us" data-label="MirrorPilot">Rust, native</td><td data-label="scrcpy">C / SDL</td><td data-label="QtScrcpy">C++ / Qt</td><td data-label="Escrcpy">Electron</td></tr>
+            <tr class="minor"><th scope="row">Built with</th><td class="us" data-label="MirrorPilot">Rust, native</td><td data-label="scrcpy">C / SDL</td><td data-label="QtScrcpy">C++ / Qt</td><td data-label="Escrcpy">Electron</td></tr>
             <tr><th scope="row">Windows download</th><td class="us" data-label="MirrorPilot">3.7 MiB, plus scrcpy</td><td data-label="scrcpy">10.7 MiB</td><td data-label="QtScrcpy">30.9 MiB</td><td data-label="Escrcpy">116–162 MiB</td></tr>
             <tr><th scope="row">Group Control</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
-            <tr><th scope="row">All phones in one window</th><td class="us y" data-label="MirrorPilot">Yes, or a window each</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
-            <tr><th scope="row">Game key mapping</th><td class="us y" data-label="MirrorPilot">Yes: tap, hold, swipe, direction pad, turbo</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr class="minor"><th scope="row">All phones in one window</th><td class="us y" data-label="MirrorPilot">Yes, or a window each</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr class="minor"><th scope="row">Game key mapping</th><td class="us y" data-label="MirrorPilot">Yes: tap, hold, swipe, direction pad, turbo</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
             <tr><th scope="row">No-code automations</th><td class="us y" data-label="MirrorPilot">Yes: steps, If / Else, recorder, schedule, run history</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes: visual workflows</td></tr>
-            <tr><th scope="row">Find and tap by image</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
-            <tr><th scope="row">Camera / virtual display</th><td class="us y" data-label="MirrorPilot">Yes</td><td class="y" data-label="scrcpy">Yes</td><td data-label="QtScrcpy">Not listed</td><td data-label="Escrcpy">Not listed</td></tr>
+            <tr class="minor"><th scope="row">Find and tap by image</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
+            <tr class="minor"><th scope="row">Camera / virtual display</th><td class="us y" data-label="MirrorPilot">Yes</td><td class="y" data-label="scrcpy">Yes</td><td data-label="QtScrcpy">Not listed</td><td data-label="Escrcpy">Not listed</td></tr>
             <tr><th scope="row">AI agents (MCP)</th><td class="us y" data-label="MirrorPilot">Built-in server: 22 tools, paused by default, Ask me first, permissions, log</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">In-app copilot built on MCP</td></tr>
-            <tr><th scope="row">Command line with JSON</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">Flags, no JSON</td><td data-label="QtScrcpy">No</td><td data-label="Escrcpy">No</td></tr>
+            <tr class="minor"><th scope="row">Command line with JSON</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">Flags, no JSON</td><td data-label="QtScrcpy">No</td><td data-label="Escrcpy">No</td></tr>
             <tr><th scope="row">Licence</th><td class="us" data-label="MirrorPilot">MIT, all free</td><td data-label="scrcpy">Apache-2.0</td><td data-label="QtScrcpy">Apache-2.0</td><td data-label="Escrcpy">Apache-2.0, some features paid</td></tr>
           </tbody>
         </table>
       </div>
+      <button class="all-rows" type="button" aria-expanded="false" aria-controls="cmp" hidden>Show all 12 rows</button>
       <p class="note">Download sizes are each project's official Windows x64 release file, as listed by the GitHub Releases API on 11 December 2026; we didn't download or measure them. Only MirrorPilot's own numbers are our measurements. Sources and method: <a href="https://github.com/Kokfu/mirrorpilot/blob/main/docs/COMPARISON.md">COMPARISON.md</a>.</p>
 
     </div>
@@ -993,10 +1052,15 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
       <div class="faq">
         <div class="group">
           <h3>Before you download</h3>
-          <details><summary>Is it free? Is there a catch?</summary><p>It's free and open source under the MIT licence. No account, no ads, no telemetry, no paid version. It only talks to your phones, through adb on your own PC. The one exception is an optional update check, off by default, which only asks GitHub for the latest version numbers.</p></details>
+          <details><summary>Is it free? Is there a catch?</summary><p>It's free and open source under the MIT licence. No account, no ads, no telemetry, no paid version. It only talks to your phones, through Android's debugging connection on your own PC. The one exception is an optional update check, off by default, which only asks GitHub for the latest version numbers.</p></details>
           <details><summary>Do I need to install anything on the phone, or root it?</summary><p>No. You turn on USB debugging once. scrcpy copies a small helper to the phone while mirroring and leaves nothing installed.</p></details>
           <details id="smartscreen"><summary>Windows says "Windows protected your PC".</summary><div class="a">
             <p>That's Microsoft Defender SmartScreen. It shows this for programs that aren't code-signed, and MirrorPilot isn't, so Windows can't tell who published it and names the publisher as unknown. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+            <div class="ss" aria-hidden="true">
+              <div class="ss-box"><span class="ss-n">1</span><span class="ss-title">Windows protected your PC</span><span class="ss-line"></span><span class="ss-line short"></span><span class="ss-link">More info</span><span class="ss-btn">Don't run</span></div>
+              <svg class="ss-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+              <div class="ss-box"><span class="ss-n">2</span><span class="ss-title">Windows protected your PC</span><span class="ss-line"></span><span class="ss-line short"></span><span class="ss-btns"><span class="ss-btn hl">Run anyway</span><span class="ss-btn">Don't run</span></span></div>
+            </div>
             <p>To be sure the file is the one that was published, check it against its <code>.sha256</code> first, as in the next question.</p>
             <p><a href="#get">Back to the download</a></p>
           </div></details>
@@ -1019,8 +1083,11 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
 
         <div class="group">
           <h3>If something doesn't work</h3>
-          <details><summary>My phone doesn't appear, or shows as "unauthorized".</summary><p>Unlock the phone and look for <i>Allow USB debugging?</i>. Tick <i>Always allow from this computer</i> and tap <b>Allow</b>. No prompt? Replug the cable, try another cable or port (some only charge), or turn USB debugging off and on.</p></details>
-          <details><summary>I can see the screen but taps don't work (Xiaomi, Redmi, POCO).</summary><p>Xiaomi phones need a second switch: Developer options › <b>USB debugging (Security settings)</b>. Turn it on, then restart the phone once.</p></details>
+          <details id="faq-detect"><summary>My phone doesn't appear, or shows as "unauthorized".</summary><p>Unlock the phone and look for <i>Allow USB debugging?</i>. Tick <i>Always allow from this computer</i> and tap <b>Allow</b>. No prompt? Replug the cable, try another cable or port (some only charge), or turn USB debugging off and on.</p></details>
+          <details id="faq-xiaomi"><summary>I can see the screen but taps don't work (Xiaomi, Redmi, POCO).</summary><p>Xiaomi phones need a second switch: Developer options › <b>USB debugging (Security settings)</b>. Turn it on, then restart the phone once.</p></details>
+          <details id="faq-black"><summary>The mirror is black on the lock screen.</summary><p>Android hides PIN and password screens from screen capture on purpose. Save the phone's PIN in MirrorPilot (it's encrypted) and use <b>Unlock</b>, or turn on <b>Type with your PC keyboard</b> in Settings and type the PIN into the mirror window.</p></details>
+          <details><summary>A mirror won't start, or closes at once.</summary><p>The phone's card says why, with a button for the fix. <b>Open log</b> in the card's menu shows the whole scrcpy log if you need more.</p></details>
+          <details id="faq-ai"><summary>My AI app can't connect.</summary><p>Open <b>AI Agents</b> in MirrorPilot, use its <b>Copy</b> button so the config has the full path to <code>mirrorpilot.exe</code>, and click <b>Test connection</b>: it does a real handshake. Then quit and reopen your AI app so it reads the new config.</p></details>
           <details><summary>Where is the full manual?</summary><p>The <a href="https://github.com/Kokfu/mirrorpilot/blob/main/GUIDE.md">guide</a> covers every setting, lock-screen and Wi-Fi tips, scrcpy shortcuts and the full command list. Something else wrong? <a href="https://github.com/Kokfu/mirrorpilot/issues/new/choose">Report a problem</a>.</p></details>
         </div>
       </div>
@@ -1177,6 +1244,41 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
     };
     fit(); window.addEventListener('resize', fit);
   }
+
+  // On phones the comparison starts with the rows where the apps differ most.
+  var allRows = document.querySelector('.all-rows'), cmp = document.getElementById('cmp');
+  if (allRows && cmp) {
+    allRows.hidden = false;
+    allRows.addEventListener('click', function () {
+      var on = !cmp.classList.contains('all');
+      cmp.classList.toggle('all', on);
+      allRows.setAttribute('aria-expanded', on ? 'true' : 'false');
+      allRows.textContent = on ? 'Show fewer rows' : 'Show all 12 rows';
+    });
+  }
+
+  // App pictures that are wider than a phone screen scroll sideways: say so, and let the keyboard scroll them.
+  var shots = Array.prototype.slice.call(document.querySelectorAll('.shot:not(.phone) .window'));
+  function hints() {
+    shots.forEach(function (w) {
+      var fig = w.parentNode, hint = fig.querySelector('.swipe-hint');
+      var scrolls = w.scrollWidth > w.clientWidth + 4;
+      if (scrolls && !hint) {
+        hint = document.createElement('p');
+        hint.className = 'swipe-hint';
+        hint.textContent = 'Swipe the picture sideways to see all of it.';
+        w.insertAdjacentElement('afterend', hint);
+        w.tabIndex = 0;
+        w.setAttribute('role', 'region');
+        w.setAttribute('aria-label', 'Picture, scrolls sideways');
+      } else if (!scrolls && hint) {
+        hint.remove();
+        w.removeAttribute('tabindex'); w.removeAttribute('role'); w.removeAttribute('aria-label');
+      }
+    });
+  }
+  hints();
+  window.addEventListener('resize', hints);
 
   // A link to a question opens its answer.
   function openTarget(id) {
