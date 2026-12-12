@@ -10,6 +10,7 @@ use adb_mirror::{
     read_logcat, run_doctor, set_agent_paused, set_device_alias, set_device_note, start_all,
     start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
+use adb_mirror::{CameraFacing, DisplaySize, MirrorOverrides, VideoSource};
 use adb_mirror::brand;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
@@ -145,7 +146,7 @@ enum Commands {
 
     /// Run a saved no-code automation by name or ID across online/selected devices
     Run {
-        /// Automation name (case-insensitive) or ID
+        /// Automation ID or name (any case); part of a name works when only one automation fits
         name: String,
         /// Override how many times to repeat the automation
         #[arg(long)]
@@ -159,7 +160,16 @@ enum Commands {
     Mcp,
 
     /// Run environment and device diagnostics (adb, scrcpy, unauthorized devices, agent lock)
-    Doctor,
+    Doctor {
+        /// Print the shareable diagnostics report instead (versions, Windows, phone counts,
+        /// recent app-log lines; serials, names and user folders replaced)
+        #[arg(long)]
+        report: bool,
+    },
+
+    /// Ask GitHub whether a newer MirrorPilot or scrcpy is out (sends only a version request;
+    /// never downloads anything)
+    UpdateCheck,
 
     /// Dump clickable/labeled Android UI elements with bounds & center coordinates
     UiTree {
@@ -216,6 +226,25 @@ enum Commands {
     AgentPause {
         /// Pass 'on' to pause agents, 'off' to resume, or omit to query state
         state: Option<String>,
+    },
+
+    /// Save settings, automations, pictures, game keys and agent permissions to one file
+    Backup {
+        /// Where to save it (default: MirrorPilot-backup-<date>.mpbackup in this folder)
+        file: Option<PathBuf>,
+    },
+
+    /// Restore a backup made with 'backup' (files it replaces are copied aside first)
+    Restore {
+        /// The .mpbackup file
+        file: PathBuf,
+        /// Parts to restore, comma-separated: settings, automations, pictures, keys, agents
+        /// (default: everything except agents)
+        #[arg(long, value_name = "PARTS")]
+        only: Option<String>,
+        /// Add the backup's automations to yours instead of replacing them
+        #[arg(long)]
+        add: bool,
     },
 }
 
@@ -400,6 +429,69 @@ struct StartArgs {
     /// Extra raw arguments passed straight through to scrcpy
     #[arg(long = "extra")]
     extra_args: Vec<String>,
+
+    /// What the window shows, for this start only (default: what Settings says)
+    #[arg(long, value_enum)]
+    show: Option<ShowArg>,
+
+    /// Ask for H.265 video for this start (sharper; not every phone encodes it)
+    #[arg(long, conflicts_with = "no_h265")]
+    h265: bool,
+
+    /// Don't ask for H.265 video for this start (overrides Settings)
+    #[arg(long)]
+    no_h265: bool,
+
+    /// Lock the phone when its mirror window closes (this start only)
+    #[arg(long, conflicts_with = "no_lock_on_close")]
+    lock_on_close: bool,
+
+    /// Don't lock the phone when its mirror window closes (overrides Settings)
+    #[arg(long)]
+    no_lock_on_close: bool,
+
+    /// Which camera a camera view uses (with --show camera; scrcpy 2.2+)
+    #[arg(long, value_enum)]
+    camera_facing: Option<FacingArg>,
+
+    /// Second-screen size, WIDTHxHEIGHT like 1920x1080 (with --show second-screen; scrcpy 3.0+)
+    #[arg(long, value_name = "WxH", value_parser = DisplaySize::parse)]
+    display_size: Option<DisplaySize>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ShowArg {
+    /// The phone's own screen
+    Screen,
+    /// A second, empty phone screen just for the PC
+    SecondScreen,
+    /// A phone camera (Android 12+)
+    Camera,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FacingArg {
+    Front,
+    Back,
+}
+
+/// The --show / --h265 / --lock-on-close / camera / second-screen flags, as one-off overrides.
+fn start_overrides(args: &StartArgs) -> MirrorOverrides {
+    let pick = |on: bool, off: bool| if on { Some(true) } else if off { Some(false) } else { None };
+    MirrorOverrides {
+        video_source: args.show.map(|s| match s {
+            ShowArg::Screen => VideoSource::Screen,
+            ShowArg::SecondScreen => VideoSource::NewDisplay,
+            ShowArg::Camera => VideoSource::Camera,
+        }),
+        h265: pick(args.h265, args.no_h265),
+        lock_on_close: pick(args.lock_on_close, args.no_lock_on_close),
+        camera_facing: args.camera_facing.map(|f| match f {
+            FacingArg::Front => CameraFacing::Front,
+            FacingArg::Back => CameraFacing::Back,
+        }),
+        display_size: args.display_size,
+    }
 }
 
 fn build_options(args: &StartArgs) -> MirrorOptions {
@@ -440,6 +532,7 @@ fn build_options(args: &StartArgs) -> MirrorOptions {
     if !args.extra_args.is_empty() {
         opts.extra_args.extend(args.extra_args.iter().cloned());
     }
+    start_overrides(args).apply(&mut opts);
     opts
 }
 
@@ -505,6 +598,7 @@ fn parse_cli() -> Cli {
 }
 
 fn main() -> ExitCode {
+    adb_mirror::applog::install_panic_hook(brand::CLI_NAME);
     let code = run();
     // Warnings not already put in a --json reply go to stderr, so stdout stays parseable.
     for w in adb_mirror::take_data_warnings() {
@@ -679,6 +773,12 @@ fn run() -> ExitCode {
             };
 
             let any_failed = results.iter().any(|r| !r.started && !r.already_running);
+            for r in results.iter().filter(|r| !r.started && !r.already_running) {
+                adb_mirror::applog::error(&format!(
+                    "Mirror start failed (command line) for {}: {}",
+                    r.serial, r.message
+                ));
+            }
             if cli.json {
                 println!(
                     "{}",
@@ -1097,19 +1197,14 @@ fn run() -> ExitCode {
             serials,
         } => {
             let list = load_automations();
-            let q = name.trim().to_ascii_lowercase();
-            let Some(auto) = list
-                .iter()
-                .find(|a| a.id.to_ascii_lowercase() == q || a.name.to_ascii_lowercase() == q)
-                .or_else(|| {
-                    list.iter()
-                        .find(|a| a.name.to_ascii_lowercase().contains(&q))
-                })
-            else {
-                return print_err(
-                    cli.json,
-                    &format!("Automation '{name}' not found. Run '{} automations' to list them.", brand::cli_name()),
-                );
+            let auto = match adb_mirror::automation::find_automation(&list, &name) {
+                Ok(a) => a,
+                Err(e) => {
+                    return print_err(
+                        cli.json,
+                        &format!("{e} Run '{} automations' to list them.", brand::cli_name()),
+                    )
+                }
             };
 
             let all_targets = match resolve_target_serials(&serials) {
@@ -1143,19 +1238,31 @@ fn run() -> ExitCode {
                 }
             });
 
+            // `completed` only means "not cancelled": a run is ok when no step failed too.
+            let failed: Vec<_> = report.logs.iter().filter(|l| !l.ok).collect();
+            let ok = report.completed && failed.is_empty();
             if cli.json {
                 println!(
                     "{}",
-                    pretty(json!({ "ok": report.completed, "report": report }))
+                    pretty(json!({ "ok": ok, "failed_steps": failed.len(), "report": report }))
                         .unwrap()
                 );
-            } else {
+            } else if failed.is_empty() {
                 println!(
                     "Finished '{}' ({} steps executed).",
                     report.automation_name, report.steps_executed
                 );
+            } else {
+                println!(
+                    "Finished '{}' with {} failed step(s).",
+                    report.automation_name,
+                    failed.len()
+                );
+                for l in &failed {
+                    println!("  - {}: {}", l.step_summary, l.detail);
+                }
             }
-            if report.completed {
+            if ok {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -1167,7 +1274,43 @@ fn run() -> ExitCode {
             Err(e) => print_err(cli.json, &e),
         },
 
-        Commands::Doctor => {
+        Commands::Doctor { report: true } => {
+            let text = adb_mirror::diagnostics::build_report();
+            if cli.json {
+                println!("{}", reply(json!({ "ok": true, "report": text })));
+            } else {
+                print!("{text}");
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::UpdateCheck => {
+            let r = adb_mirror::updates::check_for_updates();
+            if cli.json {
+                println!(
+                    "{}",
+                    pretty(json!({
+                        "ok": !matches!(r.mirrorpilot, adb_mirror::updates::UpdateStatus::Failed { .. }),
+                        "update_check": r
+                    }))
+                    .unwrap()
+                );
+            } else {
+                for (name, status) in [(brand::PRODUCT_NAME, &r.mirrorpilot), ("scrcpy", &r.scrcpy)] {
+                    println!("{}", status.describe(name));
+                    if let Some(url) = status.download_url() {
+                        println!("  Download page: {url}");
+                    }
+                }
+            }
+            if matches!(r.mirrorpilot, adb_mirror::updates::UpdateStatus::Failed { .. }) {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+
+        Commands::Doctor { report: false } => {
             let report = run_doctor();
             if cli.json {
                 println!(
@@ -1184,9 +1327,23 @@ fn run() -> ExitCode {
                 );
                 println!(
                     "  scrcpy: {} ({})",
-                    if report.scrcpy_found { "OK" } else { "MISSING" },
+                    if !report.scrcpy_found {
+                        "MISSING"
+                    } else if report.scrcpy_outdated {
+                        "TOO OLD"
+                    } else {
+                        "OK"
+                    },
                     report.scrcpy_version.as_deref().unwrap_or("-")
                 );
+                println!(
+                    "  data:   {} ({})",
+                    if report.data_folder_writable { "OK" } else { "NOT WRITABLE" },
+                    report.data_folder
+                );
+                if !report.set_aside_files.is_empty() {
+                    println!("  set aside (unreadable): {}", report.set_aside_files.join(", "));
+                }
                 println!(
                     "  devices: {} online, {} unauthorized | {} active mirror(s) | agent paused: {}",
                     report.online_devices,
@@ -1198,7 +1355,12 @@ fn run() -> ExitCode {
                     println!("  -> {rec}");
                 }
             }
-            ExitCode::SUCCESS
+            // Scripts can check the exit code: 1 when a phone tool is missing.
+            if report.adb_found && report.scrcpy_found {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
 
         Commands::UiTree { serial } => {
@@ -1258,7 +1420,8 @@ fn run() -> ExitCode {
                         );
                     } else {
                         for r in &results {
-                            println!("{}: {}", r.serial, r.message);
+                            let msg = if r.ok { r.message.clone() } else { adb_mirror::explain_install_error(&r.message) };
+                            println!("{}: {}", r.serial, msg);
                         }
                     }
                     if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -1396,6 +1559,152 @@ fn run() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+
+        Commands::Backup { file } => run_backup(cli.json, file),
+
+        Commands::Restore { file, only, add } => run_restore(cli.json, &file, only.as_deref(), add),
+    }
+}
+
+fn run_backup(json_mode: bool, file: Option<PathBuf>) -> ExitCode {
+    use adb_mirror::backup;
+    let out = match file {
+        Some(f) => f,
+        None => backup::default_backup_path(&std::env::current_dir().unwrap_or_default()),
+    };
+    match backup::create_backup(&out) {
+        Ok(rep) => {
+            if json_mode {
+                println!("{}", pretty(json!({ "ok": true, "backup": rep })).unwrap());
+            } else {
+                println!("Backup saved to {}", rep.path.display());
+                for line in rep.contents.lines() {
+                    println!("  {line}");
+                }
+                for s in &rep.skipped {
+                    println!("  Left out: {s}");
+                }
+                println!("{}", backup::PIN_NOTE);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => print_err(json_mode, &e),
+    }
+}
+
+fn run_restore(json_mode: bool, file: &std::path::Path, only: Option<&str>, add: bool) -> ExitCode {
+    use adb_mirror::backup::{self, AutomationsMode, RestoreChoice};
+    let parts = match only {
+        Some(list) => match backup::parse_parts(list) {
+            Ok(p) => p,
+            Err(e) => return print_err(json_mode, &e),
+        },
+        None => backup::Part::defaults(),
+    };
+    let choice = RestoreChoice {
+        parts,
+        mode: if add { AutomationsMode::Add } else { AutomationsMode::Replace },
+    };
+    let rep = match backup::read_backup(file).and_then(|b| backup::restore_backup(&b, &choice)) {
+        Ok(rep) => rep,
+        Err(e) => return print_err(json_mode, &e),
+    };
+    if json_mode {
+        println!("{}", pretty(json!({ "ok": true, "restore": rep })).unwrap());
+        return ExitCode::SUCCESS;
+    }
+    println!("Restored from {}:", file.display());
+    for line in &rep.restored {
+        println!("  {line}");
+    }
+    for r in &rep.renamed_pictures {
+        println!("  Picture '{}' kept as '{}' (one with that name was already saved)", r.from, r.to);
+    }
+    for p in &rep.not_in_backup {
+        println!("  Not in the backup: {}", p.label());
+    }
+    match &rep.before_restore {
+        Some(dir) => println!("The files it replaced were copied to {}", dir.display()),
+        None => println!("No files were replaced."),
+    }
+    for n in &rep.notes {
+        println!("{n}");
+    }
+    println!("If MirrorPilot is open, close and reopen it to see the restored data.");
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(flags: &[&str]) -> Result<StartArgs, clap::Error> {
+        let argv = ["mirrorpilot", "start"].iter().chain(flags);
+        match Cli::try_parse_from(argv)?.command {
+            Some(Commands::Start(args)) => Ok(args),
+            _ => unreachable!("parsed as start"),
+        }
+    }
+
+    #[test]
+    fn start_flags_become_one_off_overrides() {
+        assert_eq!(start_overrides(&start(&[]).unwrap()), MirrorOverrides::default());
+        let o = start_overrides(
+            &start(&["--show", "camera", "--camera-facing", "back", "--no-h265", "--lock-on-close"])
+                .unwrap(),
+        );
+        assert_eq!(o.video_source, Some(VideoSource::Camera));
+        assert_eq!(o.camera_facing, Some(CameraFacing::Back));
+        assert_eq!((o.h265, o.lock_on_close), (Some(false), Some(true)));
+        let o = start_overrides(
+            &start(&["--show", "second-screen", "--display-size", "1280x720", "--h265"]).unwrap(),
+        );
+        assert_eq!(o.video_source, Some(VideoSource::NewDisplay));
+        assert_eq!(o.display_size, Some(DisplaySize { width: 1280, height: 720 }));
+        assert_eq!((o.h265, o.lock_on_close), (Some(true), None));
+    }
+
+    #[test]
+    fn doctor_report_and_update_check_parse() {
+        let parse = |argv: &[&str]| Cli::try_parse_from(argv).unwrap().command;
+        assert!(matches!(
+            parse(&["mirrorpilot", "doctor"]),
+            Some(Commands::Doctor { report: false })
+        ));
+        assert!(matches!(
+            parse(&["mirrorpilot", "doctor", "--report"]),
+            Some(Commands::Doctor { report: true })
+        ));
+        assert!(matches!(
+            parse(&["mirrorpilot", "update-check", "--json"]),
+            Some(Commands::UpdateCheck)
+        ));
+    }
+
+    #[test]
+    fn bad_start_flags_are_refused() {
+        assert!(start(&["--show", "tv"]).is_err());
+        assert!(start(&["--camera-facing", "side"]).is_err());
+        assert!(start(&["--display-size", "big"]).is_err());
+        assert!(start(&["--display-size", "50x50"]).is_err());
+        assert!(start(&["--h265", "--no-h265"]).is_err());
+        assert!(start(&["--lock-on-close", "--no-lock-on-close"]).is_err());
+    }
+
+    #[test]
+    fn backup_and_restore_parse() {
+        let cli = Cli::try_parse_from(["mirrorpilot", "backup", "--json"]).unwrap();
+        assert!(cli.json && matches!(cli.command, Some(Commands::Backup { file: None })));
+        let cli = Cli::try_parse_from(["mirrorpilot", "restore", "b.mpbackup", "--only", "settings,agents", "--add"]).unwrap();
+        match cli.command {
+            Some(Commands::Restore { file, only, add }) => {
+                assert_eq!(file, PathBuf::from("b.mpbackup"));
+                assert_eq!(only.as_deref(), Some("settings,agents"));
+                assert!(add);
+            }
+            _ => unreachable!("parsed as restore"),
+        }
+        assert!(Cli::try_parse_from(["mirrorpilot", "restore"]).is_err());
     }
 }
 
@@ -1424,7 +1733,7 @@ fn first_line(input: &mut impl std::io::BufRead, what: &str) -> Result<String, S
 }
 
 #[cfg(test)]
-mod tests {
+mod stdin_tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {

@@ -29,7 +29,7 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 | **Phone card** | Name (click to rename; empty resets to the model), battery, connection, and **`Mirror`** / **`Stop`**. **`Use over Wi-Fi`** on a USB phone switches it to wireless so you can unplug it. |
 | **Note / PIN** | A private note or unlock PIN per phone, hidden by default and encrypted for your Windows account (DPAPI). **`Unlock`** uses it. |
 | **Selection bar** | With phones selected: **`Control together`**, **`Unlock`**, **`Install APK…`** and **`Tile windows`** (arrange mirror windows side by side). |
-| **Drag & drop** | Drop an `.apk` on the window to install it on the selected phones, or another file to copy it to `/sdcard/Download/`. |
+| **Drag & drop** | Drop an `.apk` on the window to install it on the selected phones, or another file to copy it to `/sdcard/Download/`. If a phone refuses, the message says why in plain words (a newer version is already installed, not enough space, the app needs a newer Android…). |
 
 ---
 
@@ -47,14 +47,29 @@ The left rail has five pages: **Devices**, **Group Control**, **Automations**, *
 
 ### Game keys (keyboard → touch)
 
-Also on the **Group Control** page. A game key taps, or holds, one spot on the phone when you press a PC key while that phone's mirror window is in front.
+Also on the **Group Control** page. A game key touches the phone when you press a PC key while that phone's mirror window is in front. There are five kinds:
+
+| Kind | What the key does |
+|---|---|
+| **Tap** | Taps one spot. |
+| **Hold** | Keeps a finger on the spot while the key is held (moving, charging a shot). |
+| **Swipe** | Swipes from one spot to another (200 ms unless you change it). |
+| **Direction pad** | `W` `A` `S` `D` (or the arrow keys) work like a joystick: holding one puts a finger down at the pad's centre and pushes it up, left, down or right, two keys together go diagonally, changing keys moves the finger without lifting it, and letting go of all of them lifts it. **Reach** sets how far the finger moves (a share of the screen's width). |
+| **Turbo** | Taps one spot again and again while the key is held (every 100 ms unless you change it; 50 ms at the fastest). |
 
 1. Mirror the phone and open **Group Control › Game keys**.
-2. Click **`Add key`**, click the spot in the phone's mirror window, then press the key to use (`Esc` cancels). The list shows where it taps, as a percentage of the screen, so it works at any window size.
-3. Tick **Hold** for keys that should keep the finger down while the key is held (moving, charging a shot).
-4. Turn on **Use game keys**. It starts **off** each time MirrorPilot opens, so your typing is never taken over by surprise.
+2. Click **`Take screenshot`** (beside the key list) to see the phone's screen. Pick the phone first if several are connected. The screenshot stays until MirrorPilot closes; it isn't saved.
+3. Click **Tap**, **Hold**, **Swipe**, **Direction pad** or **Turbo**, then click on the screenshot where it should touch (a swipe takes two clicks: where it starts, then where it ends). Then press the key to use (`Esc` leaves it without a key for now). A pad uses WASD, or the arrow keys when another pad already has WASD.
+4. **Drag** a key on the screenshot to move it (a swipe's small dot is where it ends). **Click** a key to change its kind, its key, its timing or the pad's reach, or to remove it.
+5. Turn on **Use game keys**. It starts **off** each time MirrorPilot opens, so your typing is never taken over by surprise.
 
-Keys you haven't set keep working as usual, and `Ctrl`/`Alt` shortcuts are left alone. Keep several layouts as **Key sets** (**`New set`**, **`Rename`**, **`Delete set`**). With **controlling together** on, every phone in the group follows. Key sets are saved in `keymaps.json` in the data folder.
+Without a screenshot the keys are drawn on a phone outline. You can still add a tap key the first way: **`Add key`**, click the spot in the phone's mirror window, then press the key. Spots are a share of the phone's picture, so they work at any window size. Black bars around the picture (when the window's shape differs from the phone's) don't count: clicks there are ignored.
+
+**One finger at a time.** MirrorPilot touches the phone with a single finger, so pressing another game key while a hold key or the direction pad is down lifts that finger first (a tap, swipe or turbo tap happens instead). The pad puts its finger back the next time you change direction; a hold key needs pressing again. Moving and shooting at the very same moment isn't possible yet.
+
+If two entries use the same key, the editor marks them in red and only one works: tap and hold keys first, then swipe and turbo keys, then pads.
+
+Keys you haven't set keep working as usual, and `Ctrl`/`Alt` shortcuts are left alone. Keep several layouts as **Key sets** (**`New set`**, **`Rename`**, **`Delete set`**). With **controlling together** on, every phone in the group follows. Key sets are saved in `keymaps.json` in the data folder; if that file can't be read, MirrorPilot keeps it as `keymaps.json.unreadable-<time>` and starts with an empty set instead of overwriting it. MirrorPilot 0.8 reads the file but leaves out swipe, pad and turbo keys, and drops them if you change game keys there.
 
 ---
 
@@ -70,24 +85,49 @@ Open **Automations** to build routines that run on several phones at once:
    - **Website**: opens a link in Chrome (skips browser and dual-app choosers).
    - **App or game**: opens an app by package name. Easiest: open the app on the phone and click **`Use Open App`** on the step, or **`Load apps from phone`** to pick from a list.
    - **Tap text** / **Tap if shown** / **Wait for text**: find buttons by their visible label, so they work on any screen size. *Tap if shown* skips quietly when the text isn't there (handy for pop-ups).
-   - **Tap picture**: for buttons with no text (game buttons, icons). Click **`Cut out…`**: MirrorPilot takes a screenshot of the first phone and you drag a box around the button. The step waits up to the time you set (10 s by default) for that picture to appear and taps its centre. It still finds the picture on phones with a different screen size. Tick **Skip if not seen** for optional pop-ups. Pictures are kept in the data folder's `pictures` folder.
-   - **Scroll**, **Type**, **Key**, **Wait**, **Screenshot**. Reorder with **↑ ↓**, remove with **✕**.
-6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON.
-7. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. Each save keeps the previous version as `automations.backup.json`.
+   - **Tap picture**: for buttons with no text (game buttons, icons). Click **`Cut out…`**: MirrorPilot takes a screenshot of the first phone and you drag a box around the button. The step waits up to the time you set (10 s by default) for that picture to appear and taps its centre. It still finds the picture on phones with a different screen size. Tick **Skip if not seen** for optional pop-ups. Pictures are kept in the data folder's `pictures` folder. Cutting out a picture under a name that's already saved asks first, because every step that uses that name will look for the new picture.
+   - **Watch picture (fast)**: for things on screen only briefly (a reward to catch, a button that flashes). It looks for a saved picture many times a second and taps it the moment it shows. Open the phone's mirror first: it then reads the mirror window, which is much quicker than screenshots over Wi-Fi. Tick **Keep tapping** for falling or moving things: it taps every time the picture shows until it's been gone for 3 seconds. A step can watch for up to an hour, and **`Stop`** ends it at once.
+   - **Fine-tuning a picture step**: both picture steps have a **Match** menu.
+     - **Match: Loose / Normal / Strict** sets how alike the screen has to look (0.70, 0.80, 0.90). When a picture isn't found, the run log says how close it got, for example "not seen on 1 (best match 0.74, needs 0.80)": a best match just under the bar means Loose will find it; if a step taps the wrong thing, choose Strict.
+     - **Other sizes**: a picture that shows a little smaller or bigger than where you cut it (another display size, bigger text, a game that scales) is still found: Tap picture tries a few other sizes when the usual one misses, and Watch picture tries one now and then so it keeps looking quickly.
+     - **Check colour** also compares the colour of what it found with the picture's, so a red button isn't taken for a green one of the same shape (the run log then says "it matched, but in another colour"). Pictures cut out with 0.8 are saved without colour: cut them out again to use this.
+     - **Look in** limits the search to part of the screen: **Whole screen**, **Top half**, **Bottom half**, **Left half**, **Right half**, or **Around where it was cut out** (shown for pictures cut out with this version, which remembers the spot). It's faster and leaves out look-alikes elsewhere. A picture counts when its centre is inside. Watch picture takes the part of the phone's screen, not of the mirror window's black bars.
+   - **If picture shown** / **If text shown**, **Else**, **End if**: do something only where it's needed. Adding an **If** also adds its **End if**; move the steps that belong to it in between with **↑ ↓** (they're indented, with a line on the left). Each phone is checked on its own: the steps inside the If run only on the phones where the picture or text shows (it looks for up to 3 seconds by default; set **look**), and the steps after **Else** run on the other phones. After **End if** every phone carries on together. An If can sit inside another one. A step that no phone reaches shows as *skipped* in **Last run**, not as failed. For example, to claim a reward where there is one and close the screen everywhere else:
+
+     ```
+     If picture shown   'Claim'
+         Tap picture    'Claim'
+     Else
+         Key            BACK
+     End if
+     ```
+
+     An If without its End if, or an Else or End if without an If, is marked in red and **`Run`** won't start until it's fixed.
+   - **Wait until picture gone**: waits until a picture is no longer on screen, such as a loading circle or a pop-up that closes by itself. Tick **Fine if it stays** when it doesn't matter.
+   - **Scroll**, **Type**, **Key**, **Wait**, **Screenshot**. Reorder with **↑ ↓**, copy a step with **`Duplicate`**, remove with **✕**.
+
+   A step that isn't set up yet (no picture chosen, no text to look for, no web address) says so in red, and **`Run`** tells you the first one to fix. **Description** under the name is for a note on what the automation does.
+6. **Repeat** (1×–20×) and **Run every** (5–60 min) run it again automatically; **Export** / **Import** share it as JSON. **Import** takes pasted JSON or a `.json` file (**`From file…`**). **`Delete`** asks before removing an automation.
+7. **When a run ends**, the message says whether every step worked, or how many failed; **Last run** below the steps shows each one. A failed step doesn't stop the run: the next step still runs. (**Skip if not seen** only decides whether a missing picture counts as failed.)
+8. Automations are saved in `%LOCALAPPDATA%\adb-mirror\automations.json`, so scripts and AI apps can run them too: `mirrorpilot run "Routine Name" --json`. The name can be the automation's id, its full name in any case, or a part of the name that fits only one automation; when several fit, MirrorPilot lists them instead of guessing. `run` exits with code 0 only when every step worked: when any step failed, it exits with 1 and its `--json` reply has `"ok": false` and `failed_steps` (how many failed); without `--json` it lists the failed steps and why. Each save keeps the previous version as `automations.backup.json`.
 
 > **Going back to ADB Mirror 0.7?** 0.7 doesn't know the **Tap picture** step and would replace a file that contains one with its starter automations. Export your automations first, or copy `automations.for-0.7.json` (kept up to date by 0.8 while you use Tap picture, with those steps left out) over `automations.json` before you start 0.7.
+>
+> **Going back to MirrorPilot 0.8?** 0.8 can't read automations that use **If** blocks or **Wait until picture gone**. It doesn't lose them: it moves `automations.json` aside in the data folder and starts with its starter automations. **Export** your automations before you go back; the ones without these steps can be imported into 0.8 again. `automations.for-0.7.json` (written while you use these steps, with picture steps and whole If blocks left out) also opens in 0.8.
 
 ### Settings › Mirroring: what the mirror window shows
 
 | Setting | What it does | Needs |
 | :--- | :--- | :--- |
 | **Show: Phone screen** | The normal mirror (default). | |
-| **Show: Second screen** | Opens a new, empty virtual display on the phone. Launch apps on it without disturbing the phone's own screen. | scrcpy 3.0+ |
-| **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.0+, Android 12+ |
+| **Show: Second screen** | Opens a new, empty virtual display on the phone. Open apps on it from the phone's own launcher shown in that window, without disturbing the phone's own screen. (MirrorPilot's **Launch app**, screenshots and automations still act on the phone's main screen.) | scrcpy 3.0+ |
+| **Second screen size** *(with Second screen)* | **Same as the phone** (default), or 1280 x 720, 1920 x 1080 or 2560 x 1440. Bigger sizes give apps more room, like a tablet. | scrcpy 3.0+ |
+| **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.2+, Android 12+ |
+| **Camera** *(with Camera)* | **Phone's pick** (the first camera the phone lists, default), **Front** or **Back**. | scrcpy 2.2+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate. Not every phone can encode it; turn it off if the window stays black. | scrcpy 2.0+ |
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 
-If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open).
+If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). Click a preview to open that phone's mirror, or to bring its window to the front when it's already open. A black preview is labelled **Screen off or protected**: the screen is off, or what's on it blocks screenshots (see section 5).
 
 ---
 
@@ -141,13 +181,16 @@ If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the 
 - **Paused by default** on a new install: agents can look (list phones, screenshots, screen contents, logs) but every other tool returns `PAUSED_BY_HUMAN` until you click **`Let agents continue`**. **`Take over`** pauses them again at any time. If the pause setting can't be read, agents are treated as paused.
 - **What agents may do**: switches for **Control phones** and **Install apps & run automations**, and **Which phones** to limit them to specific devices. Blocked calls return `NOT_PERMITTED` or `PHONE_NOT_ALLOWED`.
 - **Recent activity** lists each call with its phone and result; typed text is recorded only as a length.
+- **Mirrors an agent opens** show the phone screen, whatever **Show** says in Settings, unless the agent asks for `show: "second_screen"` (optionally with `display_size: "1920x1080"`) or `show: "camera"` (optionally with `camera_facing: "front"` or `"back"`). H.265 and lock-on-close follow Settings unless the agent passes `h265` or `lock_on_close`. Nothing an agent picks is saved.
 - **Connect an AI app** shows a ready config for Claude Desktop, Claude Code, Cursor, Codex and Antigravity with the full program path, and **`Test connection`** runs a real handshake.
 
 ### CLI Command Reference
 
 ```powershell
 # Diagnostics & device discovery
-mirrorpilot doctor --json
+mirrorpilot doctor --json   # exits 1 if adb or scrcpy is missing; also warns about an old scrcpy, set-aside files and a data folder it cannot write to
+mirrorpilot doctor --report # the shareable report from Settings › Diagnostics (serials, names, Wi-Fi addresses replaced)
+mirrorpilot update-check --json   # asks GitHub for the latest MirrorPilot and scrcpy versions; never downloads anything
 mirrorpilot list --json
 mirrorpilot status --json
 
@@ -157,6 +200,10 @@ mirrorpilot start --all --json
 # Mirror with options or hardware-encoded MP4 screen recording
 mirrorpilot start K7ENW19708002130 --always-on-top --keyboard-uhid --max-size 1280 --max-fps 60 --json
 mirrorpilot start --all --record demo.mp4 --json
+
+# This start only (Settings stay as they are): back camera, or a 1920x1080 second screen in H.265
+mirrorpilot start K7ENW19708002130 --show camera --camera-facing back --json
+mirrorpilot start K7ENW19708002130 --show second-screen --display-size 1920x1080 --h265 --json
 
 # Gracefully stop one device or all active mirrors (finalizes recordings cleanly)
 mirrorpilot stop K7ENW19708002130 --json
@@ -206,6 +253,10 @@ mirrorpilot agent-pause on --json
 mirrorpilot agent-pause off --json
 mirrorpilot mcp
 mirrorpilot gui
+
+# Back up and restore (see "Back up and restore" in section 9)
+mirrorpilot backup --json
+mirrorpilot restore MirrorPilot-backup-2026-12-12.mpbackup --only settings,automations --add --json
 ```
 
 ### Giving Other AI Agents Instructions (e.g., `CLAUDE.md` / `.cursorrules`)
@@ -233,11 +284,36 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Live mirror sessions | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
 | Per-phone `scrcpy` logs | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` |
+| App log (1 MB, then moved to `app.log.1`) | `%LOCALAPPDATA%\adb-mirror\logs\app.log` |
+| Crash reports | `%LOCALAPPDATA%\adb-mirror\logs\crash-<date>-<time>.txt` (UTC) |
 | Window size and theme | `%APPDATA%\ADB Mirror\` |
 | Screenshots | `%USERPROFILE%\Pictures\ADB Mirror\` |
+
+### Logs, crash reports and Diagnostics
+
+- **App log** (`logs\app.log`): one line per event, `UTC time  LEVEL  message`. It records errors MirrorPilot showed you, mirrors that failed to start, finished automation runs (name, steps run, failed steps), problems it recovered from and set-aside data files. It never records text you type, PINs, notes or your settings, and text in quotes inside error messages is replaced with `…`. At 1 MB it is moved to `app.log.1` (one older copy is kept).
+- **Crash reports** (`logs\crash-<date>-<time>.txt`): written when something inside MirrorPilot fails (a "panic"): the version, Windows version, which part failed and where in the code. On the next start the app says **MirrorPilot closed unexpectedly last time**, once, with **`Open report`**, **`Copy report`** and **`Dismiss`**. If the failure was in background work (a button that talks to the phones, or an automation run), the app keeps running instead: you get a "Something went wrong" message, the automation stops, and a report is saved.
+- **Settings › Diagnostics**: **`Copy report`** copies the MirrorPilot, adb, scrcpy and Windows versions, the data folder, the setup recommendations, how many phones are connected and saved, and the last 50 app-log lines. Phone serials, names and Wi-Fi addresses are replaced with "phone 1", "address 1", and your user folders with `%LOCALAPPDATA%` / `%USERPROFILE%`; notes, PINs and settings are left out. **`Open logs folder`** opens `logs`. The same report from the command line: `mirrorpilot doctor --report`.
+
+### Update check
+
+**Settings › Updates › Check for updates once a day** is off by default. When on, MirrorPilot asks GitHub (`api.github.com`) at most once a day, while the app is open, for the latest MirrorPilot and scrcpy release numbers, using Windows' own `curl.exe`. The request carries only a fixed `User-Agent: MirrorPilot-update-check` header: nothing about you, this PC or your phones. **`Check now`** asks right away. A newer version shows **`Open download page`** (only github.com release pages are opened); nothing is ever downloaded or installed for you. If the check can't run, Settings says why (offline, GitHub asked to wait, no release published yet). `mirrorpilot update-check` runs the same check from the command line.
 
 ### If a settings or automations file can't be read
 
 MirrorPilot never overwrites a data file it can't read. It renames it to `<name>.unreadable-<date>-<time>` (UTC) in the data folder, carries on with default settings or the starter automations, and tells you: a banner on **Devices** (**`Open folder`** shows the file), a `"warnings"` list in `--json` replies, and a `Warning:` line on stderr. To get your data back, fix the JSON in that file (or send it with a bug report) and rename it back while MirrorPilot is closed. **`Dismiss`** hides the banner for that file.
+
+### Back up and restore
+
+**Settings › Backup › Back up…** (or `mirrorpilot backup`) saves one file, `MirrorPilot-backup-<date>.mpbackup`, with your settings, automations, saved pictures, game key sets and agent permissions. Logs, live sessions, the agent activity log and set-aside files are left out.
+
+**Restore…** (or `mirrorpilot restore <file>`) first checks the file and shows what's in it, then lets you choose the parts:
+
+- **Agent permissions are off unless you tick them** (on the command line: `--only …,agents`), because restoring them can change what AI agents may do on your phones.
+- **Replace mine** puts the backup's automations in place of yours, and its pictures replace saved ones with the same name. **Add to mine** (`--add`) adds them next to yours with new ids; a picture whose name you already use is kept as `name 2` and the added automations use it. Identical pictures are left alone.
+- **Before anything is replaced**, the current files are copied to `before-restore-<date>-<time>` (UTC) in the data folder, so you can go back by copying them in while MirrorPilot is closed.
+- **Saved notes and PINs are encrypted for your Windows account.** On another PC or Windows account they are restored as stored but can't be read there, so type them again.
+
+After a restore in the app, settings, automations, pictures and game keys show at once. After `mirrorpilot restore`, close and reopen MirrorPilot if it was open. Only backup files made by MirrorPilot are accepted (a file from a newer version asks you to update first), and a restore only ever writes inside the data folder.
 
 To uninstall, use **Settings › Apps › MirrorPilot**, or run `uninstall.ps1` in the program folder. It keeps your data unless you type `YES` (or pass `-RemoveData`).

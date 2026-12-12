@@ -29,6 +29,8 @@ enum CardAction {
     CopyNote(String, String),
     CopyText(String, String),
     OpenShots,
+    /// Bring a phone's mirror window forward: (phone name, scrcpy process).
+    FocusMirror(String, u32),
 }
 
 const CARD_MIN_W: f32 = 300.0;
@@ -50,6 +52,8 @@ impl MirrorApp {
             self.preview_busy = false;
             self.preview_last.insert(serial.clone(), Instant::now());
             if let Some(img) = img {
+                let dark = mostly_black(&img);
+                ctx.data_mut(|d| d.insert_temp(preview_dark_id(&serial), dark));
                 match self.previews.get_mut(&serial) {
                     Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
                     None => {
@@ -207,6 +211,8 @@ impl MirrorApp {
                     "settings"
                 } else if n.starts_with("automations.json") {
                     "automations"
+                } else if n.starts_with("keymaps.json") {
+                    "game key sets"
                 } else {
                     "files"
                 }
@@ -474,6 +480,18 @@ impl MirrorApp {
             // Header: thumbnail, name + facts, selection box.
             ui.horizontal_top(|ui| {
                 let thumb = phone_thumb(ui, p, dev, self.previews.get(&dev.serial));
+                // Clicking the preview opens the mirror, or brings its window forward.
+                let click = if dev.mirroring {
+                    dev.mirror_pid.map(|pid| CardAction::FocusMirror(dev.display_name(), pid))
+                } else if dev.online && self.scrcpy_ready {
+                    Some(CardAction::Cmd(Box::new(WorkerCmd::Start {
+                        serial: dev.serial.clone(),
+                        label: dev.display_name(),
+                        opts: self.options.clone(),
+                    })))
+                } else {
+                    None
+                };
                 let mut tip = String::new();
                 if let Some((w, h)) = dev.screen_size {
                     tip.push_str(&format!("Screen {w}×{h}"));
@@ -481,6 +499,23 @@ impl MirrorApp {
                 if let Some(pid) = dev.mirror_pid {
                     tip.push_str(&format!("\nMirror window process {pid}"));
                 }
+                let thumb = match click {
+                    Some(action) => {
+                        if thumb.clicked() {
+                            out.push(action);
+                        }
+                        if !tip.is_empty() {
+                            tip.push('\n');
+                        }
+                        tip.push_str(if dev.mirroring {
+                            "Click to bring its window forward"
+                        } else {
+                            "Click to mirror"
+                        });
+                        thumb.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    }
+                    None => thumb,
+                };
                 if !tip.is_empty() {
                     thumb.on_hover_text(tip);
                 }
@@ -554,6 +589,12 @@ impl MirrorApp {
                     let trailing = dev.battery_charging.then_some((Icon::Bolt, p.amber));
                     widgets::fact(ui, Some(Icon::Battery), &format!("{level}%"), trailing)
                         .on_hover_text(if dev.battery_charging { "Charging" } else { "Battery" });
+                }
+                let dark = ui.data(|d| d.get_temp::<bool>(preview_dark_id(&dev.serial)));
+                if dev.online && dark == Some(true) && self.previews.contains_key(&dev.serial) {
+                    widgets::fact(ui, None, "Screen off or protected", None).on_hover_text(
+                        "The preview is black: the screen is off or locked, or the app on it blocks screenshots",
+                    );
                 }
                 if dev.has_note || self.options.device_notes.contains_key(&dev.serial) {
                     widgets::fact(ui, Some(Icon::Lock), "PIN saved", None)
@@ -795,6 +836,11 @@ impl MirrorApp {
                 }
             }
             CardAction::CancelNote => self.editing_note_serial = None,
+            CardAction::FocusMirror(name, pid) => {
+                if !adb_mirror::focus_mirror_window(pid) {
+                    self.set_toast(false, format!("Couldn't find {name}'s mirror window"));
+                }
+            }
             CardAction::ToggleReveal(s) => {
                 if !self.revealed_notes.remove(&s) {
                     self.revealed_notes.insert(s);
@@ -1092,13 +1138,30 @@ fn status_of(dev: &DeviceInfo) -> (Tone, &'static str) {
 /// How often each phone's card preview may refresh.
 const PREVIEW_EVERY: Duration = Duration::from_secs(10);
 
+/// Where the GUI remembers whether a phone's latest preview came out black.
+fn preview_dark_id(serial: &str) -> egui::Id {
+    egui::Id::new(("preview-dark", serial))
+}
+
+/// True when a preview is all or nearly black: the screen is off, or the app on it
+/// blocks screenshots (banking apps, DRM video).
+fn mostly_black(img: &egui::ColorImage) -> bool {
+    let lit = img
+        .pixels
+        .iter()
+        .filter(|c| c.r().max(c.g()).max(c.b()) > 24)
+        .count();
+    lit * 100 <= img.pixels.len()
+}
+
 fn phone_thumb(
     ui: &mut egui::Ui,
     p: &Palette,
     dev: &DeviceInfo,
     preview: Option<&egui::TextureHandle>,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(44.0, 78.0), Sense::hover());
+    let sense = if dev.online { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(44.0, 78.0), sense);
     let fill = if p.dark {
         Color32::from_rgb(0x15, 0x23, 0x3A)
     } else {
@@ -1118,7 +1181,8 @@ fn phone_thumb(
         Stroke::new(2.0_f32, border.gamma_multiply(alpha)),
         egui::StrokeKind::Inside,
     );
-    if let Some(tex) = preview.filter(|_| dev.online) {
+    let preview = preview.filter(|_| dev.online);
+    if let Some(tex) = preview {
         let inner = rect.shrink(3.0);
         let size = tex.size_vec2();
         let f = (inner.width() / size.x).min(inner.height() / size.y);
@@ -1127,13 +1191,10 @@ fn phone_thumb(
             .corner_radius(CornerRadius::same(6))
             .paint_at(ui, shown);
     }
-    if dev.mirroring {
-        let painter = ui.painter();
-        if preview.is_some() {
-            painter.circle_filled(rect.center(), 12.0, Color32::from_black_alpha(150));
-        }
+    // Over a real picture the accent border already says "mirroring".
+    if dev.mirroring && preview.is_none() {
         icons::paint(
-            painter,
+            ui.painter(),
             Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
             Icon::Play,
             p.accent,
@@ -1315,14 +1376,15 @@ pub(super) fn segmented<T: PartialEq + Copy>(
 /// Opens the Windows file picker on a helper thread and reports the chosen APK.
 fn pick_apk_async(evt_tx: Sender<WorkerEvent>, serials: Vec<String>) {
     thread::spawn(move || {
-        if let Some(path) = open_file_dialog("Android app (*.apk)", "*.apk") {
+        if let Some(path) = open_file_dialog("Android app (*.apk)", "*.apk", "Choose an app to install") {
             let _ = evt_tx.send(WorkerEvent::ApkChosen { serials, path });
         }
     });
 }
 
+/// Shows the Windows "Open" file picker (blocks until it closes; call it off the UI thread).
 #[cfg(windows)]
-fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
+pub(super) fn open_file_dialog(filter_name: &str, pattern: &str, title: &str) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
@@ -1333,7 +1395,7 @@ fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
     }
     filter.push(0);
     let mut buf = vec![0u16; 4096];
-    let title: Vec<u16> = "Choose an app to install\0".encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: all pointers reference live, NUL-terminated buffers for the call's duration.
     unsafe {
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
@@ -1352,7 +1414,7 @@ fn open_file_dialog(filter_name: &str, pattern: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn open_file_dialog(_filter_name: &str, _pattern: &str) -> Option<PathBuf> {
+pub(super) fn open_file_dialog(_filter_name: &str, _pattern: &str, _title: &str) -> Option<PathBuf> {
     None
 }
 

@@ -27,8 +27,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod agents_page;
 mod automations;
+mod backup_ui;
 mod devices;
+mod diagnostics;
 mod icons;
+mod keys_editor;
 mod mark_raster;
 mod onboarding;
 mod pages;
@@ -119,6 +122,7 @@ enum WorkerEvent {
         adb_ready: bool,
         scrcpy_ready: bool,
         scrcpy_version: Option<(u32, u32)>,
+        adb_version: Option<String>,
     },
     Toast {
         ok: bool,
@@ -140,6 +144,7 @@ enum WorkerEvent {
         name: String,
         cancelled: bool,
         steps_executed: usize,
+        failed_steps: usize,
     },
     /// The user picked an APK in the file dialog opened from the selection bar.
     ApkChosen {
@@ -217,6 +222,8 @@ struct MirrorApp {
     scrcpy_ready: bool,
     /// Installed scrcpy (major, minor), when known; gates the optional Settings switches.
     scrcpy_version: Option<(u32, u32)>,
+    /// Installed adb version for Settings, when known (asked once by the worker, then cached).
+    adb_version: Option<String>,
     /// Game key profiles (keymaps.json); whether they are on lives in `sync_ctrl`.
     keymaps: KeyMaps,
     picking_key: bool,
@@ -224,6 +231,8 @@ struct MirrorApp {
     /// Saved pictures for "Tap picture" steps, and the cut-out window when open.
     pictures: Vec<String>,
     picture_cap: Option<pictures::PictureCapture>,
+    /// Settings › Backup: file dialogs in progress and the restore window.
+    backup_ui: backup_ui::BackupUi,
     /// Live previews on device cards (Settings > Appearance), refreshed one phone at a time.
     previews: HashMap<String, egui::TextureHandle>,
     preview_last: HashMap<String, Instant>,
@@ -266,6 +275,7 @@ impl MirrorApp {
                 let adb_ready = find_adb().is_some();
                 let scrcpy_ready = find_scrcpy().is_some();
                 let scrcpy_version = adb_mirror::scrcpy_version();
+                let adb_version = adb_mirror::adb_version();
                 // DeviceInfo has no PartialEq, so compare the Debug text (maps sorted).
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 std::hash::Hash::hash(&format!(
@@ -278,6 +288,7 @@ impl MirrorApp {
                         adb_ready,
                         scrcpy_ready,
                         scrcpy_version,
+                        &adb_version,
                     )
                 ), &mut hasher);
                 let shown = std::hash::Hasher::finish(&hasher);
@@ -291,19 +302,19 @@ impl MirrorApp {
                     adb_ready,
                     scrcpy_ready,
                     scrcpy_version,
+                    adb_version,
                 });
                 changed
             };
 
             while let Ok(cmd) = cmd_rx.recv() {
-                match cmd {
+                let mut repaint = true;
+                let handle = || match cmd {
                     WorkerCmd::Refresh => {
                         // From here on a new Refresh may be queued again.
                         refresh_pending_worker.store(false, Ordering::Relaxed);
-                        if !emit_refresh(&evt_tx) {
-                            // Nothing shown changed: the event waits for the next frame.
-                            continue;
-                        }
+                        // Nothing shown changed: no repaint, the event waits for the next frame.
+                        repaint = emit_refresh(&evt_tx);
                     }
                     WorkerCmd::Start {
                         serial,
@@ -592,8 +603,9 @@ impl MirrorApp {
                                 WorkerEvent::Toast {
                                     ok: ok_cnt == results.len(),
                                     message: format!(
-                                        "APK installed on {ok_cnt}/{} device(s)",
-                                        results.len()
+                                        "APK installed on {ok_cnt}/{} device(s){}",
+                                        results.len(),
+                                        first_failure(&results, adb_mirror::explain_install_error)
                                     ),
                                 }
                             }
@@ -611,8 +623,9 @@ impl MirrorApp {
                                 WorkerEvent::Toast {
                                     ok: ok_cnt == results.len(),
                                     message: format!(
-                                        "Pushed file to /sdcard/Download/ on {ok_cnt}/{} device(s)",
-                                        results.len()
+                                        "Pushed file to /sdcard/Download/ on {ok_cnt}/{} device(s){}",
+                                        results.len(),
+                                        first_failure(&results, adb_mirror::explain_push_error)
                                     ),
                                 }
                             }
@@ -662,6 +675,19 @@ impl MirrorApp {
                             });
                         }
                     },
+                };
+                // A panic in one command is logged and shown; the worker carries on.
+                let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(handle));
+                if let Err(payload) = handled {
+                    let msg =
+                        adb_mirror::applog::caught_panic("the background worker", payload.as_ref());
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        ok: false,
+                        message: diagnostics::panic_toast(&msg),
+                    });
+                }
+                if !repaint {
+                    continue;
                 }
                 ctx.request_repaint();
             }
@@ -673,6 +699,8 @@ impl MirrorApp {
         if adb_mirror::automation::has_plaintext_pins(&automations) {
             let _ = adb_mirror::automation::save_automations(&automations);
         }
+        // Before the warnings are collected, so a set-aside keymaps.json shows on this start.
+        let keymaps = load_keymaps();
         let unmovable_data_files: Vec<String> = adb_mirror::take_data_warnings()
             .into_iter()
             .filter(|w| w.kept_as.is_none())
@@ -743,11 +771,13 @@ impl MirrorApp {
             adb_ready: find_adb().is_some(),
             scrcpy_ready: find_scrcpy().is_some(),
             scrcpy_version: None,
-            keymaps: load_keymaps(),
+            adb_version: None,
+            keymaps,
             picking_key: false,
             renaming_profile: None,
             pictures: adb_mirror::imagematch::list_pictures(),
             picture_cap: None,
+            backup_ui: backup_ui::BackupUi::default(),
             previews: HashMap::new(),
             preview_last: HashMap::new(),
             preview_busy: false,
@@ -785,14 +815,21 @@ impl MirrorApp {
         let _ = self.cmd_tx.send(cmd);
     }
 
-    fn persist_options(&self) {
-        let _ = save_config(&self.options);
+    fn persist_options(&mut self) {
+        if let Err(e) = save_config(&self.options) {
+            self.set_toast(false, format!("Couldn't save settings: {e}"));
+        }
     }
 
     fn set_toast(&mut self, ok: bool, message: impl Into<String>) {
+        let message = message.into();
+        // Errors go to the app log (quoted text left out), once per message in a row.
+        if !ok && self.toast.as_ref().is_none_or(|t| t.message != message) {
+            adb_mirror::applog::shown_error(&message);
+        }
         self.toast = Some(Toast {
             ok,
-            message: message.into(),
+            message,
             created: Instant::now(),
         });
     }
@@ -839,7 +876,7 @@ impl MirrorApp {
         }
         self.sync_ctrl.set_game_keys(
             self.sync_ctrl.game_keys_on(),
-            self.keymaps.active_binds().to_vec(),
+            &self.keymaps.active_profile(),
         );
     }
 
@@ -865,8 +902,10 @@ impl MirrorApp {
                     adb_ready,
                     scrcpy_ready,
                     scrcpy_version,
+                    adb_version,
                 } => {
                     self.scrcpy_version = scrcpy_version;
+                    self.adb_version = adb_version;
                     self.options.saved_wifi_hosts = saved_wifi_hosts;
                     if self.editing_serial.is_none() {
                         self.options.device_aliases = device_aliases;
@@ -1000,15 +1039,18 @@ impl MirrorApp {
                     name,
                     cancelled,
                     steps_executed,
+                    failed_steps,
                 } => {
                     self.auto_running = false;
                     self.auto_active_step = None;
                     let msg = if cancelled {
                         format!("Stopped '{name}' after {steps_executed} step(s)")
+                    } else if failed_steps > 0 {
+                        format!("Finished '{name}' with {failed_steps} failed step(s). See Last run below the steps.")
                     } else {
                         format!("Completed '{name}' ({steps_executed} step(s))")
                     };
-                    self.set_toast(!cancelled, msg);
+                    self.set_toast(!cancelled && failed_steps == 0, msg);
                 }
                 WorkerEvent::McpTest(result) => {
                     self.agents_ui.test = agents_page::TestState::Done(result);
@@ -1031,7 +1073,9 @@ impl MirrorApp {
     /// Saves every automation now (this also saves any edit still waiting).
     fn persist_automations(&mut self) {
         self.automations_dirty = None;
-        let _ = save_automations(&self.automations);
+        if let Err(e) = save_automations(&self.automations) {
+            self.set_toast(false, format!("Couldn't save automations: {e}"));
+        }
     }
 
     /// Saves an edit still waiting, if any.
@@ -1090,6 +1134,10 @@ impl MirrorApp {
             self.set_toast(false, "Add at least one step (or Record actions) first.");
             return;
         }
+        if let Some(problem) = adb_mirror::automation::problems(&auto).into_iter().next() {
+            self.set_toast(false, format!("Can't run '{}' yet. {problem}", auto.name.trim()));
+            return;
+        }
 
         self.auto_running = true;
         self.auto_run_logs.clear();
@@ -1101,6 +1149,8 @@ impl MirrorApp {
         let ctx_clone = ctx.clone();
 
         thread::spawn(move || {
+            // A panic during the run still ends it in the app, with an error toast.
+            let _guard = diagnostics::RunPanicGuard::new(&evt_tx, &ctx_clone, &auto.name);
             let report = run_automation(
                 &auto,
                 &serials,
@@ -1116,7 +1166,19 @@ impl MirrorApp {
                     ctx_clone.request_repaint();
                 },
             );
+            adb_mirror::applog::info(&format!(
+                "Automation '{}' finished: {} step(s) run, {} failed{}",
+                report.automation_name,
+                report.steps_executed,
+                report.logs.iter().filter(|l| !l.ok).count(),
+                if report.cancelled {
+                    ", stopped by the user"
+                } else {
+                    ""
+                }
+            ));
             let _ = evt_tx.send(WorkerEvent::AutomationFinished {
+                failed_steps: report.logs.iter().filter(|l| !l.ok).count(),
                 name: report.automation_name,
                 cancelled: report.cancelled,
                 steps_executed: report.steps_executed,
@@ -1144,7 +1206,9 @@ impl eframe::App for MirrorApp {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_events();
+        self.diagnostics_frame(ctx);
         self.picture_capture_window(ctx);
+        self.backup_window(ctx);
 
         // Live Macro Recorder: append newly recorded actions from mirrored phone windows in real time
         if self.sync_ctrl.is_recording() {
@@ -1322,6 +1386,21 @@ fn animating(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
 }
 
+/// `". <phone>: <why>"` for the first phone that failed, in plain words, or `""` when none did.
+fn first_failure(results: &[adb_mirror::BroadcastResult], explain: fn(&str) -> String) -> String {
+    let mut failed = results.iter().filter(|r| !r.ok);
+    let Some(first) = failed.next() else {
+        return String::new();
+    };
+    let more = failed.count();
+    let also = if more > 0 {
+        format!(" Also failed on {more} more.")
+    } else {
+        String::new()
+    };
+    format!(". {}: {}{also}", first.serial, explain(&first.message))
+}
+
 fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     let bg = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
     egui::Frame::NONE
@@ -1350,6 +1429,7 @@ fn make_app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    adb_mirror::applog::install_panic_hook(brand::GUI_NAME);
     if !acquire_single_instance_or_focus() {
         return Ok(());
     }

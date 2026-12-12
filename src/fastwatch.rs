@@ -8,7 +8,7 @@
 //! `adb shell input tap`. Without a mirror window it asks the phone for an uncompressed
 //! screenshot, which still skips the compression.
 
-use crate::imagematch::{self, Gray, Prepared, MATCH_THRESHOLD};
+use crate::imagematch::{self, Gray, Picture, PictureMatch, Prepared, Rgb, Search, Verdict};
 use crate::sync::FastInput;
 use crate::{active_sessions, find_adb, new_hidden_command, query_screen_size};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,9 @@ const WINDOW_PAUSE: Duration = Duration::from_millis(8);
 /// How often to look for a mirror window while there is none (it may open mid-step).
 #[cfg(windows)]
 const WINDOW_SEARCH_EVERY: Duration = Duration::from_secs(2);
+/// After the first look, other sizes are tried one at a time on every this many looks (and
+/// only when the usual size misses), so the watch keeps looking quickly.
+const OTHER_SIZES_EVERY: u32 = 5;
 
 #[derive(Debug, Clone, Default)]
 pub struct WatchReport {
@@ -37,6 +40,8 @@ pub struct WatchReport {
     pub adb_reason: Option<&'static str>,
     pub elapsed: Duration,
     pub best_score: f32,
+    /// A spot matched but had another colour (with the colour check on).
+    pub wrong_colour: bool,
     pub cancelled: bool,
     /// When the first tap was sent.
     pub first_tap_at: Option<Instant>,
@@ -54,6 +59,8 @@ impl WatchReport {
 /// One look at the phone's screen.
 struct Look {
     gray: Gray,
+    /// The same in colour, when asked for (for the colour check).
+    colour: Option<Rgb>,
     /// Phone pixels per picture pixel, across and down.
     scale: (f32, f32),
     from_window: bool,
@@ -79,6 +86,25 @@ pub fn watch_and_tap(
     keep_tapping: bool,
     cancel: &AtomicBool,
 ) -> Result<WatchReport, String> {
+    let picture = Picture {
+        gray: picture.clone(),
+        short_side: picture_short_side,
+        colour: None,
+        cut: None,
+    };
+    watch_and_tap_with(serial, &picture, &PictureMatch::default(), timeout, keep_tapping, cancel)
+}
+
+/// [`watch_and_tap`] with the step's match strictness, colour check and region. The region
+/// is taken on the phone's screen (inside the mirror window's black bars, if any).
+pub fn watch_and_tap_with(
+    serial: &str,
+    picture: &Picture,
+    matching: &PictureMatch,
+    timeout: Duration,
+    keep_tapping: bool,
+    cancel: &AtomicBool,
+) -> Result<WatchReport, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let input = FastInput::hold(serial);
     let mut eyes = Eyes::new(serial, &adb);
@@ -87,6 +113,9 @@ pub fn watch_and_tap(
         best_score: -1.0,
         ..Default::default()
     };
+    let colour = picture.colour.filter(|_| matching.check_colour);
+    // The size it was last found at is tried first; the others now and then.
+    let mut size = 1.0f32;
     let mut last_tap: Option<Instant> = None;
     // The picture readied for the current screen size, so it isn't shrunk again every look.
     let mut prepared: Option<Prepared> = None;
@@ -95,20 +124,44 @@ pub fn watch_and_tap(
             report.cancelled = true;
             break;
         }
-        let look = eyes.look()?;
+        let look = eyes.look(colour.is_some())?;
         report.looks += 1;
         if look.from_window {
             report.window_looks += 1;
         } else {
             report.adb_reason = Some(eyes.why_adb());
         }
-        let ready = match &mut prepared {
-            Some(p) if p.fits(&look.gray) => p,
-            slot => slot.insert(Prepared::new(picture, picture_short_side, look.gray.w, look.gray.h)),
+        let sizes = sizes_to_try(size, report.looks);
+        let verdict = if sizes == [1.0] && matching.region().is_none() && colour.is_none() {
+            // The usual case, the whole screen at the expected size: the picture is readied
+            // once for this screen size instead of on every look.
+            let ready = match &mut prepared {
+                Some(p) if p.fits(&look.gray) => p,
+                slot => slot.insert(Prepared::new(&picture.gray, picture.short_side, look.gray.w, look.gray.h)),
+            };
+            let best = imagematch::find_prepared(&look.gray, ready);
+            let min_score = matching.threshold();
+            Verdict {
+                hit: best.filter(|f| f.score >= min_score),
+                best,
+                wrong_colour: false,
+            }
+        } else {
+            let search = Search {
+                min_score: matching.threshold(),
+                region: matching.region(),
+                scales: &sizes,
+                colour: colour.and_then(|want| Some((look.colour.as_ref()?, want))),
+            };
+            imagematch::look_for(&look.gray, &picture.gray, picture.short_side, &search)
         };
-        if let Some(f) = imagematch::find_prepared(&look.gray, ready) {
-            report.best_score = report.best_score.max(f.score);
-            if f.score >= MATCH_THRESHOLD && last_tap.is_none_or(|t| t.elapsed() >= TAP_GAP) {
+        if let Some(b) = verdict.best {
+            report.best_score = report.best_score.max(b.score);
+        }
+        report.wrong_colour |= verdict.wrong_colour;
+        if let Some(f) = verdict.hit {
+            size = f.scale;
+            if last_tap.is_none_or(|t| t.elapsed() >= TAP_GAP) {
                 let (x, y) = look.to_phone(f.x, f.y);
                 input.tap(x, y);
                 report.taps += 1;
@@ -133,6 +186,20 @@ pub fn watch_and_tap(
     }
     report.elapsed = started.elapsed();
     Ok(report)
+}
+
+/// Sizes to try on look number `look` (from 1): the one it was last found at; on the first
+/// look all the others too; and on every [`OTHER_SIZES_EVERY`]th look one other size, in
+/// turn, so no single look gets much slower.
+fn sizes_to_try(last: f32, look: u32) -> Vec<f32> {
+    let others: Vec<f32> = imagematch::SIZES.iter().copied().filter(|&s| s != last).collect();
+    let mut sizes = vec![last];
+    if look == 1 {
+        sizes.extend(others);
+    } else if look.is_multiple_of(OTHER_SIZES_EVERY) {
+        sizes.push(others[(look / OTHER_SIZES_EVERY) as usize % others.len()]);
+    }
+    sizes
 }
 
 /// Where the screen comes from: the mirror window when it shows the phone's screen,
@@ -209,14 +276,16 @@ impl Eyes {
         self.spare = look.gray.px;
     }
 
-    fn look(&mut self) -> Result<Look, String> {
+    /// One look at the screen, also in colour when `colour` is set.
+    fn look(&mut self, colour: bool) -> Result<Look, String> {
         #[cfg(windows)]
-        if let Some(look) = self.window_look() {
+        if let Some(look) = self.window_look(colour) {
             return Ok(look);
         }
-        let gray = adb_screen(&self.adb, &self.serial)?;
+        let (gray, colour) = adb_screen(&self.adb, &self.serial, colour)?;
         Ok(Look {
             gray,
+            colour,
             scale: (1.0, 1.0),
             from_window: false,
         })
@@ -225,7 +294,7 @@ impl Eyes {
     /// A look through the mirror window; `None` when it's closed, minimised or doesn't
     /// show the phone's screen (then adb is used).
     #[cfg(windows)]
-    fn window_look(&mut self) -> Option<Look> {
+    fn window_look(&mut self, colour: bool) -> Option<Look> {
         let Some(phone) = self.phone else {
             self.why_adb = "couldn't read the phone's screen size";
             return None;
@@ -237,7 +306,7 @@ impl Eyes {
             }
             return None;
         };
-        let grabbed = match window.grab() {
+        let (grabbed, grabbed_colour) = match window.grab(colour) {
             Ok(Some(g)) => g,
             Ok(None) => {
                 self.why_adb = "the mirror window is minimised or can't be copied";
@@ -261,7 +330,7 @@ impl Eyes {
             // The first time, compare with a real screenshot: a mirror showing the camera
             // or a second screen, or a window Windows can't copy (all black), isn't used.
             self.checked = true;
-            if let Ok(real) = adb_screen(&self.adb, &self.serial) {
+            if let Ok((real, _)) = adb_screen(&self.adb, &self.serial, false) {
                 if !same_screen(&gray, &real) {
                     if let Some(w) = self.window.take() {
                         self.rejected.push(w.hwnd());
@@ -274,6 +343,7 @@ impl Eyes {
         Some(Look {
             scale: (pw as f32 / w as f32, ph as f32 / h as f32),
             gray,
+            colour: grabbed_colour.map(|c| c.crop(x, y, w, h)),
             from_window: true,
         })
     }
@@ -321,8 +391,9 @@ pub(crate) fn same_screen(window: &Gray, real: &Gray) -> bool {
     cov / (ca * cb) >= 0.6
 }
 
-/// An uncompressed screenshot (`screencap` without `-p`) in grayscale.
-fn adb_screen(adb: &Path, serial: &str) -> Result<Gray, String> {
+/// An uncompressed screenshot (`screencap` without `-p`) in grayscale, and in colour when
+/// `colour` is set.
+fn adb_screen(adb: &Path, serial: &str, colour: bool) -> Result<(Gray, Option<Rgb>), String> {
     let out = new_hidden_command(adb)
         .args(["-s", serial, "exec-out", "screencap"])
         .output()
@@ -330,12 +401,22 @@ fn adb_screen(adb: &Path, serial: &str) -> Result<Gray, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    parse_raw_screencap(&out.stdout)
+    if colour {
+        let rgb = parse_raw_screencap_rgb(&out.stdout)?;
+        Ok((rgb.to_gray(), Some(rgb)))
+    } else {
+        Ok((parse_raw_screencap(&out.stdout)?, None))
+    }
 }
 
 /// Reads `screencap`'s raw output: width, height and pixel format (12 bytes, 16 from
 /// Android 12 with the colour space), then the pixels.
 pub(crate) fn parse_raw_screencap(b: &[u8]) -> Result<Gray, String> {
+    parse_raw_screencap_rgb(b).map(|c| c.to_gray())
+}
+
+/// [`parse_raw_screencap`] in colour.
+pub(crate) fn parse_raw_screencap_rgb(b: &[u8]) -> Result<Rgb, String> {
     let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     if b.len() < 12 {
         return Err("The phone sent no screen".to_string());
@@ -354,30 +435,23 @@ pub(crate) fn parse_raw_screencap(b: &[u8]) -> Result<Gray, String> {
         _ => return Err(format!("Unexpected screen size {w}x{h} for {} bytes", b.len())),
     };
     let px = &b[header..];
-    let gray: Vec<u8> = match (format, bytes_per_px) {
+    let rgb: Vec<u8> = match (format, bytes_per_px) {
         (_, 2) => px
             .as_chunks::<2>().0.iter()
-            .map(|c| {
+            .flat_map(|c| {
                 let v = u16::from_le_bytes([c[0], c[1]]) as u32;
-                let (r, g, bl) = (((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3);
-                ((r * 77 + g * 150 + bl * 29) >> 8) as u8
+                [((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3].map(|c| c as u8)
             })
             .collect(),
-        (5, _) => px
-            .as_chunks::<4>().0.iter()
-            .map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8)
-            .collect(),
-        _ => px
-            .as_chunks::<4>().0.iter()
-            .map(|c| ((c[0] as u32 * 77 + c[1] as u32 * 150 + c[2] as u32 * 29) >> 8) as u8)
-            .collect(),
+        (5, _) => px.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0]]).collect(),
+        _ => px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect(),
     };
-    Ok(Gray::new(w, h, gray))
+    Ok(Rgb::new(w, h, rgb))
 }
 
 #[cfg(windows)]
 mod win {
-    use crate::imagematch::Gray;
+    use crate::imagematch::{Gray, Rgb};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
@@ -472,8 +546,9 @@ mod win {
         }
 
         /// `Err` when the window is gone; `Ok(None)` when it can't be copied right now
-        /// (minimised, tiny).
-        pub fn grab(&mut self) -> Result<Option<&Gray>, ()> {
+        /// (minimised, tiny). The copy is in grayscale (kept in this grabber and reused), and
+        /// also in colour when `colour` is set.
+        pub fn grab(&mut self, colour: bool) -> Result<Option<(&Gray, Option<Rgb>)>, ()> {
             let hwnd = self.hwnd as HWND;
             let _real = RealPixels::new();
             unsafe {
@@ -507,7 +582,9 @@ mod win {
                         .map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8),
                 );
                 (self.gray.w, self.gray.h) = (w, h);
-                Ok(Some(&self.gray))
+                let rgb = colour
+                    .then(|| Rgb::new(w, h, px.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0]]).collect()));
+                Ok(Some((&self.gray, rgb)))
             }
         }
 
@@ -630,11 +707,98 @@ mod tests {
     fn spots_map_back_to_phone_pixels() {
         let look = Look {
             gray: Gray::new(1, 1, vec![0]),
+            colour: None,
             scale: (3.0, 3.0),
             from_window: true,
         };
         assert_eq!(look.to_phone(0, 0), (1, 1));
         assert_eq!(look.to_phone(359, 799), (1078, 2398));
+    }
+
+    #[test]
+    fn other_sizes_are_tried_only_now_and_then() {
+        assert_eq!(sizes_to_try(1.0, 1), imagematch::SIZES.to_vec(), "all on the first look");
+        assert_eq!(sizes_to_try(1.0, 2), vec![1.0]);
+        assert_eq!(sizes_to_try(1.0, OTHER_SIZES_EVERY - 1), vec![1.0]);
+        // Then one other size at a time, each in turn.
+        let others: Vec<f32> = (1..=4).map(|i| sizes_to_try(1.0, i * OTHER_SIZES_EVERY)[1]).collect();
+        assert_eq!(sizes_to_try(1.0, OTHER_SIZES_EVERY).len(), 2);
+        let mut sorted = others.clone();
+        sorted.sort_by(f32::total_cmp);
+        assert_eq!(sorted, vec![0.8, 0.9, 1.1, 1.25], "{others:?}");
+        // Found at 0.8 once: 0.8 goes first from then on, and 1.0 is among the others.
+        assert_eq!(sizes_to_try(0.8, 3), vec![0.8]);
+        let others: Vec<f32> = (1..=4).map(|i| sizes_to_try(0.8, i * OTHER_SIZES_EVERY)[1]).collect();
+        assert!(others.contains(&1.0) && !others.contains(&0.8), "{others:?}");
+    }
+
+    #[test]
+    fn raw_screenshots_are_read_in_colour() {
+        let c = parse_raw_screencap_rgb(&raw(2, 1, 1, 16, &[255, 0, 0, 255, 10, 20, 30, 255])).unwrap();
+        assert_eq!(c.px, vec![255, 0, 0, 10, 20, 30]);
+        // BGRA: blue first.
+        let c = parse_raw_screencap_rgb(&raw(1, 1, 5, 12, &[255, 0, 0, 255])).unwrap();
+        assert_eq!(c.px, vec![0, 0, 255]);
+        // RGB_565 pure red.
+        let c = parse_raw_screencap_rgb(&raw(1, 1, 4, 12, &0xf800u16.to_le_bytes())).unwrap();
+        assert_eq!(c.px, vec![248, 0, 0]);
+        assert_eq!(c.to_gray(), parse_raw_screencap(&raw(1, 1, 4, 12, &0xf800u16.to_le_bytes())).unwrap());
+    }
+
+    /// What the other sizes, the region and the colour check cost a watch per look, with no
+    /// phone: `cargo test --release match_cost_per_look -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn match_cost_per_look() {
+        let noise = |w: u32, h: u32, seed: u32| {
+            let mut s = seed;
+            let px = (0..w * h)
+                .map(|i| {
+                    s = s.wrapping_mul(1103515245).wrapping_add(12345);
+                    // Blocks of detail like a real screen, plus noise.
+                    (((i % w) / 24 + (i / w) / 24) % 3 * 70) as u8 + ((s >> 16) % 30) as u8
+                })
+                .collect();
+            Gray::new(w, h, px)
+        };
+        // A picture that isn't on the screen (diagonal stripes): the worst case, every size
+        // is searched.
+        let picture = Gray::new(150, 100, (0..150 * 100u32).map(|i| ((i % 150 + 2 * (i / 150)) / 13 % 2 * 150 + 40) as u8).collect());
+        let time = |n: u32, f: &dyn Fn()| {
+            let t = Instant::now();
+            for _ in 0..n {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / n as f64
+        };
+        for (w, h, what) in [(432u32, 960u32, "mirror window content"), (1080, 2400, "adb screenshot")] {
+            let screen = noise(w, h, 7);
+            let run = |scales: &[f32], region: Option<[f32; 4]>| {
+                let s = Search { min_score: 0.8, region, scales, colour: None };
+                imagematch::look_for(&screen, &picture, Some(1080), &s);
+            };
+            let s = Search { min_score: 0.8, region: None, scales: &imagematch::SIZES, colour: None };
+            assert_eq!(imagematch::look_for(&screen, &picture, Some(1080), &s).hit, None);
+            let one = time(20, &|| run(&[1.0], None));
+            let two = time(20, &|| run(&[1.0, 1.25], None));
+            let all = time(20, &|| run(&imagematch::SIZES, None));
+            let half = time(20, &|| run(&[1.0], Some([0.0, 0.5, 1.0, 1.0])));
+            let n = OTHER_SIZES_EVERY as f64;
+            let avg = (one * (n - 1.0) + two) / n;
+            // The colour copy a look makes with the colour check on (window: BGRA to RGB, then the crop).
+            let bgra = vec![128u8; (w * h * 4) as usize];
+            let colour = time(20, &|| {
+                let c = Rgb::new(w, h, bgra.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0]]).collect());
+                std::hint::black_box(c.crop(0, 0, w, h));
+            });
+            println!(
+                "{what} {w}x{h}: one size {one:.1} ms, all {} sizes (Tap picture, first watch look) {all:.1} ms, \
+                 one more every {OTHER_SIZES_EVERY} looks {two:.1} ms, watch average {avg:.1} ms (+{:.0}%), \
+                 bottom half only {half:.1} ms, colour copy {colour:.1} ms",
+                imagematch::SIZES.len(),
+                (avg / one - 1.0) * 100.0,
+            );
+        }
     }
 
     /// Needs a phone, ideally with its mirror open:
@@ -657,10 +821,10 @@ mod tests {
             imagematch::decode_png_gray(&png).unwrap();
         }));
         let raw_ms = time(5, Box::new(|| {
-            adb_screen(&adb, &serial).unwrap();
+            adb_screen(&adb, &serial, false).unwrap();
         }));
         let mut eyes = Eyes::new(&serial, &adb);
-        let first = eyes.look().unwrap(); // also checks the window against a real screenshot
+        let first = eyes.look(false).unwrap(); // also checks the window against a real screenshot
         if let Ok(path) = std::env::var("MP_TEST_DUMP") {
             let g = &first.gray;
             std::fs::write(&path, imagematch::encode_png_gray(g, g.w.min(g.h)).unwrap()).unwrap();
@@ -668,7 +832,7 @@ mod tests {
         }
         let mut window_looks = 0;
         let look_ms = time(30, Box::new(|| {
-            if eyes.look().unwrap().from_window {
+            if eyes.look(false).unwrap().from_window {
                 window_looks += 1;
             }
         }));
@@ -682,7 +846,7 @@ mod tests {
             .unwrap();
         let piece = g.crop(px, py, pw, ph);
         println!("piece contrast {:.1}", piece.contrast());
-        let next = eyes.look().unwrap();
+        let next = eyes.look(false).unwrap();
         let t = Instant::now();
         let found = imagematch::find(&next.gray, &piece, Some(g.w.min(g.h)));
         let find_ms = t.elapsed().as_millis();
@@ -709,7 +873,7 @@ mod tests {
         let hwnd = win::mirror_window(pid).expect("no window");
         let mut g = win::Grabber::new(hwnd);
         let t = Instant::now();
-        let gray = g.grab().unwrap().expect("not copied");
+        let (gray, _) = g.grab(false).unwrap().expect("not copied");
         println!("pid {pid} hwnd {hwnd:#x}: {}x{} in {} ms, contrast {:.1}", gray.w, gray.h, t.elapsed().as_millis(), gray.contrast());
         std::fs::write(&path, imagematch::encode_png_gray(gray, gray.w.min(gray.h)).unwrap()).unwrap();
     }

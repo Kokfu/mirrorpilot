@@ -9,13 +9,15 @@ use crate::{
     read_data_file, DataFile, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
-    new_hidden_command, screenshot_png, BroadcastResult,
+    find_ui_node_center, is_valid_png, new_hidden_command, screenshot_png, BroadcastResult,
 };
-use crate::fastwatch::{watch_and_tap, WatchReport};
-use crate::imagematch::{self, Gray};
+use crate::fastwatch::{watch_and_tap_with, WatchReport};
+use crate::imagematch::{self, Gray, Picture, PictureMatch, Rgb, Search};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -89,6 +91,10 @@ pub enum AutomationStep {
         /// Skip cleanly instead of failing when the picture doesn't show up.
         #[serde(default)]
         optional: bool,
+        /// Match strictness, colour check and where to look (`min_score`, `check_colour`,
+        /// `region` in the JSON; each left out when not set).
+        #[serde(flatten)]
+        matching: PictureMatch,
     },
     /// Watches for a saved picture many times a second (through the phone's mirror window
     /// when it's open) and taps it the moment it shows. For things on screen only briefly.
@@ -101,7 +107,41 @@ pub enum AutomationStep {
         /// Tap every time it shows (falling or moving things), until it's gone for 3 s.
         #[serde(default)]
         keep_tapping: bool,
+        #[serde(flatten)]
+        matching: PictureMatch,
     },
+    /// Starts an If block: the steps up to its Else (or End if) run only on the phones
+    /// where the saved picture shows within `wait_secs`.
+    IfImage {
+        image: String,
+        #[serde(default = "default_if_wait")]
+        wait_secs: u64,
+    },
+    /// Starts an If block that checks for text on screen, like [`AutomationStep::IfImage`].
+    IfText {
+        query: String,
+        #[serde(default)]
+        exact: bool,
+        #[serde(default = "default_if_wait")]
+        wait_secs: u64,
+    },
+    /// The steps after it run on the phones that reached the If but where it didn't hold.
+    Else,
+    /// Ends an If block: every phone that reached the If carries on.
+    EndIf,
+    /// Waits until a saved picture is no longer on screen.
+    WaitImageGone {
+        image: String,
+        #[serde(default = "default_image_wait")]
+        timeout_secs: u64,
+        /// Count it as fine instead of failed when the picture is still there at the end.
+        #[serde(default)]
+        optional: bool,
+    },
+}
+
+fn default_if_wait() -> u64 {
+    3
 }
 
 fn default_image_wait() -> u64 {
@@ -138,17 +178,51 @@ impl AutomationStep {
             AutomationStep::Screenshot => "Take Screenshot",
             AutomationStep::TapImage { .. } => "Tap Picture",
             AutomationStep::WatchImage { .. } => "Watch Picture (fast)",
+            AutomationStep::IfImage { .. } => "If Picture Shown",
+            AutomationStep::IfText { .. } => "If Text Shown",
+            AutomationStep::Else => "Else",
+            AutomationStep::EndIf => "End If",
+            AutomationStep::WaitImageGone { .. } => "Wait Until Picture Gone",
         }
     }
 
-    /// The saved picture a "Tap picture" or "Watch picture" step looks for.
+    /// The saved picture a picture step ("Tap picture", "If picture shown", …) looks for.
     pub fn picture_mut(&mut self) -> Option<&mut String> {
         match self {
             AutomationStep::TapImage { image, .. } | AutomationStep::WatchImage { image, .. } => {
                 Some(image)
             }
+            AutomationStep::IfImage { image, .. } | AutomationStep::WaitImageGone { image, .. } => {
+                Some(image)
+            }
             _ => None,
         }
+    }
+
+    /// How a "Tap picture" or "Watch picture" step matches its picture.
+    pub fn picture_match_mut(&mut self) -> Option<&mut PictureMatch> {
+        match self {
+            AutomationStep::TapImage { matching, .. } | AutomationStep::WatchImage { matching, .. } => {
+                Some(matching)
+            }
+            _ => None,
+        }
+    }
+
+    /// The saved picture a picture step looks for, read-only.
+    pub fn picture(&self) -> Option<&str> {
+        match self {
+            AutomationStep::TapImage { image, .. }
+            | AutomationStep::WatchImage { image, .. }
+            | AutomationStep::IfImage { image, .. }
+            | AutomationStep::WaitImageGone { image, .. } => Some(image),
+            _ => None,
+        }
+    }
+
+    /// True for the steps that start an If block.
+    pub fn starts_block(&self) -> bool {
+        matches!(self, AutomationStep::IfImage { .. } | AutomationStep::IfText { .. })
     }
 
     pub fn summary(&self) -> String {
@@ -211,12 +285,16 @@ impl AutomationStep {
                 image,
                 timeout_secs,
                 optional,
+                matching,
             } => {
                 let name = if image.is_empty() { "(no picture chosen)" } else { image };
+                let how = matching.describe();
                 if *optional {
-                    format!("Tap picture '{name}' if it shows within {timeout_secs}s")
+                    let how = how.map(|h| format!(" ({h})")).unwrap_or_default();
+                    format!("Tap picture '{name}' if it shows within {timeout_secs}s{how}")
                 } else {
-                    format!("Tap picture '{name}' (wait up to {timeout_secs}s)")
+                    let how = how.map(|h| format!("; {h}")).unwrap_or_default();
+                    format!("Tap picture '{name}' (wait up to {timeout_secs}s{how})")
                 }
             }
             AutomationStep::WatchImage {
@@ -224,11 +302,32 @@ impl AutomationStep {
                 timeout_secs,
                 optional,
                 keep_tapping,
+                matching,
             } => {
                 let name = if image.is_empty() { "(no picture chosen)" } else { image };
                 let what = if *keep_tapping { "tap it every time it shows" } else { "tap it" };
                 let skip = if *optional { ", skip if not seen" } else { "" };
-                format!("Watch for picture '{name}' and {what} (up to {timeout_secs}s{skip})")
+                let how = matching.describe().map(|h| format!("; {h}")).unwrap_or_default();
+                format!("Watch for picture '{name}' and {what} (up to {timeout_secs}s{skip}{how})")
+            }
+            AutomationStep::IfImage { image, wait_secs } => {
+                let name = if image.is_empty() { "(no picture chosen)" } else { image };
+                format!("If picture '{name}' shows (look up to {wait_secs}s)")
+            }
+            AutomationStep::IfText { query, exact, wait_secs } => {
+                let exact = if *exact { " exactly" } else { "" };
+                format!("If text '{query}' shows{exact} (look up to {wait_secs}s)")
+            }
+            AutomationStep::Else => "Else (phones where it didn't show)".to_string(),
+            AutomationStep::EndIf => "End if".to_string(),
+            AutomationStep::WaitImageGone {
+                image,
+                timeout_secs,
+                optional,
+            } => {
+                let name = if image.is_empty() { "(no picture chosen)" } else { image };
+                let skip = if *optional { ", fine if it stays" } else { "" };
+                format!("Wait until picture '{name}' is gone (max {timeout_secs}s{skip})")
             }
         }
     }
@@ -361,7 +460,8 @@ pub fn default_starter_automations() -> Vec<Automation> {
 /// Copy of `automations.json` as it was before the last save that changed it.
 pub const BACKUP_FILE: &str = "automations.backup.json";
 /// Copy that MirrorPilot/ADB Mirror 0.7 can read, written only while an automation uses a
-/// step 0.7 doesn't know ("Tap picture"); those steps are left out of it.
+/// step 0.7 doesn't know ("Tap picture", "If picture shown", …); those steps (and whole
+/// If blocks) are left out of it.
 pub const FOR_07_FILE: &str = "automations.for-0.7.json";
 
 pub fn load_automations() -> Vec<Automation> {
@@ -462,24 +562,67 @@ pub fn without_pins(list: &[Automation], replacement: &str) -> Vec<Automation> {
 }
 
 /// True for steps that version 0.7 can't read (one such step makes 0.7 discard the file).
-fn is_new_in_08(step: &AutomationStep) -> bool {
-    matches!(step, AutomationStep::TapImage { .. } | AutomationStep::WatchImage { .. })
+fn unknown_to_07(step: &AutomationStep) -> bool {
+    !matches!(
+        step,
+        AutomationStep::Unlock { .. }
+            | AutomationStep::OpenUrl { .. }
+            | AutomationStep::LaunchApp { .. }
+            | AutomationStep::TapText { .. }
+            | AutomationStep::IfTextTap { .. }
+            | AutomationStep::WaitText { .. }
+            | AutomationStep::Scroll { .. }
+            | AutomationStep::TapPos { .. }
+            | AutomationStep::SwipePos { .. }
+            | AutomationStep::TypeText { .. }
+            | AutomationStep::PressKey { .. }
+            | AutomationStep::Wait { .. }
+            | AutomationStep::Screenshot
+    )
 }
 
 /// The list without steps 0.7 can't read, or `None` when the list needs no changes.
+/// A whole If block (from the If to its End if) is left out, steps inside it too: 0.7
+/// would otherwise run both the If and the Else steps on every phone.
 fn readable_by_07(list: &[Automation]) -> Option<Vec<Automation>> {
-    if !list.iter().any(|a| a.steps.iter().any(is_new_in_08)) {
+    if !list.iter().any(|a| a.steps.iter().any(unknown_to_07)) {
         return None;
     }
     Some(
         list.iter()
             .map(|a| {
                 let mut a = a.clone();
-                let before = a.steps.len();
-                a.steps.retain(|s| !is_new_in_08(s));
-                let removed = before - a.steps.len();
+                let (mut pictures, mut in_blocks, mut depth) = (0usize, 0usize, 0usize);
+                a.steps = std::mem::take(&mut a.steps)
+                    .into_iter()
+                    .filter(|s| {
+                        if s.starts_block() || depth > 0 {
+                            if s.starts_block() {
+                                depth += 1;
+                            } else if *s == AutomationStep::EndIf {
+                                depth -= 1;
+                            }
+                            in_blocks += 1;
+                            false
+                        } else if matches!(s, AutomationStep::Else | AutomationStep::EndIf) {
+                            in_blocks += 1;
+                            false
+                        } else if unknown_to_07(s) {
+                            pictures += 1;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+                let removed = pictures + in_blocks;
                 if removed > 0 {
-                    let note = format!("[{removed} Tap picture step(s) left out for version 0.7]");
+                    let what = match (pictures > 0, in_blocks > 0) {
+                        (true, true) => "picture steps and If blocks",
+                        (true, false) => "picture steps",
+                        _ => "If blocks",
+                    };
+                    let note = format!("[{removed} step(s) left out for version 0.7: {what}]");
                     a.description = if a.description.is_empty() {
                         note
                     } else {
@@ -601,48 +744,118 @@ fn summarize_broadcast(results: Result<Vec<BroadcastResult>, String>) -> (bool, 
     }
 }
 
-/// Looks for `image` on one phone until `timeout_secs` pass, then taps it.
-/// Returns Ok(Some(score)) when tapped, Ok(None) when it never showed up.
-fn tap_image_on(serial: &str, picture: &Gray, from_short_side: Option<u32>, timeout_secs: u64) -> Result<Option<f32>, String> {
+/// What one phone's "Tap picture" found.
+#[derive(Debug, Default)]
+struct PictureSeen {
+    /// The score of the spot tapped; `None` when it never showed up or `cancel` was set.
+    tapped: Option<f32>,
+    /// The most similar spot seen in any look.
+    best: Option<f32>,
+    /// A spot matched but had another colour.
+    wrong_colour: bool,
+}
+
+/// The colour to check for, when the step asks and the picture was saved in colour.
+fn colour_to_check(picture: &Picture, matching: &PictureMatch) -> Option<[f32; 3]> {
+    picture.colour.filter(|_| matching.check_colour)
+}
+
+/// Run log note for a colour check that can't be done.
+const NO_COLOUR_NOTE: &str = "; colour not checked: this picture was saved without colour, cut it out again";
+
+/// The " (best match 0.74, needs 0.80)" note for phones that didn't see the picture.
+fn miss_note(best: Option<f32>, wrong_colour: bool, matching: &PictureMatch) -> String {
+    imagematch::miss_hint(best, matching.threshold(), wrong_colour)
+        .map(|h| format!(" ({h})"))
+        .unwrap_or_default()
+}
+
+/// Looks for `picture` on one phone until `timeout_secs` pass, then taps it. A look that
+/// doesn't find it at the expected size also tries a few other sizes.
+fn tap_image_on(
+    serial: &str,
+    picture: &Picture,
+    matching: &PictureMatch,
+    timeout_secs: u64,
+    cancel: &AtomicBool,
+) -> Result<PictureSeen, String> {
     let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let colour = colour_to_check(picture, matching);
+    let mut seen = PictureSeen::default();
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(seen);
+        }
         let png = screenshot_png(serial)?;
-        let (screen, _) = imagematch::decode_png_gray(&png)?;
-        if let Some(f) = imagematch::find(&screen, picture, from_short_side) {
-            if f.score >= imagematch::MATCH_THRESHOLD {
-                let out = new_hidden_command(&adb)
-                    .args(["-s", serial, "shell", &format!("input tap {} {}", f.x, f.y)])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                return if out.status.success() {
-                    Ok(Some(f.score))
-                } else {
-                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-                };
+        let search = Search {
+            min_score: matching.threshold(),
+            region: matching.region(),
+            scales: &imagematch::SIZES,
+            colour: None,
+        };
+        let verdict = match colour {
+            Some(want) => {
+                let (w, h, rgba) = imagematch::decode_png_rgba(&png)?;
+                let screen = Rgb::from_rgba(w, h, &rgba);
+                let search = Search { colour: Some((&screen, want)), ..search };
+                imagematch::look_for(&screen.to_gray(), &picture.gray, picture.short_side, &search)
             }
+            None => {
+                let (screen, _) = imagematch::decode_png_gray(&png)?;
+                imagematch::look_for(&screen, &picture.gray, picture.short_side, &search)
+            }
+        };
+        if let Some(b) = verdict.best {
+            seen.best = Some(seen.best.map_or(b.score, |s| s.max(b.score)));
+        }
+        seen.wrong_colour |= verdict.wrong_colour;
+        if let Some(f) = verdict.hit {
+            let out = new_hidden_command(&adb)
+                .args(["-s", serial, "shell", &format!("input tap {} {}", f.x, f.y)])
+                .output()
+                .map_err(|e| e.to_string())?;
+            return if out.status.success() {
+                seen.tapped = Some(f.score);
+                Ok(seen)
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            };
         }
         if std::time::Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(seen);
         }
-        thread::sleep(Duration::from_millis(400));
+        // Pause before the next look, in short pieces so Stop answers quickly.
+        for _ in 0..4 {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(seen);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
-fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optional: bool) -> (bool, String) {
+fn execute_tap_image(
+    serials: &[String],
+    image: &str,
+    matching: &PictureMatch,
+    timeout_secs: u64,
+    optional: bool,
+    cancel: &AtomicBool,
+) -> (bool, String) {
     if image.trim().is_empty() {
         return (false, "No picture chosen for this step".to_string());
     }
-    let (picture, short_side) = match imagematch::load_picture(image) {
+    let picture = match imagematch::load_full_picture(image) {
         Ok(p) => p,
         Err(e) => return (false, e),
     };
-    let results: Vec<Result<Option<f32>, String>> = thread::scope(|scope| {
+    let results: Vec<Result<PictureSeen, String>> = thread::scope(|scope| {
         let handles: Vec<_> = serials
             .iter()
             .map(|serial| {
                 let picture = &picture;
-                scope.spawn(move || tap_image_on(serial, picture, short_side, timeout_secs))
+                scope.spawn(move || tap_image_on(serial, picture, matching, timeout_secs, cancel))
             })
             .collect();
         handles
@@ -651,16 +864,26 @@ fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optiona
             .collect()
     });
     let total = serials.len();
-    let tapped = results.iter().filter(|r| matches!(r, Ok(Some(_)))).count();
-    let missing = results.iter().filter(|r| matches!(r, Ok(None))).count();
+    let tapped = results.iter().filter(|r| matches!(r, Ok(s) if s.tapped.is_some())).count();
+    let missed: Vec<&PictureSeen> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|s| s.tapped.is_none()).collect();
+    let missing = missed.len();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
-    let ok = errors.is_empty() && (optional || missing == 0);
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let ok = errors.is_empty() && (optional || missing == 0) && !cancelled;
     let mut msg = format!("Tapped '{image}' on {tapped}/{total} device(s)");
-    if missing > 0 {
+    if cancelled {
+        msg.push_str("; stopped");
+    } else if missing > 0 {
+        let best = missed.iter().filter_map(|s| s.best).reduce(f32::max);
+        let wrong_colour = missed.iter().any(|s| s.wrong_colour);
         msg.push_str(&format!(
-            "; not seen on {missing}{}",
-            if optional { " (skipped)" } else { "" }
+            "; not seen on {missing}{}{}",
+            if optional { " (skipped)" } else { "" },
+            miss_note(best, wrong_colour, matching)
         ));
+    }
+    if matching.check_colour && picture.colour.is_none() {
+        msg.push_str(NO_COLOUR_NOTE);
     }
     if let Some(e) = errors.first() {
         msg.push_str(&format!("; {e}"));
@@ -671,6 +894,7 @@ fn execute_tap_image(serials: &[String], image: &str, timeout_secs: u64, optiona
 fn execute_watch_image(
     serials: &[String],
     image: &str,
+    matching: &PictureMatch,
     timeout_secs: u64,
     optional: bool,
     keep_tapping: bool,
@@ -679,7 +903,7 @@ fn execute_watch_image(
     if image.trim().is_empty() {
         return (false, "No picture chosen for this step".to_string());
     }
-    let (picture, short_side) = match imagematch::load_picture(image) {
+    let picture = match imagematch::load_full_picture(image) {
         Ok(p) => p,
         Err(e) => return (false, e),
     };
@@ -690,7 +914,7 @@ fn execute_watch_image(
             .map(|serial| {
                 let picture = &picture;
                 scope.spawn(move || {
-                    watch_and_tap(serial, picture, short_side, timeout, keep_tapping, cancel)
+                    watch_and_tap_with(serial, picture, matching, timeout, keep_tapping, cancel)
                 })
             })
             .collect();
@@ -701,7 +925,8 @@ fn execute_watch_image(
     });
     let total = serials.len();
     let seen: Vec<&WatchReport> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|r| r.taps > 0).collect();
-    let missing = results.iter().filter(|r| matches!(r, Ok(rep) if rep.taps == 0)).count();
+    let missed: Vec<&WatchReport> = results.iter().filter_map(|r| r.as_ref().ok()).filter(|r| r.taps == 0).collect();
+    let missing = missed.len();
     let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     let cancelled = results.iter().any(|r| matches!(r, Ok(rep) if rep.cancelled));
     let ok = errors.is_empty() && (optional || missing == 0) && !cancelled;
@@ -720,10 +945,16 @@ fn execute_watch_image(
         msg.push_str(&format!(" (looked every ~{} ms via {source})", r.ms_per_look()));
     }
     if missing > 0 {
+        let best = missed.iter().filter(|r| r.best_score > -1.0).map(|r| r.best_score).reduce(f32::max);
+        let wrong_colour = missed.iter().any(|r| r.wrong_colour);
         msg.push_str(&format!(
-            "; not seen on {missing}{}",
-            if optional { " (skipped)" } else { "" }
+            "; not seen on {missing}{}{}",
+            if optional { " (skipped)" } else { "" },
+            miss_note(best, wrong_colour, matching)
         ));
+    }
+    if matching.check_colour && picture.colour.is_none() {
+        msg.push_str(NO_COLOUR_NOTE);
     }
     if cancelled {
         msg.push_str("; stopped");
@@ -732,6 +963,320 @@ fn execute_watch_image(
         msg.push_str(&format!("; {e}"));
     }
     (ok, msg)
+}
+
+/// Sleeps `ms`, checking `cancel` every 100 ms. True when Stop was pressed.
+fn pause_unless_stopped(ms: u64, cancel: &AtomicBool) -> bool {
+    let mut left = ms;
+    while left > 0 {
+        if cancel.load(Ordering::Relaxed) {
+            return true;
+        }
+        let chunk = left.min(100);
+        thread::sleep(Duration::from_millis(chunk));
+        left -= chunk;
+    }
+    cancel.load(Ordering::Relaxed)
+}
+
+/// Runs `cmd` and returns its output, or `Ok(None)` (ending the command) as soon as Stop is
+/// pressed; it checks every 50 ms, so a slow screenshot doesn't hold Stop up.
+fn output_unless_stopped(mut cmd: Command, cancel: &AtomicBool) -> Result<Option<Output>, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // Read on the side so a big output never fills the pipe while this waits.
+    let mut stdout = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = reader.join().unwrap_or_default();
+                return Ok(Some(Output { status, stdout, stderr: Vec::new() }));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
+/// Runs `look` on every phone at once and collects the answers in the same order.
+fn on_each_phone<L>(serials: &[String], look: L) -> Vec<Result<bool, String>>
+where
+    L: Fn(&str) -> Result<bool, String> + Sync,
+{
+    thread::scope(|scope| {
+        let look = &look;
+        let handles: Vec<_> = serials.iter().map(|s| scope.spawn(move || look(s))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("crashed".to_string())))
+            .collect()
+    })
+}
+
+/// Looks at one phone's screen until `picture` shows (`want_shown`) or is gone (not
+/// `want_shown`), for up to `secs` seconds; at least one look. Ok(true) when that happened
+/// in time, Ok(false) when it didn't or Stop was pressed, Err when no look worked at all.
+fn wait_for_picture_on(
+    serial: &str,
+    picture: &Gray,
+    from_short_side: Option<u32>,
+    secs: u64,
+    want_shown: bool,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    let adb = find_adb().ok_or_else(|| "adb not found".to_string())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut looked = false;
+    let mut last_err = String::new();
+    loop {
+        let mut cmd = new_hidden_command(&adb);
+        cmd.args(["-s", serial, "exec-out", "screencap", "-p"]);
+        let screen = match output_unless_stopped(cmd, cancel) {
+            Ok(None) => return Ok(false),
+            Ok(Some(out)) if out.status.success() && is_valid_png(&out.stdout) => {
+                imagematch::decode_png_gray(&out.stdout)
+            }
+            Ok(Some(_)) => Err(format!("Screenshot failed on {serial}")),
+            Err(e) => Err(e),
+        };
+        match screen {
+            Ok((screen, _)) => {
+                looked = true;
+                let shown = imagematch::find(&screen, picture, from_short_side)
+                    .is_some_and(|f| f.score >= imagematch::MATCH_THRESHOLD);
+                if shown == want_shown {
+                    return Ok(true);
+                }
+            }
+            Err(e) => last_err = e,
+        }
+        if std::time::Instant::now() >= deadline {
+            return if looked { Ok(false) } else { Err(last_err) };
+        }
+        if pause_unless_stopped(400, cancel) {
+            return Ok(false);
+        }
+    }
+}
+
+/// Looks for `query` in one phone's screen text (its UI tree) for up to `secs` seconds.
+/// Ok(true) when it showed, Ok(false) when it didn't or Stop was pressed, Err when no look worked.
+fn wait_for_text_on(
+    adb: &Path,
+    serial: &str,
+    query: &str,
+    exact: bool,
+    secs: u64,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut looked = false;
+    let mut last_err = String::new();
+    loop {
+        let mut cmd = new_hidden_command(adb);
+        cmd.args([
+            "-s",
+            serial,
+            "shell",
+            "uiautomator dump /data/local/tmp/adb_mirror_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/adb_mirror_ui.xml",
+        ]);
+        match output_unless_stopped(cmd, cancel) {
+            Ok(None) => return Ok(false),
+            Ok(Some(out)) if out.status.success() && !out.stdout.is_empty() => {
+                looked = true;
+                let xml = String::from_utf8_lossy(&out.stdout);
+                if find_ui_node_center(&xml, query, exact).is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(Some(_)) => last_err = "couldn't read the screen's text (is the phone unlocked?)".to_string(),
+            Err(e) => last_err = e,
+        }
+        if std::time::Instant::now() >= deadline {
+            return if looked { Ok(false) } else { Err(last_err) };
+        }
+        if pause_unless_stopped(400, cancel) {
+            return Ok(false);
+        }
+    }
+}
+
+/// Whether an If step holds on each of `serials` (same order); `Err` = couldn't check that phone.
+fn check_on_phones(serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> Vec<Result<bool, String>> {
+    let all = |e: String| serials.iter().map(|_| Err(e.clone())).collect();
+    match step {
+        AutomationStep::IfImage { image, wait_secs } => {
+            if image.trim().is_empty() {
+                return all("No picture chosen for this step".to_string());
+            }
+            let (picture, short_side) = match imagematch::load_picture(image) {
+                Ok(p) => p,
+                Err(e) => return all(e),
+            };
+            on_each_phone(serials, |serial| {
+                wait_for_picture_on(serial, &picture, short_side, *wait_secs, true, cancel)
+            })
+        }
+        AutomationStep::IfText { query, exact, wait_secs } => {
+            let q = query.trim();
+            if q.is_empty() {
+                return all("No text to look for in this step".to_string());
+            }
+            let Some(adb) = find_adb() else {
+                return all("adb not found".to_string());
+            };
+            on_each_phone(serials, |serial| wait_for_text_on(&adb, serial, q, *exact, *wait_secs, cancel))
+        }
+        _ => all("This step isn't an If".to_string()),
+    }
+}
+
+fn execute_wait_image_gone(
+    serials: &[String],
+    image: &str,
+    timeout_secs: u64,
+    optional: bool,
+    cancel: &AtomicBool,
+) -> (bool, String) {
+    if image.trim().is_empty() {
+        return (false, "No picture chosen for this step".to_string());
+    }
+    let (picture, short_side) = match imagematch::load_picture(image) {
+        Ok(p) => p,
+        Err(e) => return (false, e),
+    };
+    let results = on_each_phone(serials, |serial| {
+        wait_for_picture_on(serial, &picture, short_side, timeout_secs, false, cancel)
+    });
+    let total = serials.len();
+    let gone = results.iter().filter(|r| matches!(r, Ok(true))).count();
+    let still = results.iter().filter(|r| matches!(r, Ok(false))).count();
+    let errors: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let ok = errors.is_empty() && (optional || still == 0) && !cancelled;
+    let mut msg = format!("'{image}' gone on {gone}/{total} device(s)");
+    if cancelled {
+        msg.push_str("; stopped");
+    } else if still > 0 {
+        msg.push_str(&format!(
+            "; still there on {still}{}",
+            if optional { " (counted as fine)" } else { "" }
+        ));
+    }
+    if let Some(e) = errors.first() {
+        msg.push_str(&format!("; {e}"));
+    }
+    (ok, msg)
+}
+
+/// Logged for a step that no phone reached because of an If.
+pub const SKIPPED_NO_PHONE: &str = "skipped: condition not met on any phone";
+
+/// What a run asks of the phones. [`run_automation`] uses the real phones; tests use a fake.
+pub(crate) trait StepExecutor {
+    /// Runs an ordinary step (not If, Else or End if) on `serials`.
+    fn run_step(&mut self, serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> (bool, String);
+    /// Whether an If step holds on each of `serials`, in the same order.
+    /// `Err` means that phone couldn't be checked.
+    fn check(&mut self, serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> Vec<Result<bool, String>>;
+}
+
+/// The connected phones, through adb.
+struct Phones;
+
+impl StepExecutor for Phones {
+    fn run_step(&mut self, serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> (bool, String) {
+        execute_step_cancellable(serials, step, cancel)
+    }
+
+    fn check(&mut self, serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> Vec<Result<bool, String>> {
+        check_on_phones(serials, step, cancel)
+    }
+}
+
+/// An If block the run is inside.
+struct OpenBlock {
+    /// Phones that reached the If.
+    entered: Vec<String>,
+    /// Phones where it held: they run the steps up to Else.
+    held: Vec<String>,
+    /// Phones that couldn't be checked: they skip both parts of the block.
+    unchecked: Vec<String>,
+}
+
+impl OpenBlock {
+    /// Phones that run the steps after Else.
+    fn otherwise(&self) -> Vec<String> {
+        self.entered
+            .iter()
+            .filter(|s| !self.held.contains(s) && !self.unchecked.contains(s))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Checks an If step on the `active` phones and opens its block; also gives the step's log.
+fn open_block<E: StepExecutor>(
+    exec: &mut E,
+    active: &[String],
+    step: &AutomationStep,
+    cancel: &AtomicBool,
+) -> (OpenBlock, bool, String) {
+    let mut block = OpenBlock { entered: active.to_vec(), held: Vec::new(), unchecked: Vec::new() };
+    if active.is_empty() {
+        return (block, true, SKIPPED_NO_PHONE.to_string());
+    }
+    let results = exec.check(active, step, cancel);
+    let mut errors = Vec::new();
+    for (i, serial) in active.iter().enumerate() {
+        match results.get(i) {
+            Some(Ok(true)) => block.held.push(serial.clone()),
+            Some(Ok(false)) => {}
+            Some(Err(e)) => {
+                block.unchecked.push(serial.clone());
+                errors.push(format!("{serial}: {e}"));
+            }
+            None => {
+                block.unchecked.push(serial.clone());
+                errors.push(format!("{serial}: no answer"));
+            }
+        }
+    }
+    let total = active.len();
+    let mut detail = match block.held.len() {
+        0 => format!("Not shown on any of {total} phone(s)"),
+        n if n == total => format!("Shown on all {total} phone(s)"),
+        n => format!("Shown on {n}/{total} phone(s): {}", block.held.join(", ")),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        detail.push_str("; stopped");
+    }
+    if !errors.is_empty() {
+        detail.push_str(&format!(
+            "; couldn't check {} (skips this If and its Else)",
+            errors.join("; ")
+        ));
+    }
+    (block, errors.is_empty(), detail)
 }
 
 /// Runs one step. Long "Watch picture" steps run until done; [`run_automation`] can stop them.
@@ -746,12 +1291,14 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
             timeout_secs,
             optional,
             keep_tapping,
-        } => execute_watch_image(serials, image, *timeout_secs, *optional, *keep_tapping, cancel),
+            matching,
+        } => execute_watch_image(serials, image, matching, *timeout_secs, *optional, *keep_tapping, cancel),
         AutomationStep::TapImage {
             image,
             timeout_secs,
             optional,
-        } => execute_tap_image(serials, image, *timeout_secs, *optional),
+            matching,
+        } => execute_tap_image(serials, image, matching, *timeout_secs, *optional, cancel),
         AutomationStep::Unlock { pin } if pin.starts_with("dpapi:") => (
             false,
             "This step's custom PIN was saved under another Windows account and can't be read here. Type it again in the Unlock step.".to_string(),
@@ -857,6 +1404,19 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
                 format!("Saved screenshots for {ok_cnt}/{} device(s)", serials.len()),
             )
         }
+        AutomationStep::WaitImageGone {
+            image,
+            timeout_secs,
+            optional,
+        } => execute_wait_image_gone(serials, image, *timeout_secs, *optional, cancel),
+        // On its own (outside a run) an If only reports where it holds.
+        AutomationStep::IfImage { .. } | AutomationStep::IfText { .. } => {
+            let (_, ok, detail) = open_block(&mut Phones, serials, step, cancel);
+            (ok, detail)
+        }
+        AutomationStep::Else | AutomationStep::EndIf => {
+            (true, "Marks part of an If block; nothing to do on its own".to_string())
+        }
     }
 }
 
@@ -865,16 +1425,58 @@ pub fn run_automation<F>(
     serials: &[String],
     repeat_override: Option<u32>,
     cancel_flag: &Arc<AtomicBool>,
+    on_progress: F,
+) -> RunReport
+where
+    F: FnMut(u32, usize, &str, Option<&StepExecutionReport>),
+{
+    run_automation_with(&mut Phones, automation, serials, repeat_override, cancel_flag, on_progress)
+}
+
+/// Runs `automation` through `exec`. Every step runs on all the phones still active at that
+/// point: an If narrows them to the phones where it held, Else switches to the rest of the
+/// phones that reached the If, End if brings them all back. Each round starts afresh.
+/// An automation whose If / Else / End if steps don't match runs nothing.
+pub(crate) fn run_automation_with<E, F>(
+    exec: &mut E,
+    automation: &Automation,
+    serials: &[String],
+    repeat_override: Option<u32>,
+    cancel_flag: &AtomicBool,
     mut on_progress: F,
 ) -> RunReport
 where
+    E: StepExecutor,
     F: FnMut(u32, usize, &str, Option<&StepExecutionReport>),
 {
     let total_loops = repeat_override.unwrap_or(automation.repeat).max(1);
     let mut logs = Vec::new();
     let mut cancelled = false;
 
+    if let Some((i, problem)) = block_problems(&automation.steps).into_iter().next() {
+        let summary = automation.steps[i].summary();
+        let report = StepExecutionReport {
+            loop_index: 1,
+            step_index: i,
+            step_summary: summary.clone(),
+            ok: false,
+            detail: format!("Nothing was run. Step {}: {problem}", i + 1),
+        };
+        on_progress(1, i, &summary, Some(&report));
+        logs.push(report);
+        return RunReport {
+            automation_name: automation.name.clone(),
+            completed: false,
+            cancelled: false,
+            steps_executed: 0,
+            logs,
+        };
+    }
+
     'outer: for loop_idx in 1..=total_loops {
+        // Each round starts on every phone, outside any If.
+        let mut active: Vec<String> = serials.to_vec();
+        let mut blocks: Vec<OpenBlock> = Vec::new();
         for (step_idx, step) in automation.steps.iter().enumerate() {
             if cancel_flag.load(Ordering::Relaxed) {
                 cancelled = true;
@@ -885,6 +1487,33 @@ where
 
             // Make Wait steps interruptible every 100ms so clicking Stop responds immediately
             let (ok, detail) = match step {
+                AutomationStep::IfImage { .. } | AutomationStep::IfText { .. } => {
+                    let (block, ok, detail) = open_block(exec, &active, step, cancel_flag);
+                    active = block.held.clone();
+                    blocks.push(block);
+                    (ok, detail)
+                }
+                AutomationStep::Else => {
+                    if let Some(block) = blocks.last() {
+                        active = block.otherwise();
+                    }
+                    if active.is_empty() {
+                        (true, SKIPPED_NO_PHONE.to_string())
+                    } else {
+                        (true, format!("Runs on {} phone(s) where it didn't show", active.len()))
+                    }
+                }
+                AutomationStep::EndIf => {
+                    if let Some(block) = blocks.pop() {
+                        active = block.entered;
+                    }
+                    if active.is_empty() {
+                        (true, SKIPPED_NO_PHONE.to_string())
+                    } else {
+                        (true, format!("All {} phone(s) carry on", active.len()))
+                    }
+                }
+                _ if !blocks.is_empty() && active.is_empty() => (true, SKIPPED_NO_PHONE.to_string()),
                 AutomationStep::Wait { ms } => {
                     let mut remaining = *ms;
                     while remaining > 0 {
@@ -898,9 +1527,18 @@ where
                     }
                     (true, format!("Waited {ms}ms"))
                 }
-                other => execute_step_cancellable(serials, other, cancel_flag),
+                other => exec.run_step(&active, other, cancel_flag),
             };
-            if cancel_flag.load(Ordering::Relaxed) && matches!(step, AutomationStep::WatchImage { .. }) {
+            if cancel_flag.load(Ordering::Relaxed)
+                && matches!(
+                    step,
+                    AutomationStep::WatchImage { .. }
+                        | AutomationStep::TapImage { .. }
+                        | AutomationStep::IfImage { .. }
+                        | AutomationStep::IfText { .. }
+                        | AutomationStep::WaitImageGone { .. }
+                )
+            {
                 cancelled = true;
             }
 
@@ -923,6 +1561,142 @@ where
         steps_executed: logs.len(),
         logs,
     }
+}
+
+/// Finds the automation `query` names: its exact id, then its exact name (any case), then
+/// the one name that contains it (any case). Refuses, naming the candidates, when the
+/// query fits several automations, so a run never picks one by accident.
+pub fn find_automation<'a>(list: &'a [Automation], query: &str) -> Result<&'a Automation, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Give the name or id of an automation.".to_string());
+    }
+    if let Some(a) = list.iter().find(|a| a.id == q) {
+        return Ok(a);
+    }
+    let lower = q.to_lowercase();
+    let quoted = |hits: &[&Automation], show_id: bool| -> String {
+        hits.iter()
+            .map(|a| if show_id { format!("'{}' (id {})", a.name, a.id) } else { format!("'{}'", a.name) })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let exact: Vec<&Automation> = list.iter().filter(|a| a.name.trim().to_lowercase() == lower).collect();
+    match exact.as_slice() {
+        [one] => return Ok(one),
+        [] => {}
+        several => {
+            return Err(format!(
+                "Several automations are called '{q}': {}. Use the id instead.",
+                quoted(several, true)
+            ))
+        }
+    }
+    let partial: Vec<&Automation> = list.iter().filter(|a| a.name.to_lowercase().contains(&lower)).collect();
+    match partial.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!("Automation '{q}' not found.")),
+        several => Err(format!(
+            "'{q}' fits {} automations: {}. Use the full name.",
+            several.len(),
+            quoted(several, false)
+        )),
+    }
+}
+
+/// What makes `step` unable to run as set up, in plain words, or `None` when it's ready.
+pub fn step_problem(step: &AutomationStep) -> Option<&'static str> {
+    match step {
+        AutomationStep::TapImage { image, .. } | AutomationStep::WatchImage { image, .. }
+            if image.trim().is_empty() =>
+        {
+            Some("Choose a picture (or cut one out).")
+        }
+        AutomationStep::TapText { query, .. }
+        | AutomationStep::IfTextTap { query, .. }
+        | AutomationStep::WaitText { query, .. }
+            if query.trim().is_empty() =>
+        {
+            Some("Type the text to look for.")
+        }
+        AutomationStep::OpenUrl { url, .. } if url.trim().is_empty() => Some("Type a web address."),
+        AutomationStep::LaunchApp { package } if package.trim().is_empty() => {
+            Some("Type or pick the app to open.")
+        }
+        AutomationStep::TypeText { text } if text.is_empty() => Some("Type the text to send."),
+        AutomationStep::IfImage { image, .. } | AutomationStep::WaitImageGone { image, .. }
+            if image.trim().is_empty() =>
+        {
+            Some("Choose a picture (or cut one out).")
+        }
+        AutomationStep::IfText { query, .. } if query.trim().is_empty() => {
+            Some("Type the text to look for.")
+        }
+        _ => None,
+    }
+}
+
+/// Where the If / Else / End if steps of `steps` don't match up, as (step index, plain words),
+/// in step order. A run refuses to start while there are any.
+pub fn block_problems(steps: &[AutomationStep]) -> Vec<(usize, &'static str)> {
+    let mut out = Vec::new();
+    // The Ifs not ended yet: (step index, has its Else).
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        match step {
+            s if s.starts_block() => open.push((i, false)),
+            AutomationStep::Else => match open.last_mut() {
+                None => out.push((i, "This Else has no If above it.")),
+                Some((_, true)) => out.push((i, "Its If already has an Else; remove one of them.")),
+                Some((_, has_else)) => *has_else = true,
+            },
+            AutomationStep::EndIf if open.pop().is_none() => {
+                out.push((i, "This End if has no If above it."));
+            }
+            _ => {}
+        }
+    }
+    out.extend(open.into_iter().map(|(i, _)| (i, "This If needs an End if below the steps it's for.")));
+    out.sort_by_key(|(i, _)| *i);
+    out
+}
+
+/// How far the editor indents each step: one level for every If it's inside.
+/// If, Else and End if line up with the steps around their block.
+pub fn block_depths(steps: &[AutomationStep]) -> Vec<usize> {
+    let mut depth = 0usize;
+    steps
+        .iter()
+        .map(|step| match step {
+            s if s.starts_block() => {
+                depth += 1;
+                depth - 1
+            }
+            AutomationStep::Else => depth.saturating_sub(1),
+            AutomationStep::EndIf => {
+                depth = depth.saturating_sub(1);
+                depth
+            }
+            _ => depth,
+        })
+        .collect()
+}
+
+/// Everything that stops `automation` from running as set up, first problem first.
+/// Each step's problem names its number ("Step 3: …").
+pub fn problems(automation: &Automation) -> Vec<String> {
+    let mut out = Vec::new();
+    if automation.name.trim().is_empty() {
+        out.push("Give the automation a name.".to_string());
+    }
+    let blocks = block_problems(&automation.steps);
+    for (i, step) in automation.steps.iter().enumerate() {
+        let block_problem = blocks.iter().filter(|(at, _)| *at == i).map(|(_, p)| *p);
+        for p in step_problem(step).into_iter().chain(block_problem) {
+            out.push(format!("Step {} ({}): {p}", i + 1, step.kind_label()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -956,6 +1730,7 @@ mod tests {
             image: "ok-button".into(),
             timeout_secs: 10,
             optional: false,
+            matching: PictureMatch::default(),
         }
     }
 
@@ -1062,7 +1837,7 @@ mod tests {
         let old: AutomationStore = serde_json::from_str(&raw).unwrap();
         assert_eq!(old.automations[0], list[0]);
         assert_eq!(old.automations[2].steps.len(), list[2].steps.len() - 1);
-        assert!(old.automations[2].description.contains("Tap picture"));
+        assert!(old.automations[2].description.contains("left out for version 0.7: picture steps"));
         // The real file still has the picture step.
         assert_eq!(load_automations_from(&path), list);
 
@@ -1117,7 +1892,7 @@ mod tests {
             schedule_mins: 0,
             excluded_serials: Vec::new(),
             steps: vec![
-                AutomationStep::WatchImage { image, timeout_secs: 120, optional: false, keep_tapping: false },
+                AutomationStep::WatchImage { image, timeout_secs: 120, optional: false, keep_tapping: false, matching: Default::default() },
                 AutomationStep::Wait { ms: 5000 },
             ],
         };
@@ -1176,5 +1951,537 @@ mod tests {
 
         let locked = "  mCurrentFocus=null\n  mFocusedApp=null\n";
         assert_eq!(parse_foreground_package(locked), None);
+    }
+
+    fn named(id: &str, name: &str) -> Automation {
+        Automation {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            repeat: 1,
+            schedule_mins: 0,
+            excluded_serials: Vec::new(),
+            steps: vec![AutomationStep::Screenshot],
+        }
+    }
+
+    #[test]
+    fn find_automation_prefers_id_then_exact_name_then_one_partial() {
+        let list = vec![
+            named("a1", "Daily login"),
+            named("a2", "Daily login (Copy)"),
+            named("a3", "Claim rewards"),
+            named("Claim", "Something else"),
+        ];
+        assert_eq!(find_automation(&list, "a2").unwrap().id, "a2");
+        // An id wins over a name that contains the same word.
+        assert_eq!(find_automation(&list, "Claim").unwrap().id, "Claim");
+        // The exact name wins even though another name contains it.
+        assert_eq!(find_automation(&list, "  daily LOGIN ").unwrap().id, "a1");
+        assert_eq!(find_automation(&list, "rewards").unwrap().id, "a3");
+        assert_eq!(find_automation(&list, "COPY").unwrap().id, "a2");
+    }
+
+    #[test]
+    fn find_automation_refuses_when_unclear() {
+        let list = vec![named("a1", "Daily login"), named("a2", "Daily login (Copy)"), named("a3", "Mail")];
+        let err = find_automation(&list, "daily").unwrap_err();
+        assert!(err.contains("'Daily login'") && err.contains("'Daily login (Copy)'"), "{err}");
+        assert!(!err.contains("Mail"), "{err}");
+        assert!(find_automation(&list, "nothing like it").unwrap_err().contains("not found"));
+        assert!(find_automation(&list, "   ").is_err());
+
+        let twins = vec![named("x1", "Same"), named("x2", "same")];
+        let err = find_automation(&twins, "Same").unwrap_err();
+        assert!(err.contains("x1") && err.contains("x2"), "{err}");
+        assert_eq!(find_automation(&twins, "x2").unwrap().id, "x2");
+    }
+
+    #[test]
+    fn problems_name_the_steps_that_cannot_run() {
+        let mut a = named("a", "Ready");
+        a.steps = vec![
+            AutomationStep::TapText { query: "OK".into(), exact: false },
+            AutomationStep::Wait { ms: 100 },
+        ];
+        assert!(problems(&a).is_empty());
+
+        a.name = "  ".into();
+        a.steps = vec![
+            AutomationStep::Wait { ms: 100 },
+            AutomationStep::TapImage { image: String::new(), timeout_secs: 10, optional: false, matching: PictureMatch::default() },
+            AutomationStep::WatchImage { image: " ".into(), timeout_secs: 60, optional: true, keep_tapping: false, matching: PictureMatch::default() },
+            AutomationStep::IfTextTap { query: String::new(), exact: false },
+            AutomationStep::WaitText { query: " ".into(), timeout_secs: 12 },
+            AutomationStep::OpenUrl { url: String::new(), browser: "chrome".into() },
+        ];
+        let p = problems(&a);
+        assert_eq!(p.len(), 6, "{p:?}");
+        assert!(p[0].contains("name"), "{p:?}");
+        assert!(p[1].starts_with("Step 2 (Tap Picture)") && p[1].contains("picture"), "{p:?}");
+        assert!(p[2].starts_with("Step 3"), "{p:?}");
+        assert!(p[3].starts_with("Step 4") && p[3].contains("text"), "{p:?}");
+        assert!(p[5].starts_with("Step 6") && p[5].contains("web address"), "{p:?}");
+        assert_eq!(step_problem(&a.steps[0]), None);
+        for starter in default_starter_automations() {
+            assert!(problems(&starter).is_empty(), "{}", starter.name);
+        }
+    }
+
+    #[test]
+    fn picture_steps_read_and_save_as_before_unless_matching_is_set() {
+        // As 0.8 wrote them: no matching fields.
+        let tap = r#"{"kind":"tap_image","image":"ok","timeout_secs":10,"optional":false}"#;
+        let watch = r#"{"kind":"watch_image","image":"coin","timeout_secs":60,"optional":true,"keep_tapping":true}"#;
+        for json in [tap, watch] {
+            let mut step: AutomationStep = serde_json::from_str(json).unwrap();
+            assert_eq!(step.picture_match_mut().cloned(), Some(PictureMatch::default()));
+            assert_eq!(serde_json::to_string(&step).unwrap(), json, "saved exactly as before");
+        }
+        let plain: AutomationStep = serde_json::from_str(tap).unwrap();
+        assert_eq!(plain.summary(), "Tap picture 'ok' (wait up to 10s)");
+
+        // Strict, colour check, bottom half: saved, read back, and said in the summary.
+        let mut step: AutomationStep = serde_json::from_str(tap).unwrap();
+        *step.picture_match_mut().unwrap() = PictureMatch {
+            min_score: Some(0.9),
+            check_colour: true,
+            region: Some([0.0, 0.5, 1.0, 1.0]),
+        };
+        let json = serde_json::to_string(&step).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"tap_image","image":"ok","timeout_secs":10,"optional":false,"min_score":0.9,"check_colour":true,"region":[0.0,0.5,1.0,1.0]}"#
+        );
+        assert_eq!(serde_json::from_str::<AutomationStep>(&json).unwrap(), step);
+        assert_eq!(
+            step.summary(),
+            "Tap picture 'ok' (wait up to 10s; strict match, checks colour, looks in the bottom half)"
+        );
+        let watch: AutomationStep = serde_json::from_str(
+            r#"{"kind":"watch_image","image":"coin","min_score":0.7,"region":[0.1,0.2,0.3,0.4]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            watch.summary(),
+            "Watch for picture 'coin' and tap it (up to 60s; loose match, looks near where it was cut out)"
+        );
+        // Only one field set: only that one is written.
+        let mut only = plain.clone();
+        only.picture_match_mut().unwrap().check_colour = true;
+        assert!(serde_json::to_string(&only).unwrap().ends_with(r#""optional":false,"check_colour":true}"#));
+    }
+
+    // ---- If / Else / End if ----
+
+    /// Fake phones for the runner: records which phones ran each "Type" step, and an If
+    /// holds on the phones listed for its text or picture.
+    #[derive(Default)]
+    struct Fake {
+        shows: Vec<(&'static str, Vec<&'static str>)>,
+        broken: Vec<&'static str>,
+        ran: Vec<(String, Vec<String>)>,
+        checks: usize,
+        stop_on_check: bool,
+    }
+
+    impl StepExecutor for Fake {
+        fn run_step(&mut self, serials: &[String], step: &AutomationStep, _: &AtomicBool) -> (bool, String) {
+            let what = match step {
+                AutomationStep::TypeText { text } => text.clone(),
+                other => other.summary(),
+            };
+            self.ran.push((what, serials.to_vec()));
+            (true, "done".into())
+        }
+
+        fn check(&mut self, serials: &[String], step: &AutomationStep, cancel: &AtomicBool) -> Vec<Result<bool, String>> {
+            self.checks += 1;
+            if self.stop_on_check {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            let key = match step {
+                AutomationStep::IfText { query, .. } => query.as_str(),
+                AutomationStep::IfImage { image, .. } => image.as_str(),
+                _ => panic!("check on {step:?}"),
+            };
+            let shown = self.shows.iter().find(|(k, _)| *k == key).map(|(_, s)| s.clone()).unwrap_or_default();
+            serials
+                .iter()
+                .map(|s| {
+                    if self.broken.contains(&s.as_str()) {
+                        Err("no screen".to_string())
+                    } else {
+                        Ok(shown.contains(&s.as_str()))
+                    }
+                })
+                .collect()
+        }
+    }
+
+    fn type_step(text: &str) -> AutomationStep {
+        AutomationStep::TypeText { text: text.into() }
+    }
+
+    fn if_text(query: &str) -> AutomationStep {
+        AutomationStep::IfText { query: query.into(), exact: false, wait_secs: 3 }
+    }
+
+    fn phones(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn run_fake(fake: &mut Fake, steps: Vec<AutomationStep>, serials: &[&str], repeat: u32) -> RunReport {
+        let mut a = named("c", "Conditions");
+        a.steps = steps;
+        a.repeat = repeat;
+        run_automation_with(fake, &a, &phones(serials), None, &AtomicBool::new(false), |_, _, _, _| {})
+    }
+
+    fn ran_on(fake: &Fake, what: &str) -> Vec<Vec<String>> {
+        fake.ran.iter().filter(|(w, _)| w == what).map(|(_, s)| s.clone()).collect()
+    }
+
+    #[test]
+    fn if_runs_inside_only_where_it_holds_and_else_on_the_rest() {
+        let mut fake = Fake { shows: vec![("Claim", vec!["A", "C"])], ..Default::default() };
+        let steps = vec![
+            type_step("before"),
+            if_text("Claim"),
+            type_step("yes"),
+            AutomationStep::Else,
+            type_step("no"),
+            AutomationStep::EndIf,
+            type_step("after"),
+        ];
+        let report = run_fake(&mut fake, steps, &["A", "B", "C"], 1);
+        assert!(report.completed && !report.cancelled);
+        assert_eq!(report.logs.len(), 7);
+        assert!(report.logs.iter().all(|l| l.ok), "{:?}", report.logs);
+        assert_eq!(ran_on(&fake, "before"), vec![phones(&["A", "B", "C"])]);
+        assert_eq!(ran_on(&fake, "yes"), vec![phones(&["A", "C"])]);
+        assert_eq!(ran_on(&fake, "no"), vec![phones(&["B"])]);
+        assert_eq!(ran_on(&fake, "after"), vec![phones(&["A", "B", "C"])]);
+        assert!(report.logs[1].detail.contains("2/3"), "{}", report.logs[1].detail);
+        assert!(report.logs[3].detail.contains("1 phone"), "{}", report.logs[3].detail);
+    }
+
+    #[test]
+    fn nested_ifs_narrow_step_by_step() {
+        let mut fake = Fake {
+            shows: vec![("outer", vec!["A", "B"]), ("inner", vec!["B"])],
+            ..Default::default()
+        };
+        let steps = vec![
+            if_text("outer"),
+            if_text("inner"),
+            type_step("both"),
+            AutomationStep::Else,
+            type_step("outer only"),
+            AutomationStep::EndIf,
+            type_step("outer again"),
+            AutomationStep::Else,
+            type_step("not outer"),
+            AutomationStep::EndIf,
+            type_step("all"),
+        ];
+        let report = run_fake(&mut fake, steps, &["A", "B", "C"], 1);
+        assert!(report.completed);
+        assert_eq!(ran_on(&fake, "both"), vec![phones(&["B"])]);
+        assert_eq!(ran_on(&fake, "outer only"), vec![phones(&["A"])]);
+        assert_eq!(ran_on(&fake, "outer again"), vec![phones(&["A", "B"])]);
+        assert_eq!(ran_on(&fake, "not outer"), vec![phones(&["C"])]);
+        assert_eq!(ran_on(&fake, "all"), vec![phones(&["A", "B", "C"])]);
+    }
+
+    #[test]
+    fn steps_no_phone_reaches_are_skipped_not_failed() {
+        let mut fake = Fake { shows: vec![("inner", vec!["A"])], ..Default::default() };
+        let steps = vec![
+            if_text("nowhere"),
+            type_step("never"),
+            if_text("inner"),
+            type_step("never either"),
+            AutomationStep::EndIf,
+            AutomationStep::Else,
+            type_step("everyone"),
+            AutomationStep::EndIf,
+        ];
+        let report = run_fake(&mut fake, steps, &["A", "B"], 1);
+        assert!(report.completed);
+        assert!(report.logs.iter().all(|l| l.ok), "{:?}", report.logs);
+        assert!(ran_on(&fake, "never").is_empty() && ran_on(&fake, "never either").is_empty());
+        assert_eq!(ran_on(&fake, "everyone"), vec![phones(&["A", "B"])]);
+        // The inner If wasn't even checked: no phone reached it.
+        assert_eq!(fake.checks, 1);
+        for i in [1, 2, 3, 4] {
+            assert_eq!(report.logs[i].detail, SKIPPED_NO_PHONE, "step {}", i + 1);
+        }
+        assert!(report.logs[0].detail.contains("Not shown"), "{}", report.logs[0].detail);
+    }
+
+    #[test]
+    fn each_round_starts_again_on_every_phone() {
+        let mut fake = Fake { shows: vec![("x", vec!["B"])], ..Default::default() };
+        let steps = vec![type_step("start"), if_text("x"), type_step("inside"), AutomationStep::EndIf];
+        let report = run_fake(&mut fake, steps, &["A", "B"], 2);
+        assert!(report.completed);
+        assert_eq!(report.logs.len(), 8);
+        assert_eq!(ran_on(&fake, "start"), vec![phones(&["A", "B"]); 2]);
+        assert_eq!(ran_on(&fake, "inside"), vec![phones(&["B"]); 2]);
+    }
+
+    #[test]
+    fn a_phone_that_cant_be_checked_skips_both_parts() {
+        let mut fake = Fake { shows: vec![("x", vec!["A"])], broken: vec!["B"], ..Default::default() };
+        let steps = vec![
+            if_text("x"),
+            type_step("yes"),
+            AutomationStep::Else,
+            type_step("no"),
+            AutomationStep::EndIf,
+            type_step("after"),
+        ];
+        let report = run_fake(&mut fake, steps, &["A", "B", "C"], 1);
+        assert!(!report.logs[0].ok);
+        assert!(report.logs[0].detail.contains("B: no screen"), "{}", report.logs[0].detail);
+        assert_eq!(ran_on(&fake, "yes"), vec![phones(&["A"])]);
+        assert_eq!(ran_on(&fake, "no"), vec![phones(&["C"])]);
+        assert_eq!(ran_on(&fake, "after"), vec![phones(&["A", "B", "C"])]);
+    }
+
+    #[test]
+    fn stop_during_a_check_ends_the_run() {
+        let mut fake = Fake { stop_on_check: true, ..Default::default() };
+        let steps = vec![if_text("x"), type_step("yes"), AutomationStep::Else, type_step("no"), AutomationStep::EndIf];
+        let report = run_fake(&mut fake, steps, &["A"], 3);
+        assert!(report.cancelled && !report.completed);
+        assert_eq!(report.logs.len(), 1);
+        assert!(report.logs[0].detail.contains("stopped"), "{}", report.logs[0].detail);
+        assert!(fake.ran.is_empty());
+    }
+
+    #[test]
+    fn pause_answers_stop_quickly() {
+        let cancel = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            assert!(pause_unless_stopped(5_000, &cancel));
+        });
+        assert!(started.elapsed() < Duration::from_millis(1_000), "{:?}", started.elapsed());
+        assert!(!pause_unless_stopped(150, &AtomicBool::new(false)));
+    }
+
+    #[test]
+    fn unmatched_blocks_are_problems_and_nothing_runs() {
+        let steps = vec![
+            AutomationStep::Else,
+            if_text("a"),
+            AutomationStep::Else,
+            AutomationStep::Else,
+            AutomationStep::EndIf,
+            AutomationStep::EndIf,
+            if_text("b"),
+        ];
+        let found = block_problems(&steps);
+        let at: Vec<usize> = found.iter().map(|(i, _)| *i).collect();
+        assert_eq!(at, vec![0, 3, 5, 6], "{found:?}");
+        assert!(found[0].1.contains("no If above"));
+        assert!(found[1].1.contains("already has an Else"));
+        assert!(found[2].1.contains("End if has no If"));
+        assert!(found[3].1.contains("needs an End if"));
+
+        let mut a = named("x", "Broken");
+        a.steps = steps.clone();
+        let p = problems(&a);
+        assert_eq!(p.len(), 4, "{p:?}");
+        assert!(p[0].starts_with("Step 1 (Else)"), "{p:?}");
+        assert!(p[3].starts_with("Step 7 (If Text Shown)"), "{p:?}");
+
+        let mut fake = Fake::default();
+        let report = run_fake(&mut fake, steps, &["A"], 1);
+        assert!(!report.completed && !report.cancelled);
+        assert_eq!(report.steps_executed, 0);
+        assert_eq!(report.logs.len(), 1);
+        assert!(!report.logs[0].ok && report.logs[0].detail.starts_with("Nothing was run. Step 1:"));
+        assert!(fake.ran.is_empty() && fake.checks == 0);
+
+        // Empty picture or text in the new steps.
+        a.steps = vec![
+            AutomationStep::IfImage { image: " ".into(), wait_secs: 3 },
+            AutomationStep::EndIf,
+            AutomationStep::IfText { query: String::new(), exact: true, wait_secs: 3 },
+            AutomationStep::EndIf,
+            AutomationStep::WaitImageGone { image: String::new(), timeout_secs: 10, optional: false },
+        ];
+        let p = problems(&a);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(p[0].starts_with("Step 1") && p[0].contains("picture"), "{p:?}");
+        assert!(p[1].starts_with("Step 3") && p[1].contains("text"), "{p:?}");
+        assert!(p[2].starts_with("Step 5") && p[2].contains("picture"), "{p:?}");
+    }
+
+    #[test]
+    fn block_depths_indent_the_steps_inside() {
+        let steps = vec![
+            type_step("a"),
+            if_text("x"),
+            type_step("b"),
+            if_text("y"),
+            type_step("c"),
+            AutomationStep::Else,
+            type_step("d"),
+            AutomationStep::EndIf,
+            AutomationStep::Else,
+            type_step("e"),
+            AutomationStep::EndIf,
+            type_step("f"),
+            AutomationStep::EndIf, // unmatched: stays at the left
+        ];
+        assert_eq!(block_depths(&steps), vec![0, 0, 1, 1, 2, 1, 2, 1, 0, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn condition_steps_json_names_and_defaults() {
+        let raw = r#"[
+            { "kind": "if_image", "image": "claim" },
+            { "kind": "if_text", "query": "Claim" },
+            { "kind": "else" },
+            { "kind": "end_if" },
+            { "kind": "wait_image_gone", "image": "spinner" }
+        ]"#;
+        let steps: Vec<AutomationStep> = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                AutomationStep::IfImage { image: "claim".into(), wait_secs: 3 },
+                AutomationStep::IfText { query: "Claim".into(), exact: false, wait_secs: 3 },
+                AutomationStep::Else,
+                AutomationStep::EndIf,
+                AutomationStep::WaitImageGone { image: "spinner".into(), timeout_secs: 10, optional: false },
+            ]
+        );
+        let back: Vec<AutomationStep> = serde_json::from_str(&serde_json::to_string(&steps).unwrap()).unwrap();
+        assert_eq!(back, steps);
+        for s in &steps {
+            assert!(!s.summary().is_empty() && !s.kind_label().is_empty());
+        }
+        assert_eq!(steps[0].summary(), "If picture 'claim' shows (look up to 3s)");
+        assert_eq!(steps[4].picture(), Some("spinner"));
+        assert!(steps[0].starts_block() && steps[1].starts_block() && !steps[2].starts_block());
+    }
+
+    #[test]
+    fn copy_for_07_leaves_out_whole_if_blocks() {
+        let dir = auto_test_dir("for07-if");
+        let path = dir.join("automations.json");
+        let mut list = default_starter_automations();
+        list[2].steps = vec![
+            AutomationStep::PressKey { keycode: "HOME".into() },
+            AutomationStep::IfImage { image: "claim".into(), wait_secs: 3 },
+            picture_step(),
+            if_text("Again"),
+            AutomationStep::PressKey { keycode: "ENTER".into() },
+            AutomationStep::EndIf,
+            AutomationStep::Else,
+            AutomationStep::PressKey { keycode: "BACK".into() },
+            AutomationStep::EndIf,
+            AutomationStep::WaitImageGone { image: "spinner".into(), timeout_secs: 10, optional: true },
+            AutomationStep::Wait { ms: 500 },
+        ];
+        save_automations_to(&path, &list).unwrap();
+        let raw = fs::read_to_string(dir.join(FOR_07_FILE)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for a in value["automations"].as_array().unwrap() {
+            for step in a["steps"].as_array().unwrap() {
+                let kind = step["kind"].as_str().unwrap();
+                assert!(V070_KINDS.contains(&kind), "{kind}");
+            }
+        }
+        let old: AutomationStore = serde_json::from_str(&raw).unwrap();
+        // Only the steps outside the If block that 0.7 knows are kept: no Back on every phone.
+        assert_eq!(
+            old.automations[2].steps,
+            vec![AutomationStep::PressKey { keycode: "HOME".into() }, AutomationStep::Wait { ms: 500 }]
+        );
+        let note = &old.automations[2].description;
+        assert!(note.contains("[9 step(s) left out for version 0.7: picture steps and If blocks]"), "{note}");
+        assert_eq!(load_automations_from(&path), list);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Needs the test emulator (never a real phone; nothing here taps):
+    /// `$env:MP_TEST_SERIAL="emulator-5554"; cargo test conditions_on_the_emulator -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn conditions_on_the_emulator() {
+        let serial = std::env::var("MP_TEST_SERIAL").expect("set MP_TEST_SERIAL");
+        assert!(serial.starts_with("emulator-"), "only on the emulator");
+        let adb = find_adb().expect("adb");
+        let serials = vec![serial.clone()];
+        let cancel = AtomicBool::new(false);
+
+        // Pictures: a piece of the current screen shows; random noise doesn't.
+        let (screen, _) = imagematch::decode_png_gray(&screenshot_png(&serial).unwrap()).unwrap();
+        let short = screen.w.min(screen.h);
+        let piece = screen.crop(screen.w / 4, screen.h / 3, screen.w / 3, screen.h / 8);
+        let t = std::time::Instant::now();
+        assert_eq!(wait_for_picture_on(&serial, &piece, Some(short), 3, true, &cancel), Ok(true));
+        println!("picture found in {} ms", t.elapsed().as_millis());
+        assert_eq!(wait_for_picture_on(&serial, &piece, Some(short), 1, false, &cancel), Ok(false));
+        let noise = Gray {
+            w: 60,
+            h: 60,
+            px: (0..3600u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect(),
+        };
+        assert_eq!(wait_for_picture_on(&serial, &noise, Some(short), 1, true, &cancel), Ok(false));
+        assert_eq!(wait_for_picture_on(&serial, &noise, Some(short), 1, false, &cancel), Ok(true));
+
+        // Text that's surely not on screen, with Stop pressed while it looks.
+        let t = std::time::Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            let r = wait_for_text_on(&adb, &serial, "No such words zq81", false, 60, &cancel);
+            assert_eq!(r, Ok(false));
+        });
+        println!("text look stopped after {} ms", t.elapsed().as_millis());
+        assert!(t.elapsed() < Duration::from_millis(1_000));
+
+        // The same for a picture that never shows.
+        let cancel = AtomicBool::new(false);
+        let t = std::time::Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            assert_eq!(wait_for_picture_on(&serial, &noise, Some(short), 60, true, &cancel), Ok(false));
+        });
+        println!("picture look stopped after {} ms", t.elapsed().as_millis());
+        assert!(t.elapsed() < Duration::from_millis(1_000));
+
+        // A whole run: the If doesn't hold, so only the Else steps run.
+        let mut a = named("e", "Emulator conditions");
+        a.steps = vec![
+            AutomationStep::IfText { query: "No such words zq81".into(), exact: false, wait_secs: 1 },
+            AutomationStep::PressKey { keycode: "HOME".into() },
+            AutomationStep::Else,
+            AutomationStep::Wait { ms: 100 },
+            AutomationStep::EndIf,
+        ];
+        let report = run_automation(&a, &serials, None, &Arc::new(AtomicBool::new(false)), |_, _, _, _| {});
+        for l in &report.logs {
+            println!("{} -> {} ({})", l.step_summary, l.detail, l.ok);
+        }
+        assert!(report.completed);
+        assert_eq!(report.logs[1].detail, SKIPPED_NO_PHONE);
+        assert!(report.logs[3].ok && report.logs[3].detail.contains("Waited"));
     }
 }

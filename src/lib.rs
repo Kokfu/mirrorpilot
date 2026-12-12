@@ -1,11 +1,15 @@
 pub mod agents;
+pub mod applog;
+pub mod backup;
 pub mod brand;
+pub mod diagnostics;
 pub mod fastwatch;
 pub mod imagematch;
 pub mod keymap;
 pub mod automation;
 pub mod mcp;
 pub mod sync;
+pub mod updates;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -126,9 +130,22 @@ pub struct MirrorOptions {
     /// Lock (turn off) the phone screen when its mirror window closes.
     #[serde(default)]
     pub lock_on_close: bool,
+    /// Which camera a camera view uses (scrcpy 2.2+). `None` lets scrcpy pick (the first one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_facing: Option<CameraFacing>,
+    /// Size of the second screen (scrcpy 3.0+). `None` makes it the size of the phone screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_size: Option<DisplaySize>,
     /// Set-aside data files whose warning the user has dismissed (file names only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_set_aside: Vec<String>,
+    /// Check GitHub once a day for a newer MirrorPilot or scrcpy (Settings › Updates). Off
+    /// by default.
+    #[serde(default)]
+    pub check_updates: bool,
+    /// When the daily update check last ran (Unix seconds, 0 = never).
+    #[serde(default)]
+    pub last_update_check: u64,
     /// Saved notes that couldn't be decrypted on this Windows account, kept as stored so a
     /// save doesn't drop them. Not shown and not used for unlocking.
     #[serde(skip)]
@@ -144,15 +161,31 @@ pub enum VideoSource {
     Screen,
     /// A new virtual display (scrcpy 3.0+): a second screen you can open apps on.
     NewDisplay,
-    /// A phone camera (scrcpy 2.0+, Android 12+). Control and screen options don't apply.
+    /// A phone camera (scrcpy 2.2+, Android 12+). Control and screen options don't apply.
     Camera,
 }
 
 /// Oldest scrcpy (major, minor) that understands each optional flag.
-pub const SCRCPY_FOR_CAMERA: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_CAMERA: (u32, u32) = (2, 2);
 pub const SCRCPY_FOR_NEW_DISPLAY: (u32, u32) = (3, 0);
 pub const SCRCPY_FOR_H265: (u32, u32) = (2, 0);
 pub const SCRCPY_FOR_LOCK_ON_CLOSE: (u32, u32) = (1, 21);
+/// Oldest scrcpy for flags `start_mirror` passes without a Settings switch of their own.
+pub const SCRCPY_FOR_NO_AUDIO: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_VIDEO_BIT_RATE: (u32, u32) = (2, 0);
+pub const SCRCPY_FOR_KEYBOARD_UHID: (u32, u32) = (2, 4);
+
+/// False when the installed scrcpy (its version known) is too old for `flag`, which is then
+/// left out so the mirror still opens. Flags not listed here are always passed.
+fn scrcpy_accepts(flag: &str, scrcpy: Option<(u32, u32)>) -> bool {
+    let need = match flag {
+        "--no-audio" => SCRCPY_FOR_NO_AUDIO,
+        "--video-bit-rate" => SCRCPY_FOR_VIDEO_BIT_RATE,
+        "--keyboard=uhid" => SCRCPY_FOR_KEYBOARD_UHID,
+        _ => return true,
+    };
+    scrcpy.is_none_or(|v| v >= need)
+}
 
 /// scrcpy flags for the optional Settings switches. A switch the installed scrcpy is too
 /// old for (when its version is known) is left out, so the mirror still opens.
@@ -162,10 +195,16 @@ pub fn optional_feature_args(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -
     match opts.video_source {
         VideoSource::Screen => {}
         VideoSource::NewDisplay if supports(SCRCPY_FOR_NEW_DISPLAY) => {
-            args.push("--new-display".to_string())
+            args.push(match opts.display_size {
+                Some(size) => format!("--new-display={size}"),
+                None => "--new-display".to_string(),
+            })
         }
         VideoSource::Camera if supports(SCRCPY_FOR_CAMERA) => {
-            args.push("--video-source=camera".to_string())
+            args.push("--video-source=camera".to_string());
+            if let Some(facing) = opts.camera_facing.filter(|_| supports(SCRCPY_FOR_CAMERA_FACING)) {
+                args.push(format!("--camera-facing={}", facing.as_str()));
+            }
         }
         _ => {}
     }
@@ -240,6 +279,153 @@ fn shows_camera(opts: &MirrorOptions, scrcpy: Option<(u32, u32)>) -> bool {
         && scrcpy.is_none_or(|v| v >= SCRCPY_FOR_CAMERA)
 }
 
+/// Oldest scrcpy that can pick the front or back camera (`--camera-facing`).
+pub const SCRCPY_FOR_CAMERA_FACING: (u32, u32) = (2, 2);
+
+impl VideoSource {
+    /// Reads a "show" value from the CLI or MCP: `screen`, `second_screen` (or
+    /// `second-screen`) or `camera`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "screen" => Ok(VideoSource::Screen),
+            "second_screen" | "new_display" => Ok(VideoSource::NewDisplay),
+            "camera" => Ok(VideoSource::Camera),
+            _ => Err(format!(
+                "Unknown show value '{s}'. Use screen, second_screen or camera."
+            )),
+        }
+    }
+}
+
+/// Which phone camera a camera view uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraFacing {
+    Front,
+    Back,
+}
+
+impl CameraFacing {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "front" => Ok(CameraFacing::Front),
+            "back" => Ok(CameraFacing::Back),
+            _ => Err(format!("Unknown camera facing '{s}'. Use front or back.")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CameraFacing::Front => "front",
+            CameraFacing::Back => "back",
+        }
+    }
+}
+
+/// Size of a second screen in pixels, written `WIDTHxHEIGHT` (e.g. `1920x1080`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl DisplaySize {
+    /// Smallest and largest width or height accepted for a second screen.
+    pub const MIN: u32 = 200;
+    pub const MAX: u32 = 4096;
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let bad = || format!("Screen size '{s}' isn't WIDTHxHEIGHT, like 1920x1080.");
+        let lower = s.trim().to_ascii_lowercase();
+        let (w, h) = lower.split_once('x').ok_or_else(bad)?;
+        let width: u32 = w.trim().parse().map_err(|_| bad())?;
+        let height: u32 = h.trim().parse().map_err(|_| bad())?;
+        let range = Self::MIN..=Self::MAX;
+        if !range.contains(&width) || !range.contains(&height) {
+            return Err(format!(
+                "Screen size '{s}' is out of range: width and height must each be {} to {}.",
+                Self::MIN,
+                Self::MAX
+            ));
+        }
+        Ok(DisplaySize { width, height })
+    }
+}
+
+impl std::fmt::Display for DisplaySize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
+/// One-off changes to the saved mirror settings for a single start (CLI flags, MCP
+/// arguments). `None` keeps what Settings says. Nothing here is saved.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MirrorOverrides {
+    pub video_source: Option<VideoSource>,
+    pub h265: Option<bool>,
+    pub lock_on_close: Option<bool>,
+    pub camera_facing: Option<CameraFacing>,
+    pub display_size: Option<DisplaySize>,
+}
+
+impl MirrorOverrides {
+    pub fn apply(&self, opts: &mut MirrorOptions) {
+        if let Some(v) = self.video_source {
+            opts.video_source = v;
+        }
+        if let Some(v) = self.h265 {
+            opts.h265 = v;
+        }
+        if let Some(v) = self.lock_on_close {
+            opts.lock_on_close = v;
+        }
+        if let Some(v) = self.camera_facing {
+            opts.camera_facing = Some(v);
+        }
+        if let Some(v) = self.display_size {
+            opts.display_size = Some(v);
+        }
+    }
+
+    /// Reads the MCP `start_mirror` arguments. `show` defaults to the phone screen, so an
+    /// agent never gets a camera or second-screen window it didn't ask for; `h265` and
+    /// `lock_on_close` follow Settings unless given.
+    pub fn from_mcp_args(args: &serde_json::Value) -> Result<Self, String> {
+        let text = |key: &str| -> Result<Option<&str>, String> {
+            match args.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v.as_str().map(Some).ok_or_else(|| format!("'{key}' must be a string.")),
+            }
+        };
+        let flag = |key: &str| -> Result<Option<bool>, String> {
+            match args.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v.as_bool().map(Some).ok_or_else(|| format!("'{key}' must be true or false.")),
+            }
+        };
+        let video_source = match text("show")? {
+            Some(s) => VideoSource::parse(s)?,
+            None => VideoSource::Screen,
+        };
+        let camera_facing = text("camera_facing")?.map(CameraFacing::parse).transpose()?;
+        if camera_facing.is_some() && video_source != VideoSource::Camera {
+            return Err("'camera_facing' only applies with show = \"camera\".".to_string());
+        }
+        let display_size = text("display_size")?.map(DisplaySize::parse).transpose()?;
+        if display_size.is_some() && video_source != VideoSource::NewDisplay {
+            return Err("'display_size' only applies with show = \"second_screen\".".to_string());
+        }
+        Ok(MirrorOverrides {
+            video_source: Some(video_source),
+            h265: flag("h265")?,
+            lock_on_close: flag("lock_on_close")?,
+            camera_facing,
+            display_size,
+        })
+    }
+}
+
 /// Parses `scrcpy --version` output ("scrcpy 4.1 <https://...>") into (major, minor).
 pub fn parse_scrcpy_version(first_line: &str) -> Option<(u32, u32)> {
     let ver = first_line.split_whitespace().nth(1)?;
@@ -304,7 +490,11 @@ impl Default for MirrorOptions {
             video_source: VideoSource::Screen,
             h265: false,
             lock_on_close: false,
+            camera_facing: None,
+            display_size: None,
             dismissed_set_aside: Vec::new(),
+            check_updates: false,
+            last_update_check: 0,
             locked_notes: HashMap::new(),
         }
     }
@@ -752,6 +942,7 @@ pub(crate) fn data_warnings_snapshot() -> Vec<DataWarning> {
 fn push_data_warning(w: DataWarning) {
     if let Ok(mut list) = DATA_WARNINGS.lock() {
         if !list.contains(&w) {
+            applog::warn(&w.message);
             list.push(w);
         }
     }
@@ -1111,11 +1302,13 @@ fn search_winget_packages(prefix: &str, exe_name: &str) -> Option<PathBuf> {
             return Some(direct);
         }
         if let Ok(sub_entries) = fs::read_dir(&path) {
-            for sub in sub_entries.flatten() {
-                let candidate = sub.path().join(exe_name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+            let found: Vec<PathBuf> = sub_entries
+                .flatten()
+                .map(|sub| sub.path().join(exe_name))
+                .filter(|candidate| candidate.is_file())
+                .collect();
+            if let Some(best) = newest_versioned_folder(found) {
+                return Some(best);
             }
         }
     }
@@ -1139,6 +1332,40 @@ fn cached_tool_path(
         *g = found.clone();
     }
     found
+}
+
+/// Version in a folder name such as `scrcpy-win64-v3.3.1` → `[3, 3, 1]`.
+fn folder_version(name: &str) -> Option<Vec<u32>> {
+    name.rsplit(['-', '_', ' ']).find_map(|seg| {
+        let seg = seg.strip_prefix(['v', 'V']).unwrap_or(seg);
+        if !seg.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        let parts: Vec<u32> = seg
+            .split('.')
+            .map_while(|p| {
+                let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse().ok()
+            })
+            .collect();
+        (!parts.is_empty()).then_some(parts)
+    })
+}
+
+/// Of several copies of a program (`<folder>\<exe>`), the one whose folder name has the highest
+/// version; the first one when no folder name has a version.
+fn newest_versioned_folder(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    let version = |p: &PathBuf| {
+        p.parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| folder_version(&n.to_string_lossy()))
+    };
+    let newest = candidates
+        .iter()
+        .filter_map(|p| version(p).map(|v| (v, p)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, p)| p.clone());
+    newest.or_else(|| candidates.into_iter().next())
 }
 
 pub fn find_scrcpy() -> Option<PathBuf> {
@@ -1862,13 +2089,18 @@ pub fn start_mirror(
     if opts.turn_screen_off && !camera {
         args.push("--turn-screen-off".to_string());
     }
-    if opts.no_audio || (is_wifi && opts.wifi_optimize) {
+    // Flags scrcpy 1.x (or before 2.4) doesn't know; its version is asked only if one is wanted.
+    let flag_version = std::cell::OnceCell::new();
+    let accepts = |flag: &str| {
+        scrcpy_accepts(flag, *flag_version.get_or_init(|| version.or_else(scrcpy_version)))
+    };
+    if (opts.no_audio || (is_wifi && opts.wifi_optimize)) && accepts("--no-audio") {
         args.push("--no-audio".to_string());
     }
     if opts.borderless {
         args.push("--window-borderless".to_string());
     }
-    if opts.keyboard_uhid && !camera {
+    if opts.keyboard_uhid && !camera && accepts("--keyboard=uhid") {
         args.push("--keyboard=uhid".to_string());
     }
     args.extend(optional_feature_args(opts, version));
@@ -1907,7 +2139,9 @@ pub fn start_mirror(
             }
         });
     if let Some(br) = effective_bit_rate {
-        args.push("--video-bit-rate".to_string());
+        // scrcpy 1.x names it --bit-rate.
+        let flag = if accepts("--video-bit-rate") { "--video-bit-rate" } else { "--bit-rate" };
+        args.push(flag.to_string());
         args.push(br);
     }
 
@@ -3153,6 +3387,120 @@ pub fn broadcast_push_file(
     Ok(results)
 }
 
+/// Says in plain words why `adb install` failed, from its output (`Failure [INSTALL_FAILED_…]`
+/// and the like). Unknown failures come back as adb's own short reason.
+pub fn explain_install_error(raw: &str) -> String {
+    let up = raw.to_ascii_uppercase();
+    const REASONS: &[(&str, &str)] = &[
+        ("VERSION_DOWNGRADE", "A newer version of this app is already on the phone. Uninstall it first to put this older one on."),
+        ("UPDATE_INCOMPATIBLE", "The app on the phone was signed by someone else (another store or build). Uninstall it first; that deletes its data."),
+        ("INSUFFICIENT_STORAGE", "Not enough free space on the phone."),
+        ("OLDER_SDK", "The app needs a newer Android version than this phone has."),
+        ("NO_MATCHING_ABIS", "The app isn't made for this phone's processor type."),
+        ("ALREADY_EXISTS", "The app is already installed and couldn't be replaced."),
+        ("USER_RESTRICTED", "The phone blocked the install. Turn on Install via USB in Developer options, or allow the prompt on the phone."),
+        ("TEST_ONLY", "This is a developer test build, which Android won't install this way. Use a release build."),
+        ("MISSING_SPLIT", "The app comes in several parts (split APKs) and this file is only one of them."),
+        ("NO_CERTIFICATES", "The APK isn't signed, so Android won't install it."),
+        ("INVALID_APK", "The file isn't a valid APK, or it's damaged. Download it again."),
+        ("INSTALL_PARSE_FAILED", "The file isn't a valid APK, or it's damaged. Download it again."),
+        ("INSTALL_FAILED_ABORTED", "The install was cancelled on the phone."),
+    ];
+    if let Some((_, reason)) = REASONS.iter().find(|(code, _)| up.contains(code)) {
+        return reason.to_string();
+    }
+    explain_adb_error(raw)
+}
+
+/// Says in plain words why `adb push` failed, from adb's error text.
+pub fn explain_push_error(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("no space left") {
+        "Not enough free space on the phone.".to_string()
+    } else if low.contains("permission denied") || low.contains("read-only file system") {
+        "The phone didn't allow saving to its Download folder.".to_string()
+    } else {
+        explain_adb_error(raw)
+    }
+}
+
+/// Plain words for adb's own connection errors; otherwise adb's last line, shortened.
+fn explain_adb_error(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("unauthorized") {
+        return "The phone hasn't allowed this PC yet. Tap Allow on the phone.".to_string();
+    }
+    if low.contains("device offline") || (low.contains("not found") && low.contains("device")) {
+        return "The phone stopped answering. Unlock it, or plug it back in.".to_string();
+    }
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("");
+    // `… Failure [INSTALL_FAILED_X: details]` → `INSTALL_FAILED_X: details`.
+    let line = match line.find("Failure [") {
+        Some(i) => line[i + 9..].split(']').next().unwrap_or(""),
+        None => line.strip_prefix("adb: error: ").unwrap_or(line),
+    }
+    .trim();
+    if line.is_empty() {
+        return "adb gave no reason.".to_string();
+    }
+    let mut short: String = line.chars().take(140).collect();
+    if short.len() < line.len() {
+        short.push('…');
+    }
+    short
+}
+
+#[cfg(test)]
+mod install_error_tests {
+    use super::{explain_install_error, explain_push_error};
+
+    #[test]
+    fn known_install_codes_get_plain_words() {
+        let cases = [
+            ("Performing Streamed Install\nadb: failed to install a.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", "newer version"),
+            ("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.x signatures do not match previously installed version; ignoring!]", "signed by someone else"),
+            ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", "free space"),
+            ("Failure [INSTALL_FAILED_OLDER_SDK: Failed parse during installPackageLI]", "newer Android"),
+            ("Failure [INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries, res=-113]", "processor"),
+            ("Failure [INSTALL_FAILED_ALREADY_EXISTS]", "already installed"),
+            ("Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]", "Install via USB"),
+            ("Failure [INSTALL_FAILED_INVALID_APK: Split null was defined multiple times]", "valid APK"),
+            ("Failure [INSTALL_FAILED_TEST_ONLY: installPackageLI]", "test build"),
+            ("Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl.tmp/base.apk]", "valid APK"),
+            ("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No signature found]", "isn't signed"),
+            ("Failure [INSTALL_FAILED_MISSING_SPLIT: Missing split for com.x]", "split APKs"),
+        ];
+        for (raw, want) in cases {
+            let got = explain_install_error(raw);
+            assert!(got.contains(want), "{raw} -> {got}");
+        }
+    }
+
+    #[test]
+    fn unknown_failures_keep_adbs_reason() {
+        assert_eq!(
+            explain_install_error("adb: failed to install a.apk: Failure [INSTALL_FAILED_SOMETHING_NEW: odd]"),
+            "INSTALL_FAILED_SOMETHING_NEW: odd"
+        );
+        assert_eq!(explain_install_error("Failure [INSTALL_FAILED_SOMETHING_NEW]"), "INSTALL_FAILED_SOMETHING_NEW");
+        assert_eq!(explain_install_error("  \n "), "adb gave no reason.");
+        assert!(explain_install_error("adb: device unauthorized.").contains("Tap Allow"));
+        assert!(explain_install_error("adb: device 'abc' not found").contains("stopped answering"));
+        assert!(explain_install_error(&"x".repeat(400)).ends_with('…'));
+    }
+
+    #[test]
+    fn push_errors_get_plain_words() {
+        assert!(explain_push_error("adb: error: failed to copy 'a' to '/sdcard/Download/a': remote No space left on device").contains("free space"));
+        assert!(explain_push_error("adb: error: failed to copy: remote couldn't create file: Permission denied").contains("Download folder"));
+        assert_eq!(explain_push_error("adb: error: cannot stat 'a': No such file"), "cannot stat 'a': No such file");
+    }
+}
+
 pub fn broadcast_stop_app(
     serials: &[String],
     package: &str,
@@ -3195,6 +3543,74 @@ pub struct DoctorReport {
     pub active_mirrors: usize,
     pub agent_paused: bool,
     pub recommendations: Vec<String>,
+    /// scrcpy is older than [`SCRCPY_RECOMMENDED`]: sound and several settings are left out.
+    #[serde(default)]
+    pub scrcpy_outdated: bool,
+    /// The data folder (settings, automations, logs).
+    #[serde(default)]
+    pub data_folder: String,
+    /// A file could be created and deleted in the data folder.
+    #[serde(default)]
+    pub data_folder_writable: bool,
+    /// Files in the data folder that couldn't be read and were set aside (`*.unreadable-*`).
+    #[serde(default)]
+    pub set_aside_files: Vec<String>,
+}
+
+/// Oldest scrcpy that mirrors with every setting; `doctor` suggests an update below it.
+pub const SCRCPY_RECOMMENDED: (u32, u32) = (2, 0);
+
+/// True when a file can be created and deleted in `dir`.
+fn folder_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".write-check-{}", std::process::id()));
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    created && fs::remove_file(&probe).is_ok()
+}
+
+/// Platform-tools version from `adb version` output ("Version 35.0.2-12147458" → "35.0.2"),
+/// else the protocol version on the first line ("... version 1.0.41" → "1.0.41").
+pub fn parse_adb_version(output: &str) -> Option<String> {
+    let tools = output.lines().find_map(|l| {
+        let v = l.trim().strip_prefix("Version ")?;
+        let v = v.split(['-', ' ']).next()?.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    });
+    tools.or_else(|| {
+        let first = output.lines().next()?;
+        first
+            .split_whitespace()
+            .last()
+            .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+            .map(str::to_string)
+    })
+}
+
+/// Installed adb version (see [`parse_adb_version`]), asked once per adb path and remembered
+/// for this process.
+pub fn adb_version() -> Option<String> {
+    type Cached = Option<(PathBuf, Option<String>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let path = find_adb()?;
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((p, v)) = cache.as_ref() {
+            if *p == path {
+                return v.clone();
+            }
+        }
+    }
+    let version = new_hidden_command(&path)
+        .arg("version")
+        .output()
+        .ok()
+        .and_then(|o| parse_adb_version(&String::from_utf8_lossy(&o.stdout)));
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((path, version.clone()));
+    }
+    version
 }
 
 pub fn run_doctor() -> DoctorReport {
@@ -3237,6 +3653,31 @@ pub fn run_doctor() -> DoctorReport {
     if scrcpy.is_none() {
         recommendations.push("Install scrcpy: winget install Genymobile.scrcpy".to_string());
     }
+    let scrcpy_outdated = scrcpy_version
+        .as_deref()
+        .and_then(parse_scrcpy_version)
+        .is_some_and(|v| v < SCRCPY_RECOMMENDED);
+    if scrcpy_outdated {
+        recommendations.push(format!(
+            "Update scrcpy: winget upgrade Genymobile.scrcpy (this one is older than {}.{}, so sound and several settings are left out of mirrors).",
+            SCRCPY_RECOMMENDED.0, SCRCPY_RECOMMENDED.1
+        ));
+    }
+    let data_dir = app_data_dir();
+    let data_folder_writable = folder_is_writable(&data_dir);
+    if !data_folder_writable {
+        recommendations.push(format!(
+            "MirrorPilot can't save files in its data folder ({}), so settings and automations won't be kept. Check that the disk isn't full and that you can write to that folder.",
+            data_dir.display()
+        ));
+    }
+    let set_aside_files = set_aside_files_in(&data_dir);
+    if !set_aside_files.is_empty() {
+        recommendations.push(format!(
+            "Some saved files couldn't be read and were set aside in the data folder: {}. MirrorPilot started fresh for them; open the data folder to look at or delete them.",
+            set_aside_files.join(", ")
+        ));
+    }
     if unauthorized_devices > 0 {
         recommendations.push("Unlock your phone and accept the 'Allow USB debugging' prompt.".to_string());
     }
@@ -3257,6 +3698,10 @@ pub fn run_doctor() -> DoctorReport {
         active_mirrors,
         agent_paused,
         recommendations,
+        scrcpy_outdated,
+        data_folder: data_dir.display().to_string(),
+        data_folder_writable,
+        set_aside_files,
     }
 }
 
@@ -3267,7 +3712,7 @@ pub fn launch_winget_prereq_install() -> Result<(), String> {
         .args([
             "-NoExit",
             "-Command",
-            "winget install -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements; winget install -e --id Google.PlatformTools --accept-package-agreements --accept-source-agreements; Write-Host 'Done! Restart ADB Mirror.' -ForegroundColor Green",
+            "winget install -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements; winget install -e --id Google.PlatformTools --accept-package-agreements --accept-source-agreements; Write-Host 'Done! Restart MirrorPilot.' -ForegroundColor Green",
         ])
         .spawn()
         .map_err(|e| format!("Failed to open WinGet installer: {e}"))?;
@@ -3350,6 +3795,54 @@ pub fn launch_gui_detached() -> Result<(), String> {
             .map_err(|e| format!("Failed to launch GUI: {e}"))?;
     }
     Ok(())
+}
+
+/// Brings the mirror window of the scrcpy process `pid` to the front, restoring it when
+/// minimised. False when that process shows no window.
+#[cfg(windows)]
+pub fn focus_mirror_window(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
+    };
+
+    struct Ctx {
+        pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+            ctx.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut ctx = Ctx {
+        pid,
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut ctx as *mut Ctx) as LPARAM);
+        if ctx.found.is_null() {
+            return false;
+        }
+        if IsIconic(ctx.found) != 0 {
+            ShowWindow(ctx.found, SW_RESTORE);
+        }
+        SetForegroundWindow(ctx.found);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn focus_mirror_window(_pid: u32) -> bool {
+    false
 }
 
 /// Neatly tiles all active mirrored `scrcpy` windows side-by-side inside the primary
@@ -4089,6 +4582,90 @@ mod tests {
     }
 
     #[test]
+    fn camera_facing_and_second_screen_size_map_to_scrcpy_flags() {
+        let mut o = MirrorOptions {
+            camera_facing: Some(CameraFacing::Back),
+            display_size: Some(DisplaySize { width: 1920, height: 1080 }),
+            ..MirrorOptions::default()
+        };
+        // Neither applies to the phone screen.
+        assert!(optional_feature_args(&o, Some((5, 0))).is_empty());
+        o.video_source = VideoSource::Camera;
+        assert_eq!(
+            optional_feature_args(&o, Some((5, 0))),
+            ["--video-source=camera", "--camera-facing=back"]
+        );
+        // scrcpy 2.1 has no camera at all, so neither flag is passed.
+        assert!(optional_feature_args(&o, Some((2, 1))).is_empty());
+        o.video_source = VideoSource::NewDisplay;
+        assert_eq!(optional_feature_args(&o, Some((3, 0))), ["--new-display=1920x1080"]);
+        assert!(optional_feature_args(&o, Some((2, 7))).is_empty());
+        o.display_size = None;
+        assert_eq!(optional_feature_args(&o, None), ["--new-display"]);
+    }
+
+    #[test]
+    fn show_facing_and_size_values_are_checked() {
+        assert_eq!(VideoSource::parse("screen"), Ok(VideoSource::Screen));
+        assert_eq!(VideoSource::parse("second-screen"), Ok(VideoSource::NewDisplay));
+        assert_eq!(VideoSource::parse("Second_Screen"), Ok(VideoSource::NewDisplay));
+        assert_eq!(VideoSource::parse("camera"), Ok(VideoSource::Camera));
+        assert!(VideoSource::parse("webcam").unwrap_err().contains("webcam"));
+        assert_eq!(CameraFacing::parse("FRONT"), Ok(CameraFacing::Front));
+        assert!(CameraFacing::parse("side").is_err());
+        assert_eq!(
+            DisplaySize::parse("1080X2400"),
+            Ok(DisplaySize { width: 1080, height: 2400 })
+        );
+        assert_eq!(DisplaySize::parse("1920x1080").unwrap().to_string(), "1920x1080");
+        for bad in ["1920", "1920x", "x1080", "1920*1080", "-5x100", "100x100", "9000x1080", ""] {
+            assert!(DisplaySize::parse(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn mcp_start_args_default_to_the_phone_screen() {
+        let none = MirrorOverrides::from_mcp_args(&serde_json::json!({})).unwrap();
+        assert_eq!(none.video_source, Some(VideoSource::Screen));
+        assert_eq!((none.h265, none.lock_on_close), (None, None), "follow Settings");
+        let mut o = MirrorOptions {
+            video_source: VideoSource::Camera,
+            h265: true,
+            ..MirrorOptions::default()
+        };
+        none.apply(&mut o);
+        assert_eq!(o.video_source, VideoSource::Screen);
+        assert!(o.h265, "saved H.265 kept");
+
+        let cam = MirrorOverrides::from_mcp_args(
+            &serde_json::json!({ "show": "camera", "camera_facing": "front", "h265": false }),
+        )
+        .unwrap();
+        cam.apply(&mut o);
+        assert_eq!(o.video_source, VideoSource::Camera);
+        assert_eq!(o.camera_facing, Some(CameraFacing::Front));
+        assert!(!o.h265);
+
+        let second = MirrorOverrides::from_mcp_args(
+            &serde_json::json!({ "show": "second_screen", "display_size": "1280x720" }),
+        )
+        .unwrap();
+        assert_eq!(second.display_size, Some(DisplaySize { width: 1280, height: 720 }));
+
+        for bad in [
+            serde_json::json!({ "show": "tv" }),
+            serde_json::json!({ "show": 3 }),
+            serde_json::json!({ "h265": "yes" }),
+            serde_json::json!({ "camera_facing": "back" }),
+            serde_json::json!({ "show": "camera", "camera_facing": "up" }),
+            serde_json::json!({ "display_size": "1280x720" }),
+            serde_json::json!({ "show": "second_screen", "display_size": "big" }),
+        ] {
+            assert!(MirrorOverrides::from_mcp_args(&bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
     fn old_configs_load_with_switches_off() {
         let o: MirrorOptions = serde_json::from_str(
             r#"{"always_on_top":false,"stay_awake":true,"turn_screen_off":false,"no_audio":false,
@@ -4097,7 +4674,71 @@ mod tests {
         .unwrap();
         assert_eq!(o.video_source, VideoSource::Screen);
         assert!(!o.h265 && !o.lock_on_close);
+        assert_eq!((o.camera_facing, o.display_size), (None, None));
         let json = serde_json::to_string(&MirrorOptions { video_source: VideoSource::NewDisplay, ..o }).unwrap();
         assert!(json.contains(r#""video_source":"new_display""#));
+        assert!(!json.contains("camera_facing") && !json.contains("display_size"));
+        let o: MirrorOptions = serde_json::from_str(
+            r#"{"video_source":"camera","camera_facing":"back","display_size":{"width":1280,"height":720}}"#,
+        )
+        .unwrap();
+        assert_eq!(o.camera_facing, Some(CameraFacing::Back));
+        assert_eq!(o.display_size, Some(DisplaySize { width: 1280, height: 720 }));
+    }
+
+    #[test]
+    fn camera_needs_scrcpy_2_2() {
+        let o = MirrorOptions { video_source: VideoSource::Camera, ..MirrorOptions::default() };
+        assert!(optional_feature_args(&o, Some((2, 1))).is_empty());
+        assert!(!shows_camera(&o, Some((2, 0))));
+        assert_eq!(optional_feature_args(&o, Some((2, 2))), ["--video-source=camera"]);
+    }
+
+    #[test]
+    fn always_passed_flags_are_left_out_for_old_scrcpy() {
+        for flag in ["--no-audio", "--video-bit-rate"] {
+            assert!(!scrcpy_accepts(flag, Some((1, 25))), "{flag} on 1.25");
+            assert!(scrcpy_accepts(flag, Some((2, 0))), "{flag} on 2.0");
+        }
+        assert!(!scrcpy_accepts("--keyboard=uhid", Some((2, 3))));
+        assert!(scrcpy_accepts("--keyboard=uhid", Some((2, 4))));
+        assert!(scrcpy_accepts("--keyboard=uhid", Some((3, 3))));
+        // Unknown version: pass the flag. Flags without a gate always pass.
+        assert!(scrcpy_accepts("--no-audio", None));
+        assert!(scrcpy_accepts("--keyboard=uhid", None));
+        assert!(scrcpy_accepts("--max-fps", Some((1, 0))));
+    }
+
+    #[test]
+    fn winget_lookup_prefers_the_newest_scrcpy_folder() {
+        assert_eq!(folder_version("scrcpy-win64-v3.3.1"), Some(vec![3, 3, 1]));
+        assert_eq!(folder_version("scrcpy-win64-v2.4"), Some(vec![2, 4]));
+        assert_eq!(folder_version("platform-tools"), None);
+        let pkg = PathBuf::from(r"C:\WinGet\Packages\Genymobile.scrcpy_x");
+        let at = |dir: &str| pkg.join(dir).join("scrcpy.exe");
+        let found = vec![at("scrcpy-win64-v2.4"), at("scrcpy-win64-v3.3.1"), at("scrcpy-win64-v3.10")];
+        assert_eq!(newest_versioned_folder(found), Some(at("scrcpy-win64-v3.10")));
+        // No versions in the names: the first one, as before.
+        let plain = vec![at("platform-tools"), at("other")];
+        assert_eq!(newest_versioned_folder(plain), Some(at("platform-tools")));
+        assert_eq!(newest_versioned_folder(Vec::new()), None);
+    }
+
+    #[test]
+    fn adb_version_output_is_parsed() {
+        let out = "Android Debug Bridge version 1.0.41\r\nVersion 35.0.2-12147458\r\nInstalled as C:\\x\\adb.exe\r\n";
+        assert_eq!(parse_adb_version(out).as_deref(), Some("35.0.2"));
+        assert_eq!(parse_adb_version("Android Debug Bridge version 1.0.39\n").as_deref(), Some("1.0.39"));
+        assert_eq!(parse_adb_version(""), None);
+    }
+
+    #[test]
+    fn data_folder_write_check() {
+        let dir = std::env::temp_dir().join(format!("mp-write-check-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(folder_is_writable(&dir));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "the probe file is removed");
+        assert!(!folder_is_writable(&dir.join("missing")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

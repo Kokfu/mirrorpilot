@@ -285,6 +285,15 @@ impl MirrorApp {
                 });
                 widgets::caption(ui, "Applies to mirror windows you open from now on.");
                 ui.add_space(6.0);
+                let uhid_need = adb_mirror::SCRCPY_FOR_KEYBOARD_UHID;
+                let keyboard_desc = if self.scrcpy_version.is_some_and(|v| v < uhid_need) {
+                    format!(
+                        "Acts as a real keyboard on the phone, even on the lock screen. Needs scrcpy {}.{} or newer.",
+                        uhid_need.0, uhid_need.1
+                    )
+                } else {
+                    "Acts as a real keyboard on the phone, even on the lock screen.".to_string()
+                };
                 let o = &mut self.options;
                 let rows: [(&str, &str, &mut bool); 9] = [
                     (
@@ -306,7 +315,7 @@ impl MirrorApp {
                     ("Borderless windows", "", &mut o.borderless),
                     (
                         "Type with your PC keyboard",
-                        "Acts as a real keyboard on the phone, even on the lock screen.",
+                        &keyboard_desc,
                         &mut o.keyboard_uhid,
                     ),
                     (
@@ -394,24 +403,40 @@ impl MirrorApp {
                 ui.set_width(ui.available_width());
                 widgets::heading(ui, "Phone tools");
                 ui.add_space(4.0);
-                for (name, desc, ok) in [
+                // Versions come with the device refresh (asked once, then cached), not per frame.
+                let recommended = adb_mirror::SCRCPY_RECOMMENDED;
+                let scrcpy_old = self.scrcpy_version.is_some_and(|v| v < recommended);
+                let scrcpy_desc = if scrcpy_old {
+                    format!(
+                        "Shows and controls the phone screen. Older than {}.{}: sound and some settings are left out. Update it with: winget upgrade Genymobile.scrcpy",
+                        recommended.0, recommended.1
+                    )
+                } else {
+                    "Shows and controls the phone screen.".to_string()
+                };
+                for (name, desc, ok, version, old) in [
                     (
                         "Android tools (adb)",
-                        "Talks to your phones over USB and Wi-Fi.",
+                        "Talks to your phones over USB and Wi-Fi.".to_string(),
                         self.adb_ready,
+                        self.adb_version.clone(),
+                        false,
                     ),
                     (
                         "Screen tool (scrcpy)",
-                        "Shows and controls the phone screen.",
+                        scrcpy_desc,
                         self.scrcpy_ready,
+                        self.scrcpy_version.map(|(a, b)| format!("{a}.{b}")),
+                        scrcpy_old,
                     ),
                 ] {
-                    widgets::setting_row(ui, name, desc, |ui| {
-                        if ok {
-                            widgets::pill(ui, Tone::Live, "Found");
-                        } else {
-                            widgets::pill(ui, Tone::Paused, "Missing");
-                        }
+                    widgets::setting_row(ui, name, &desc, |ui| {
+                        let tone = if old { Tone::Paused } else { Tone::Live };
+                        match (ok, version) {
+                            (true, Some(v)) => widgets::pill(ui, tone, &format!("Version {v}")),
+                            (true, None) => widgets::pill(ui, tone, "Found"),
+                            (false, _) => widgets::pill(ui, Tone::Paused, "Missing"),
+                        };
                         false
                     });
                 }
@@ -420,7 +445,11 @@ impl MirrorApp {
                     install_tools = Btn::primary("Install it for me").show(ui).clicked();
                 }
                 widgets::hdivider(ui);
-                widgets::setting_row(ui, "Screenshots", "Saved to Pictures\\ADB Mirror.", |ui| {
+                let shots_desc = format!(
+                    "Saved to Pictures\\{} (the folder keeps its name from before MirrorPilot).",
+                    adb_mirror::brand::SCREENSHOTS_DIR_NAME
+                );
+                widgets::setting_row(ui, "Screenshots", &shots_desc, |ui| {
                     open_shots = Btn::secondary("Open folder")
                         .icon(Icon::Folder)
                         .small()
@@ -429,6 +458,14 @@ impl MirrorApp {
                     false
                 });
             });
+            ui.add_space(12.0);
+
+            self.backup_section(ui, &p);
+            ui.add_space(12.0);
+            // Updates and Diagnostics (diagnostics.rs).
+            self.updates_section(ui, &p);
+            ui.add_space(12.0);
+            self.diagnostics_section(ui, &p);
             ui.add_space(12.0);
 
             // About.
@@ -494,12 +531,13 @@ impl MirrorApp {
 }
 
 impl MirrorApp {
-    /// What to show (screen / second screen / camera), H.265 and lock-on-close. Each says
+    /// What to show (screen / second screen and its size / camera and which one), H.265 and
+    /// lock-on-close. Each says
     /// when the installed scrcpy is too old for it; those are then left out of new mirrors.
     fn optional_mirror_settings(&mut self, ui: &mut egui::Ui) -> bool {
         use adb_mirror::{
-            VideoSource, SCRCPY_FOR_CAMERA, SCRCPY_FOR_H265, SCRCPY_FOR_LOCK_ON_CLOSE,
-            SCRCPY_FOR_NEW_DISPLAY,
+            CameraFacing, DisplaySize, VideoSource, SCRCPY_FOR_CAMERA, SCRCPY_FOR_CAMERA_FACING,
+            SCRCPY_FOR_H265, SCRCPY_FOR_LOCK_ON_CLOSE, SCRCPY_FOR_NEW_DISPLAY,
         };
         let version = self.scrcpy_version;
         let too_old = |need: (u32, u32)| version.is_some_and(|v| v < need);
@@ -540,6 +578,62 @@ impl MirrorApp {
             c
         });
         ui.add_space(2.0);
+        if o.video_source == VideoSource::Camera {
+            let mut desc = "Front or back camera. \"Phone's pick\" uses the first one the phone lists.".to_string();
+            if too_old(SCRCPY_FOR_CAMERA_FACING) {
+                desc = format!("{desc} {}", needs(SCRCPY_FOR_CAMERA_FACING));
+            }
+            changed |= widgets::setting_row(ui, "Camera", &desc, |ui| {
+                let mut c = false;
+                let label = |f: Option<CameraFacing>| match f {
+                    None => "Phone's pick",
+                    Some(CameraFacing::Front) => "Front",
+                    Some(CameraFacing::Back) => "Back",
+                };
+                egui::ComboBox::from_id_salt("camera_facing")
+                    .selected_text(label(o.camera_facing))
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for f in [None, Some(CameraFacing::Front), Some(CameraFacing::Back)] {
+                            c |= ui.selectable_value(&mut o.camera_facing, f, label(f)).changed();
+                        }
+                    });
+                c
+            });
+            ui.add_space(2.0);
+        }
+        if o.video_source == VideoSource::NewDisplay {
+            let label = |s: Option<DisplaySize>| match s {
+                None => "Same as the phone".to_string(),
+                Some(s) => format!("{} x {}", s.width, s.height),
+            };
+            let mut sizes: Vec<Option<DisplaySize>> = [None, Some((1280, 720)), Some((1920, 1080)), Some((2560, 1440))]
+                .into_iter()
+                .map(|s| s.map(|(width, height)| DisplaySize { width, height }))
+                .collect();
+            // A size set by hand in config.json stays choosable.
+            if !sizes.contains(&o.display_size) {
+                sizes.push(o.display_size);
+            }
+            changed |= widgets::setting_row(
+                ui,
+                "Second screen size",
+                "Pixels of the second screen. Bigger sizes give apps more room, like a tablet.",
+                |ui| {
+                    let mut c = false;
+                    egui::ComboBox::from_id_salt("display_size")
+                        .selected_text(label(o.display_size))
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for s in sizes {
+                                c |= ui.selectable_value(&mut o.display_size, s, label(s)).changed();
+                            }
+                        });
+                    c
+                },
+            );
+            ui.add_space(2.0);
+        }
         let rows: [(&str, &str, (u32, u32), &mut bool); 2] = [
             (
                 "Sharper video (H.265)",
@@ -574,12 +668,12 @@ impl MirrorApp {
         widgets::section(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::heading(ui, "Game keys");
-            widgets::muted(ui, "Press a PC key to tap a spot on the phone while its mirror window is in front. Keys you haven't set keep working as usual; Ctrl and Alt shortcuts are left alone. With controlling together on, the whole group follows.");
+            widgets::muted(ui, "Press a PC key to tap, hold, swipe or keep tapping a spot on the phone, or steer with a WASD or arrow-key direction pad, while its mirror window is in front. Keys you haven't set keep working as usual; Ctrl and Alt shortcuts are left alone. With controlling together on, the whole group follows.");
             ui.add_space(8.0);
 
             let mut on = self.sync_ctrl.game_keys_on();
             if widgets::setting_row(ui, "Use game keys", "Starts off each time MirrorPilot opens, so typing is never taken over by surprise.", |ui| widgets::switch(ui, &mut on).changed()) {
-                self.sync_ctrl.set_game_keys(on, self.keymaps.active_binds().to_vec());
+                self.sync_ctrl.set_game_keys(on, &self.keymaps.active_profile());
             }
             widgets::hdivider(ui);
 
@@ -618,7 +712,7 @@ impl MirrorApp {
                     }
                     if Btn::new(Kind::Ghost, "New set").small().icon(Icon::Plus).show(ui).clicked() {
                         let n = self.keymaps.profiles.len() + 1;
-                        self.keymaps.profiles.push(adb_mirror::keymap::KeyProfile { name: format!("Game {n}"), binds: Vec::new() });
+                        self.keymaps.profiles.push(adb_mirror::keymap::KeyProfile::new(format!("Game {n}")));
                         self.keymaps.active = self.keymaps.profiles.len() - 1;
                         changed = true;
                     }
@@ -633,85 +727,110 @@ impl MirrorApp {
             });
             ui.add_space(8.0);
 
-            ui.horizontal_top(|ui| {
-                // Keys of this set.
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 200.0).max(260.0));
-                    let i = self.keymaps.active;
-                    let binds = &mut self.keymaps.profiles[i].binds;
-                    if binds.is_empty() {
-                        widgets::muted(ui, "No keys yet. Add one, then click a spot in a phone window and press the key to use.");
-                    }
-                    let mut remove: Option<usize> = None;
-                    egui::Grid::new("game_keys").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
-                        for (n, b) in binds.iter_mut().enumerate() {
-                            ui.label(egui::RichText::new(&b.label).monospace().strong().color(p.text));
-                            ui.label(egui::RichText::new(format!("taps {:.0}% across, {:.0}% down", b.nx * 100.0, b.ny * 100.0)).color(p.muted));
-                            ui.horizontal(|ui| {
-                                if widgets::select_box(ui, b.hold, "Keep the finger down while the key is held (movement, charging)").clicked() {
-                                    b.hold = !b.hold;
-                                    changed = true;
-                                }
-                                ui.label(egui::RichText::new("Hold").color(p.muted));
-                            });
-                            if widgets::icon_button(ui, Icon::Close, "Remove this key").clicked() {
-                                remove = Some(n);
-                            }
-                            ui.end_row();
-                        }
+            // The keys as a list, and the editor (keys drawn on a screenshot) beside it, or
+            // under it when the window is narrow.
+            const EDITOR_W: f32 = 340.0;
+            if ui.available_width() >= 300.0 + 24.0 + EDITOR_W {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width() - EDITOR_W - 24.0);
+                        changed |= self.game_keys_list(ui, p);
                     });
-                    if let Some(n) = remove {
-                        binds.remove(n);
-                        changed = true;
-                    }
-                    ui.add_space(8.0);
-                    let any_window = self.devices.iter().any(|d| d.online && d.mirroring);
-                    if self.picking_key {
-                        ui.horizontal(|ui| {
-                            let msg = match self.sync_ctrl.key_pick_waiting_for_click() {
-                                Some(false) => "Now press the key to use. Esc cancels.",
-                                _ => "Click the spot in a phone window. Esc cancels.",
-                            };
-                            widgets::pill(ui, Tone::Live, msg);
-                            if Btn::new(Kind::Ghost, "Cancel").small().show(ui).clicked() {
-                                self.picking_key = false;
-                                self.sync_ctrl.cancel_key_pick();
-                            }
-                        });
-                    } else if Btn::new(Kind::Secondary, "Add key")
-                        .icon(Icon::Plus)
-                        .enabled(any_window)
-                        .show(ui)
-                        .on_disabled_hover_text("Open a phone's mirror first")
-                        .clicked()
-                    {
-                        self.push_sync_targets();
-                        self.picking_key = true;
-                        self.sync_ctrl.start_key_pick();
-                    }
+                    ui.add_space(24.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(EDITOR_W);
+                        changed |= self.keys_editor(ui, p);
+                    });
                 });
-                key_preview(ui, p, self.keymaps.active_binds());
-            });
+            } else {
+                changed |= self.game_keys_list(ui, p);
+                ui.add_space(12.0);
+                changed |= self.keys_editor(ui, p);
+            }
         });
         if changed {
             self.keymaps_changed();
         }
     }
-}
 
-/// A small phone outline with each key drawn where it taps.
-fn key_preview(ui: &mut egui::Ui, p: &theme::Palette, binds: &[adb_mirror::keymap::KeyBind]) {
-    let landscape = binds.iter().filter(|b| b.landscape).count() * 2 > binds.len();
-    let size = if landscape { egui::vec2(190.0, 92.0) } else { egui::vec2(92.0, 190.0) };
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter_at(rect.expand(2.0));
-    painter.rect(rect, egui::CornerRadius::same(10), p.sunken, egui::Stroke::new(1.5_f32, p.border_strong), egui::StrokeKind::Inside);
-    let inner = rect.shrink(6.0);
-    for b in binds {
-        let c = egui::pos2(inner.left() + b.nx * inner.width(), inner.top() + b.ny * inner.height());
-        painter.circle_filled(c, 9.0, if b.hold { p.amber_tint } else { p.accent_tint });
-        painter.circle_stroke(c, 9.0, egui::Stroke::new(1.0_f32, if b.hold { p.amber } else { p.accent }));
-        let short: String = b.label.chars().take(3).collect();
-        painter.text(c, egui::Align2::CENTER_CENTER, short, egui::FontId::proportional(9.0), p.text);
+    /// The keys of the selected set, and adding a tap key by clicking in a mirror window.
+    fn game_keys_list(&mut self, ui: &mut egui::Ui, p: &theme::Palette) -> bool {
+        use crate::keys_editor;
+        use adb_mirror::keymap::{GestureKind, KeyRef};
+        let mut changed = false;
+        let i = self.keymaps.active;
+        let profile = &mut self.keymaps.profiles[i];
+        let refs = profile.all_refs();
+        if refs.is_empty() {
+            widgets::muted(ui, "No keys yet. Add one here, then click a spot in a phone window and press the key to use. Or place keys on a screenshot with the buttons beside the picture.");
+        }
+        let selected = keys_editor::selected();
+        let mut remove: Option<KeyRef> = None;
+        egui::Grid::new("game_keys").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+            for r in refs {
+                let name = match r {
+                    KeyRef::Gesture(g) if matches!(profile.gestures[g].kind, GestureKind::Pad { .. }) => profile.gestures[g].key_name(),
+                    KeyRef::Bind(b) if profile.binds[b].vk == 0 => "?".to_string(),
+                    KeyRef::Gesture(g) if profile.gestures[g].vk == 0 => "?".to_string(),
+                    KeyRef::Bind(b) => profile.binds[b].label.clone(),
+                    KeyRef::Gesture(g) => profile.gestures[g].label.clone(),
+                };
+                let text = egui::RichText::new(name).monospace().strong().color(p.text);
+                if ui.selectable_label(selected == Some(r), text).on_hover_text("Show it in the editor").clicked() {
+                    keys_editor::select(r);
+                }
+                ui.label(egui::RichText::new(keys_editor::describe(profile, r)).color(p.muted));
+                if let KeyRef::Bind(b) = r {
+                    let bind = &mut profile.binds[b];
+                    ui.horizontal(|ui| {
+                        if widgets::select_box(ui, bind.hold, "Keep the finger down while the key is held (movement, charging)").clicked() {
+                            bind.hold = !bind.hold;
+                            changed = true;
+                        }
+                        ui.label(egui::RichText::new("Hold").color(p.muted));
+                    });
+                } else {
+                    ui.label("");
+                }
+                if widgets::icon_button(ui, Icon::Close, "Remove this key").clicked() {
+                    remove = Some(r);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(r) = remove {
+            profile.remove(r);
+            keys_editor::forget_selection();
+            changed = true;
+        }
+        ui.add_space(8.0);
+        let any_window = self.devices.iter().any(|d| d.online && d.mirroring);
+        if self.picking_key {
+            ui.horizontal(|ui| {
+                let msg = match self.sync_ctrl.key_pick_waiting_for_click() {
+                    Some(false) => "Now press the key to use. Esc cancels.",
+                    _ => "Click the spot in a phone window. Esc cancels.",
+                };
+                widgets::pill(ui, Tone::Live, msg);
+                if Btn::new(Kind::Ghost, "Cancel").small().show(ui).clicked() {
+                    self.picking_key = false;
+                    self.sync_ctrl.cancel_key_pick();
+                }
+            });
+        } else if Btn::new(Kind::Secondary, "Add key")
+            .icon(Icon::Plus)
+            .enabled(any_window && !keys_editor::capturing())
+            .show(ui)
+            .on_hover_text("A tap key: click a spot in a phone's mirror window, then press the key")
+            .on_disabled_hover_text("Open a phone's mirror first")
+            .clicked()
+        {
+            self.push_sync_targets();
+            self.picking_key = true;
+            self.sync_ctrl.start_key_pick();
+        }
+        ui.add_space(6.0);
+        widgets::muted(ui, "One finger at a time: pressing another game key while a hold key or the direction pad is down lifts that finger (the pad comes back when you change direction).");
+        changed
     }
 }
