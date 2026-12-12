@@ -619,7 +619,7 @@ impl MirrorApp {
                         let _ = evt_tx.send(ev);
                     }
                     WorkerCmd::BroadcastClickText { serials, query } => {
-                        let ev = match broadcast_click_text(&serials, &query, false) {
+                        let ev = match broadcast_click_text(&serials, &query, false, adb_mirror::ocr::OcrMode::Auto) {
                             Ok(results) => {
                                 let ok_cnt = results.iter().filter(|r| r.ok).count();
                                 let detail = results

@@ -9,11 +9,12 @@ use crate::{
     read_data_file, DataFile, broadcast_click_text, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_swipe_normalized, broadcast_tap_normalized,
     broadcast_text, broadcast_unlock, broadcast_wait_text, capture_screenshot, find_adb,
-    find_ui_node_center, new_hidden_command, BroadcastResult,
+    new_hidden_command, BroadcastResult,
 };
 use crate::display::DisplayTarget;
 use crate::fastwatch::{watch_and_tap_with, WatchReport};
 use crate::imagematch::{self, Gray, Picture, PictureMatch, Search};
+pub use crate::ocr::OcrMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -44,17 +45,29 @@ pub enum AutomationStep {
         query: String,
         #[serde(default)]
         exact: bool,
+        /// Also read the text from a screenshot when the UI tree doesn't have it (`ocr` in the
+        /// JSON, left out for `never`, which is what steps saved before it existed do).
+        #[serde(default, skip_serializing_if = "OcrMode::is_never")]
+        ocr: OcrMode,
     },
     IfTextTap {
         /// Optional popup/banner button: taps if visible on screen, skips cleanly if absent
         query: String,
         #[serde(default)]
         exact: bool,
+        /// Also read the text from a screenshot when the UI tree doesn't have it (`ocr` in the
+        /// JSON, left out for `never`, which is what steps saved before it existed do).
+        #[serde(default, skip_serializing_if = "OcrMode::is_never")]
+        ocr: OcrMode,
     },
     WaitText {
         query: String,
         #[serde(default = "default_wait_timeout")]
         timeout_secs: u64,
+        /// Also read the text from a screenshot when the UI tree doesn't have it (`ocr` in the
+        /// JSON, left out for `never`, which is what steps saved before it existed do).
+        #[serde(default, skip_serializing_if = "OcrMode::is_never")]
+        ocr: OcrMode,
     },
     Scroll {
         /// "up" (scroll down feed), "down" (scroll up feed), "left" (next page), "right" (prev page)
@@ -125,6 +138,10 @@ pub enum AutomationStep {
         exact: bool,
         #[serde(default = "default_if_wait")]
         wait_secs: u64,
+        /// Also read the text from a screenshot when the UI tree doesn't have it (`ocr` in the
+        /// JSON, left out for `never`, which is what steps saved before it existed do).
+        #[serde(default, skip_serializing_if = "OcrMode::is_never")]
+        ocr: OcrMode,
     },
     /// The steps after it run on the phones that reached the If but where it didn't hold.
     Else,
@@ -317,12 +334,13 @@ impl AutomationStep {
                 }
             }
             AutomationStep::LaunchApp { package } => format!("Launch {package}"),
-            AutomationStep::TapText { query, .. } => format!("Tap '{query}'"),
-            AutomationStep::IfTextTap { query, .. } => format!("Tap '{query}' if shown"),
+            AutomationStep::TapText { query, ocr, .. } => format!("Tap '{query}'{}", ocr_note(*ocr)),
+            AutomationStep::IfTextTap { query, ocr, .. } => format!("Tap '{query}' if shown{}", ocr_note(*ocr)),
             AutomationStep::WaitText {
                 query,
                 timeout_secs,
-            } => format!("Wait for '{query}' (max {timeout_secs}s)"),
+                ocr,
+            } => format!("Wait for '{query}' (max {timeout_secs}s){}", ocr_note(*ocr)),
             AutomationStep::Scroll { direction } => match direction.as_str() {
                 "up" => "Scroll down (feed)".to_string(),
                 "down" => "Scroll up (feed)".to_string(),
@@ -389,9 +407,9 @@ impl AutomationStep {
                 let name = if image.is_empty() { "(no picture chosen)" } else { image };
                 format!("If picture '{name}' shows (look up to {wait_secs}s)")
             }
-            AutomationStep::IfText { query, exact, wait_secs } => {
+            AutomationStep::IfText { query, exact, wait_secs, ocr } => {
                 let exact = if *exact { " exactly" } else { "" };
-                format!("If text '{query}' shows{exact} (look up to {wait_secs}s)")
+                format!("If text '{query}' shows{exact} (look up to {wait_secs}s){}", ocr_note(*ocr))
             }
             AutomationStep::Else => "Else (phones where it didn't show)".to_string(),
             AutomationStep::EndIf => "End if".to_string(),
@@ -460,6 +478,15 @@ pub fn automations_path() -> PathBuf {
     app_data_dir().join("automations.json")
 }
 
+/// Said after a text step's summary when it also reads screenshots.
+fn ocr_note(mode: OcrMode) -> &'static str {
+    match mode {
+        OcrMode::Never => "",
+        OcrMode::Auto => " · screenshot text: Auto",
+        OcrMode::Always => " · screenshot text: Always",
+    }
+}
+
 pub fn default_starter_automations() -> Vec<Automation> {
     vec![
         Automation {
@@ -479,6 +506,7 @@ pub fn default_starter_automations() -> Vec<Automation> {
                 AutomationStep::WaitText {
                     query: "Rust".to_string(),
                     timeout_secs: 15,
+                    ocr: OcrMode::Auto,
                 },
                 AutomationStep::Scroll {
                     direction: "up".to_string(),
@@ -1188,7 +1216,8 @@ fn wait_for_picture_on(
     }
 }
 
-/// Looks for `query` in one phone's screen text (its UI tree) for up to `secs` seconds.
+/// Looks for `query` in one phone's screen text (its UI tree, and a screenshot when `ocr` says
+/// to) for up to `secs` seconds.
 /// Ok(true) when it showed, Ok(false) when it didn't or Stop was pressed, Err when no look worked.
 fn wait_for_text_on(
     adb: &Path,
@@ -1196,28 +1225,35 @@ fn wait_for_text_on(
     query: &str,
     exact: bool,
     secs: u64,
+    ocr: OcrMode,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
     let target = crate::display::target(serial)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     let mut looked = false;
     let mut last_err = String::new();
-    loop {
+    for look in 0u32.. {
         let mut cmd = new_hidden_command(adb);
         cmd.args(["-s", serial, "shell", &crate::ui_dump_command_for(&target)]);
-        match output_unless_stopped(cmd, cancel) {
+        let tree = match output_unless_stopped(cmd, cancel) {
             Ok(None) => return Ok(false),
             Ok(Some(out)) => match crate::ui_xml_from(&target, &out.stdout) {
-                Ok(xml) => {
-                    looked = true;
-                    if find_ui_node_center(&xml, query, exact).is_some() {
-                        return Ok(true);
-                    }
-                }
-                Err(e) if target.second_open => last_err = e,
-                Err(_) => last_err = "couldn't read the screen's text (is the phone unlocked?)".to_string(),
+                Ok(xml) => Ok(xml),
+                Err(e) if target.second_open => Err(e),
+                Err(_) => Err("couldn't read the screen's text (is the phone unlocked?)".to_string()),
             },
+            Err(e) => Err(e),
+        };
+        // A screenshot only every other look, so a long wait doesn't keep a CPU core busy
+        // reading text that isn't there yet.
+        let mode = if look % 2 == 0 { ocr } else { OcrMode::Never };
+        match crate::found_or_screenshot(adb, serial, &target, query, exact, mode, tree) {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) => looked = true,
             Err(e) => last_err = e,
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(false);
         }
         if std::time::Instant::now() >= deadline {
             return if looked { Ok(false) } else { Err(last_err) };
@@ -1226,6 +1262,7 @@ fn wait_for_text_on(
             return Ok(false);
         }
     }
+    Ok(false)
 }
 
 /// Whether an If step holds on each of `serials` (same order); `Err` = couldn't check that phone.
@@ -1244,7 +1281,7 @@ fn check_on_phones(serials: &[String], step: &AutomationStep, cancel: &AtomicBoo
                 wait_for_picture_on(serial, &picture, short_side, *wait_secs, true, cancel)
             })
         }
-        AutomationStep::IfText { query, exact, wait_secs } => {
+        AutomationStep::IfText { query, exact, wait_secs, ocr } => {
             let q = query.trim();
             if q.is_empty() {
                 return all("No text to look for in this step".to_string());
@@ -1252,7 +1289,7 @@ fn check_on_phones(serials: &[String], step: &AutomationStep, cancel: &AtomicBoo
             let Some(adb) = find_adb() else {
                 return all("adb not found".to_string());
             };
-            on_each_phone(serials, |serial| wait_for_text_on(&adb, serial, q, *exact, *wait_secs, cancel))
+            on_each_phone(serials, |serial| wait_for_text_on(&adb, serial, q, *exact, *wait_secs, *ocr, cancel))
         }
         _ => all("This step isn't an If".to_string()),
     }
@@ -1434,10 +1471,10 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
         AutomationStep::LaunchApp { package } => {
             summarize_broadcast(broadcast_launch_app(serials, package))
         }
-        AutomationStep::TapText { query, exact } => {
-            summarize_broadcast(broadcast_click_text(serials, query, *exact))
+        AutomationStep::TapText { query, exact, ocr } => {
+            summarize_broadcast(broadcast_click_text(serials, query, *exact, *ocr))
         }
-        AutomationStep::IfTextTap { query, exact } => match broadcast_click_text(serials, query, *exact) {
+        AutomationStep::IfTextTap { query, exact, ocr } => match broadcast_click_text(serials, query, *exact, *ocr) {
             Ok(list) => {
                 let tapped = list.iter().filter(|r| r.ok).count();
                 let total = list.len();
@@ -1455,7 +1492,8 @@ fn execute_step_cancellable(serials: &[String], step: &AutomationStep, cancel: &
         AutomationStep::WaitText {
             query,
             timeout_secs,
-        } => summarize_broadcast(broadcast_wait_text(serials, query, false, *timeout_secs)),
+            ocr,
+        } => summarize_broadcast(broadcast_wait_text(serials, query, false, *timeout_secs, *ocr)),
         AutomationStep::Scroll { direction } => {
             summarize_broadcast(broadcast_scroll(serials, direction, false))
         }
@@ -1540,7 +1578,10 @@ where
 {
     // Steps act on the automation's chosen screen while it runs (see `display`).
     let _display = crate::display::choose(Some(serials), automation.display);
-    run_automation_with(&mut Phones, automation, serials, repeat_override, cancel_flag, on_progress)
+    let report = run_automation_with(&mut Phones, automation, serials, repeat_override, cancel_flag, on_progress);
+    // The text recognition engine holds tens of MiB; it's made again when next needed.
+    crate::ocr::release();
+    report
 }
 
 /// Runs the steps in `part` of `automation` once (the editor's "Run this step" and "Run from
@@ -1559,7 +1600,7 @@ where
 {
     // Same screen choice as a whole run (see `run_automation`).
     let _display = crate::display::choose(Some(serials), automation.display);
-    run_part_with(
+    let report = run_part_with(
         &mut Phones,
         automation,
         serials,
@@ -1567,7 +1608,9 @@ where
         1,
         cancel_flag,
         on_progress,
-    )
+    );
+    crate::ocr::release();
+    report
 }
 
 /// The steps "Run this step" runs for step `idx`: the step, or for an If its whole block up
@@ -2292,10 +2335,23 @@ mod tests {
     }
 
     #[test]
+    fn text_steps_saved_before_screenshot_text_keep_working_the_same() {
+        let old: AutomationStep = serde_json::from_str(r#"{"kind":"tap_text","query":"OK","exact":true}"#).unwrap();
+        assert_eq!(old, AutomationStep::TapText { query: "OK".into(), exact: true, ocr: OcrMode::Never });
+        // Never isn't written, so the file looks as it did; the others are.
+        assert!(!serde_json::to_string(&old).unwrap().contains("ocr"));
+        let auto = AutomationStep::IfText { query: "Claim".into(), exact: false, wait_secs: 3, ocr: OcrMode::Auto };
+        let json = serde_json::to_string(&auto).unwrap();
+        assert!(json.contains(r#""ocr":"auto""#), "{json}");
+        assert_eq!(serde_json::from_str::<AutomationStep>(&json).unwrap(), auto);
+        assert_eq!(auto.summary(), "If text 'Claim' shows (look up to 3s) · screenshot text: Auto");
+    }
+
+    #[test]
     fn problems_name_the_steps_that_cannot_run() {
         let mut a = named("a", "Ready");
         a.steps = Step::list(vec![
-            AutomationStep::TapText { query: "OK".into(), exact: false },
+            AutomationStep::TapText { query: "OK".into(), exact: false, ocr: OcrMode::Never },
             AutomationStep::Wait { ms: 100 },
         ]);
         assert!(problems(&a).is_empty());
@@ -2305,8 +2361,8 @@ mod tests {
             AutomationStep::Wait { ms: 100 },
             AutomationStep::TapImage { image: String::new(), timeout_secs: 10, optional: false, matching: PictureMatch::default() },
             AutomationStep::WatchImage { image: " ".into(), timeout_secs: 60, optional: true, keep_tapping: false, matching: PictureMatch::default() },
-            AutomationStep::IfTextTap { query: String::new(), exact: false },
-            AutomationStep::WaitText { query: " ".into(), timeout_secs: 12 },
+            AutomationStep::IfTextTap { query: String::new(), exact: false, ocr: OcrMode::Never },
+            AutomationStep::WaitText { query: " ".into(), timeout_secs: 12, ocr: OcrMode::Never },
             AutomationStep::OpenUrl { url: String::new(), browser: "chrome".into() },
         ]);
         let p = problems(&a);
@@ -2418,7 +2474,7 @@ mod tests {
     }
 
     fn if_text(query: &str) -> AutomationStep {
-        AutomationStep::IfText { query: query.into(), exact: false, wait_secs: 3 }
+        AutomationStep::IfText { query: query.into(), exact: false, wait_secs: 3, ocr: OcrMode::Never }
     }
 
     fn phones(list: &[&str]) -> Vec<String> {
@@ -2608,7 +2664,7 @@ mod tests {
         a.steps = Step::list(vec![
             AutomationStep::IfImage { image: " ".into(), wait_secs: 3 },
             AutomationStep::EndIf,
-            AutomationStep::IfText { query: String::new(), exact: true, wait_secs: 3 },
+            AutomationStep::IfText { query: String::new(), exact: true, wait_secs: 3, ocr: OcrMode::Never },
             AutomationStep::EndIf,
             AutomationStep::WaitImageGone { image: String::new(), timeout_secs: 10, optional: false },
         ]);
@@ -2646,9 +2702,9 @@ mod tests {
             (AutomationStep::Unlock { pin: s() }, "Unlock"),
             (AutomationStep::OpenUrl { url: s(), browser: s() }, "Website"),
             (AutomationStep::LaunchApp { package: s() }, "App or game"),
-            (AutomationStep::TapText { query: s(), exact: false }, "Tap text"),
-            (AutomationStep::IfTextTap { query: "Skip".into(), exact: false }, "Tap if shown"),
-            (AutomationStep::WaitText { query: s(), timeout_secs: 1 }, "Wait for text"),
+            (AutomationStep::TapText { query: s(), exact: false, ocr: OcrMode::Never }, "Tap text"),
+            (AutomationStep::IfTextTap { query: "Skip".into(), exact: false, ocr: OcrMode::Never }, "Tap if shown"),
+            (AutomationStep::WaitText { query: s(), timeout_secs: 1, ocr: OcrMode::Never }, "Wait for text"),
             (AutomationStep::Scroll { direction: "up".into() }, "Scroll"),
             (AutomationStep::TapPos { nx: 0.5, ny: 0.5 }, "Tap screen"),
             (
@@ -2674,7 +2730,7 @@ mod tests {
                 "Watch picture",
             ),
             (AutomationStep::IfImage { image: s(), wait_secs: 1 }, "If picture shown"),
-            (AutomationStep::IfText { query: s(), exact: false, wait_secs: 1 }, "If text shown"),
+            (AutomationStep::IfText { query: s(), exact: false, wait_secs: 1, ocr: OcrMode::Never }, "If text shown"),
             (AutomationStep::Else, "Else"),
             (AutomationStep::EndIf, "End if"),
             (AutomationStep::WaitImageGone { image: s(), timeout_secs: 1, optional: false }, "Wait until picture gone"),
@@ -2705,7 +2761,7 @@ mod tests {
             steps,
             vec![
                 AutomationStep::IfImage { image: "claim".into(), wait_secs: 3 },
-                AutomationStep::IfText { query: "Claim".into(), exact: false, wait_secs: 3 },
+                AutomationStep::IfText { query: "Claim".into(), exact: false, wait_secs: 3, ocr: OcrMode::Never },
                 AutomationStep::Else,
                 AutomationStep::EndIf,
                 AutomationStep::WaitImageGone { image: "spinner".into(), timeout_secs: 10, optional: false },
@@ -2825,7 +2881,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(300));
                 cancel.store(true, Ordering::Relaxed);
             });
-            let r = wait_for_text_on(&adb, &serial, "No such words zq81", false, 60, &cancel);
+            let r = wait_for_text_on(&adb, &serial, "No such words zq81", false, 60, OcrMode::Never, &cancel);
             assert_eq!(r, Ok(false));
         });
         println!("text look stopped after {} ms", t.elapsed().as_millis());
@@ -2847,7 +2903,7 @@ mod tests {
         // A whole run: the If doesn't hold, so only the Else steps run.
         let mut a = named("e", "Emulator conditions");
         a.steps = Step::list(vec![
-            AutomationStep::IfText { query: "No such words zq81".into(), exact: false, wait_secs: 1 },
+            AutomationStep::IfText { query: "No such words zq81".into(), exact: false, wait_secs: 1, ocr: OcrMode::Never },
             AutomationStep::PressKey { keycode: "HOME".into() },
             AutomationStep::Else,
             AutomationStep::Wait { ms: 100 },

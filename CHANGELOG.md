@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Text steps can read a screenshot.** *Tap text*, *Tap if shown*, *Wait for text* and *If text shown* have a new **screenshot** choice: when Android's screen text doesn't have the words (games, Flutter and Canvas apps), MirrorPilot reads them from a screenshot with Windows' own offline text recognition and taps their middle. **Auto** (new steps) reads a screenshot only when Android shows almost no text, so ordinary apps cost nothing extra; **Always** reads one whenever the text isn't found; **Never** is how text steps worked before. Steps saved before keep **Never**. Nothing is downloaded or sent anywhere. Taps found this way say *(read from a screenshot)*.
+- It reads in the language of the words you look for (English, Chinese, Japanese or Korean when Windows has that recognition language; otherwise your Windows language). A language Windows can't read yet can be added in **Settings › Time & language › Language & region**.
+- `broadcast click-text` and `broadcast wait-text` take `--read-screenshot auto|always|never` (default `auto`), and the MCP tool `tap_text` takes `read_screenshot` (default `"auto"`).
+
+### Before you update
+- **Going back to 0.9 later?** 0.9 reads automations with the new **screenshot** choice but ignores it (its text steps only use Android's screen text), and drops it if it saves them.
+
+
 ## [0.9.0] - 2026-12-13
 
 ### Highlights

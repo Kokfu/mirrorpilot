@@ -12,6 +12,7 @@ pub mod keymap;
 pub mod automation;
 pub mod mcp;
 pub mod mirrorlog;
+pub mod ocr;
 pub mod pictures;
 pub mod sync;
 pub mod updates;
@@ -3200,6 +3201,7 @@ pub fn broadcast_wait_text(
     query: &str,
     exact: bool,
     timeout_secs: u64,
+    ocr: ocr::OcrMode,
 ) -> Result<Vec<BroadcastResult>, String> {
     let q = query.trim();
     if q.is_empty() {
@@ -3226,36 +3228,33 @@ pub fn broadcast_wait_text(
                         }
                     };
                     let mut last_err = None;
-                    loop {
-                        let dump = new_hidden_command(adb_ref)
-                            .args(["-s", serial, "shell", &ui_dump_command_for(&t)])
-                            .output();
-                        if let Ok(out) = dump {
-                            let xml = ui_xml_from(&t, &out.stdout);
-                            if let Err(e) = &xml {
-                                last_err = Some(e.clone());
+                    for look in 0u32.. {
+                        // A screenshot only every other look, so a long wait doesn't keep a
+                        // CPU core busy reading text that isn't there yet.
+                        let mode = if look % 2 == 0 { ocr } else { ocr::OcrMode::Never };
+                        match find_text_on_phone(adb_ref, serial, &t, q, exact, mode) {
+                            Ok(Some(hit)) => {
+                                return BroadcastResult {
+                                    serial: serial.clone(),
+                                    ok: true,
+                                    message: format!("Found '{}' at ({}, {}){}", hit.label, hit.x, hit.y, hit.how()),
+                                };
                             }
-                            if let Ok(xml) = xml {
-                                if let Some((cx, cy, label)) = find_ui_node_center(&xml, q, exact) {
-                                    return BroadcastResult {
-                                        serial: serial.clone(),
-                                        ok: true,
-                                        message: format!("Found '{label}' at ({cx}, {cy})"),
-                                    };
-                                }
-                            }
+                            Ok(None) => {}
+                            Err(e) => last_err = Some(e),
                         }
                         if std::time::Instant::now() >= deadline {
-                            return BroadcastResult {
-                                serial: serial.clone(),
-                                ok: false,
-                                message: match last_err.filter(|_| t.second_open) {
-                                    Some(e) => format!("Timed out waiting for '{q}': {e}"),
-                                    None => format!("Timed out waiting for '{q}'"),
-                                },
-                            };
+                            break;
                         }
                         thread::sleep(Duration::from_millis(600));
+                    }
+                    BroadcastResult {
+                        serial: serial.clone(),
+                        ok: false,
+                        message: match last_err.filter(|_| t.second_open || !ocr.is_never()) {
+                            Some(e) => format!("Timed out waiting for '{q}': {e}"),
+                            None => format!("Timed out waiting for '{q}'"),
+                        },
                     }
                 })
             })
@@ -3399,12 +3398,127 @@ pub fn find_ui_node_center(xml: &str, query: &str, exact: bool) -> Option<(u32, 
     best.map(|(_, _, cx, cy, label)| (cx, cy, label))
 }
 
+/// How many elements in a `uiautomator` XML dump have a `text` or `content-desc`: almost none
+/// on games and on Canvas or Flutter screens, which is when `OcrMode::Auto` reads a screenshot.
+pub fn ui_label_count(xml: &str) -> usize {
+    xml.split("<node ")
+        .skip(1)
+        .filter(|chunk| {
+            let tag = &chunk[..chunk.find('>').unwrap_or(chunk.len())];
+            ["text", "content-desc"]
+                .iter()
+                .any(|a| extract_xml_attr(tag, a).is_some_and(|v| !v.trim().is_empty()))
+        })
+        .count()
+}
+
+/// Text found on a phone's screen, and whether it was read from a screenshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextHit {
+    pub x: u32,
+    pub y: u32,
+    pub label: String,
+    pub from_screenshot: bool,
+}
+
+impl TextHit {
+    fn from_tree((x, y, label): (u32, u32, String)) -> Self {
+        Self { x, y, label, from_screenshot: false }
+    }
+
+    /// Said after "Tapped 'OK' at (x, y)" so people (and AI agents) can tell how it was found.
+    pub fn how(&self) -> &'static str {
+        if self.from_screenshot {
+            " (read from a screenshot)"
+        } else {
+            ""
+        }
+    }
+}
+
+/// After the UI tree didn't have `query`: reads it from a screenshot of the screen the phone's
+/// actions go to, when `mode` says to. `tree` is the dump's XML, or why it couldn't be read.
+/// `None` when it didn't read the screenshot.
+pub fn text_from_screenshot(
+    adb: &Path,
+    serial: &str,
+    t: &display::Target,
+    query: &str,
+    exact: bool,
+    mode: ocr::OcrMode,
+    tree: Result<&str, &str>,
+) -> Option<Result<Option<TextHit>, String>> {
+    if !mode.should_read(tree.ok().map(ui_label_count)) {
+        return None;
+    }
+    let read = || -> Result<Option<TextHit>, String> {
+        let screen = match t.second {
+            Some(s) => display::second_screen_png(serial, s)
+                .and_then(|png| imagematch::decode_png_gray(&png))
+                .map(|(g, _)| g)?,
+            None => screenshot_with(adb, serial)?.gray()?,
+        };
+        let lines = ocr::read_lines(&screen, query)?;
+        Ok(ocr::find_text(&lines, query, exact).map(|(x, y, label)| TextHit { x, y, label, from_screenshot: true }))
+    };
+    Some(read().map_err(|e| match tree {
+        Err(tree_err) => format!("{tree_err}; reading a screenshot didn't work either: {e}"),
+        Ok(_) => format!("not in the screen's text, and reading a screenshot didn't work: {e}"),
+    }))
+}
+
+/// Looks for `query` on one phone: its UI tree first, then (when `mode` says to) a screenshot.
+/// `Ok(None)` when it isn't there; `Err` when the screen couldn't be checked.
+pub fn find_text_on_phone(
+    adb: &Path,
+    serial: &str,
+    t: &display::Target,
+    query: &str,
+    exact: bool,
+    mode: ocr::OcrMode,
+) -> Result<Option<TextHit>, String> {
+    let dump = new_hidden_command(adb)
+        .args(["-s", serial, "shell", &ui_dump_command_for(t)])
+        .output();
+    let tree = match &dump {
+        Ok(out) => ui_xml_from(t, &out.stdout).map_err(|e| {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if err.is_empty() { e } else { err }
+        }),
+        Err(e) => Err(e.to_string()),
+    };
+    found_or_screenshot(adb, serial, t, query, exact, mode, tree)
+}
+
+/// [`find_text_on_phone`] once the UI tree has been read (or failed to be).
+pub fn found_or_screenshot(
+    adb: &Path,
+    serial: &str,
+    t: &display::Target,
+    query: &str,
+    exact: bool,
+    mode: ocr::OcrMode,
+    tree: Result<String, String>,
+) -> Result<Option<TextHit>, String> {
+    if let Ok(xml) = &tree {
+        if let Some(hit) = find_ui_node_center(xml, query, exact) {
+            return Ok(Some(TextHit::from_tree(hit)));
+        }
+    }
+    match text_from_screenshot(adb, serial, t, query, exact, mode, tree.as_deref().map_err(String::as_str)) {
+        Some(r) => r,
+        None => tree.map(|_| None),
+    }
+}
+
 /// Size-independent semantic tap: dumps the live UI tree (`uiautomator`) on every target phone in
 /// parallel, locates the button/app/label matching `query` on THAT phone's layout, and taps its center.
+/// When the tree doesn't have it, `ocr` says whether to read it from a screenshot instead.
 pub fn broadcast_click_text(
     serials: &[String],
     query: &str,
     exact: bool,
+    ocr: ocr::OcrMode,
 ) -> Result<Vec<BroadcastResult>, String> {
     let q = query.trim();
     if q.is_empty() {
@@ -3419,49 +3533,17 @@ pub fn broadcast_click_text(
             .map(|serial| {
                 let adb_ref = &adb;
                 scope.spawn(move || {
+                    let fail = |message: String| BroadcastResult { serial: serial.clone(), ok: false, message };
                     let t = match display::target(serial) {
                         Ok(t) => t,
-                        Err(message) => {
-                            return BroadcastResult {
-                                serial: serial.clone(),
-                                ok: false,
-                                message,
-                            }
-                        }
+                        Err(message) => return fail(message),
                     };
-                    let dump = new_hidden_command(adb_ref)
-                        .args(["-s", serial, "shell", &ui_dump_command_for(&t)])
-                        .output();
-
-                    let xml = match dump.as_ref().map(|out| ui_xml_from(&t, &out.stdout)) {
-                        Ok(Ok(xml)) => xml,
-                        Ok(Err(e)) => {
-                            let err = dump
-                                .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_string())
-                                .unwrap_or_default();
-                            return BroadcastResult {
-                                serial: serial.clone(),
-                                ok: false,
-                                message: if err.is_empty() { e } else { err },
-                            };
-                        }
-                        Err(e) => {
-                            return BroadcastResult {
-                                serial: serial.clone(),
-                                ok: false,
-                                message: e.to_string(),
-                            };
-                        }
+                    let hit = match find_text_on_phone(adb_ref, serial, &t, q, exact, ocr) {
+                        Ok(Some(hit)) => hit,
+                        Ok(None) => return fail(format!("'{q}' not found on screen")),
+                        Err(e) => return fail(e),
                     };
-
-                    let Some((cx, cy, label)) = find_ui_node_center(&xml, q, exact) else {
-                        return BroadcastResult {
-                            serial: serial.clone(),
-                            ok: false,
-                            message: format!("'{q}' not found on screen"),
-                        };
-                    };
-
+                    let (cx, cy) = (hit.x, hit.y);
                     let tap = new_hidden_command(adb_ref)
                         .args(["-s", serial, "shell", &t.input(&format!("tap {cx} {cy}"))])
                         .output();
@@ -3469,18 +3551,10 @@ pub fn broadcast_click_text(
                         Ok(o) if o.status.success() => BroadcastResult {
                             serial: serial.clone(),
                             ok: true,
-                            message: format!("Tapped '{label}' at ({cx}, {cy})"),
+                            message: format!("Tapped '{}' at ({cx}, {cy}){}", hit.label, hit.how()),
                         },
-                        Ok(o) => BroadcastResult {
-                            serial: serial.clone(),
-                            ok: false,
-                            message: String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                        },
-                        Err(e) => BroadcastResult {
-                            serial: serial.clone(),
-                            ok: false,
-                            message: e.to_string(),
-                        },
+                        Ok(o) => fail(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                        Err(e) => fail(e.to_string()),
                     }
                 })
             })
@@ -4905,6 +4979,14 @@ mod tests {
         );
         let (p2, _) = allocate_port_range(&store, "192.168.68.128:5555");
         assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn ui_label_count_counts_only_elements_with_text() {
+        let xml = r#"<hierarchy><node text="" content-desc="" bounds="[0,0][9,9]"><node text="Play" bounds="[0,0][5,5]" /><node text=" " content-desc="Menu" bounds="[0,0][5,5]" /><node text="" bounds="[0,0][5,5]" /></node></hierarchy>"#;
+        assert_eq!(ui_label_count(xml), 2);
+        assert_eq!(ui_label_count("<hierarchy><node bounds=\"[0,0][9,9]\" /></hierarchy>"), 0);
+        assert!(ocr::OcrMode::Auto.should_read(Some(ui_label_count(xml))));
     }
 
     #[test]
