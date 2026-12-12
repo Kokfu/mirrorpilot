@@ -125,6 +125,7 @@ Open **Automations** to build routines that run on several phones at once:
 | **Show: Camera** | Shows a phone camera instead of the screen. Control and screen-only options don't apply. | scrcpy 2.2+, Android 12+ |
 | **Camera** *(with Camera)* | **Phone's pick** (the first camera the phone lists, default), **Front** or **Back**. | scrcpy 2.2+ |
 | **Sharper video (H.265)** | Better picture at the same bit rate. Not every phone can encode it; turn it off if the window stays black. | scrcpy 2.0+ |
+| **If a phone can't do H.265, use H.264** *(on)* | When a phone's H.265 fails, switches just that phone to H.264, starts it again and remembers it. Off: the card offers **Try H.264** instead. **Phones using H.264 › Use H.265 again** clears the list (after a phone or scrcpy update). | |
 | **Lock the phone when its window closes** | Turns the phone's screen off when you close its mirror. | scrcpy 1.21+ |
 
 If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the mirror still opens) and Settings says which version you need. The command line can choose these for one start without changing Settings (`mirrorpilot start --show camera --camera-facing back`, `--show second-screen --display-size 1920x1080`, `--h265` / `--no-h265`, `--lock-on-close` / `--no-lock-on-close`). AI agents get the phone screen unless they ask for a second screen or camera (see section 8). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). **Settings › Appearance › Live previews on phone cards** shows a small, slowly refreshed picture of each phone on the Devices page (off by default; one phone at a time, at most every 10 s, only while Devices is open). Click a preview to open that phone's mirror, or to bring its window to the front when it's already open. A black preview is labelled **Screen off or protected**: the screen is off, or what's on it blocks screenshots (see section 5).
@@ -137,7 +138,7 @@ If your scrcpy is too old for a switch, MirrorPilot leaves that switch out (the 
 - **Why typing your PIN may be blocked on some phones (especially Huawei EMUI / Xiaomi MIUI / Oppo)**:
   1. Many OEMs block injected software keyboard/touch events on secure screens unless you enable extra Developer Options such as **"USB debugging (Security settings)"** or **"Allow ADB debugging in charge-only mode"**.
   2. **Built-in workaround (keyboard mode)**: in **Settings › Mirroring**, turn on **Type with your PC keyboard** (`--keyboard=uhid`), then click **`Apply to open windows`**. Click the phone window, press **Space** / **Enter** to open the PIN/password prompt, and type your PIN/password + **Enter** on your PC keyboard even while the screen is black.
-  3. **Xiaomi HyperOS (Android 14) disconnect on unlock**: HyperOS momentarily resets its ADB/display bridge the instant you unlock a secure lockscreen, causing `scrcpy` to drop (`WARN: Device disconnected`). **Reconnect automatically** (on by default in **Settings › Mirroring**) automatically detects this and re-opens the unlocked mirror after a short 1.2s settle delay — while still leaving windows closed if you click **X** or **Stop** manually.
+  3. **Xiaomi HyperOS (Android 14) disconnect on unlock**: HyperOS momentarily resets its ADB/display bridge the instant you unlock a secure lockscreen, causing `scrcpy` to drop (`WARN: Device disconnected`). **Reconnect automatically** (on by default in **Settings › Mirroring**) automatically detects this and re-opens the unlocked mirror after a short 1.2s settle delay — while still leaving windows closed if you click **X** or **Stop** manually. It tries 3 times, and only for real drops: a failure that would happen again with the same settings stops at once, with the reason on the card (see **When a mirror fails** in section 9).
   4. **Best setup for test phones**: Keep **Keep the phone awake** on (the default in **Settings › Mirroring**), or set Screen Lock to **Swipe / None** on dedicated test devices so they don't re-lock during sessions.
 
 ---
@@ -283,11 +284,31 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | Game key sets | `%LOCALAPPDATA%\adb-mirror\keymaps.json` |
 | Agent pause, permissions and activity log | `%LOCALAPPDATA%\adb-mirror\agent_pause.json`, `agent_permissions.json`, `agent_activity.jsonl` |
 | Live mirror sessions | `%LOCALAPPDATA%\adb-mirror\sessions.json` |
-| Per-phone `scrcpy` logs | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` |
+| Per-phone `scrcpy` logs (last two starts) | `%LOCALAPPDATA%\adb-mirror\logs\<serial>.log` and `<serial>.prev.log` |
 | App log (1 MB, then moved to `app.log.1`) | `%LOCALAPPDATA%\adb-mirror\logs\app.log` |
 | Crash reports | `%LOCALAPPDATA%\adb-mirror\logs\crash-<date>-<time>.txt` (UTC) |
 | Window size and theme | `%APPDATA%\ADB Mirror\` |
 | Screenshots | `%USERPROFILE%\Pictures\ADB Mirror\` |
+
+### When a mirror fails
+
+MirrorPilot reads what scrcpy wrote during the start and says why in plain words, on the phone card and in a message, with a button for the fix:
+
+| Reason | Fix offered | `error_code` |
+| :--- | :--- | :--- |
+| The phone can't encode H.265 (or its H.265 encoder failed to start) | **Try H.264** (done by itself when **If a phone can't do H.265, use H.264** is on) | `h265_unsupported` |
+| The camera needs Android 12; it is in use, turned off by the privacy switch, or there's no such camera | **Show screen instead** | `camera_unsupported`, `camera_unavailable` |
+| A second screen needs Android 10, or the phone refused one | **Show screen instead** | `new_display_unsupported`, `new_display_refused` |
+| scrcpy is too old for an option (the message says which version is needed), or its files don't match | **Update scrcpy** (opens a WinGet window) | `option_unsupported`, `scrcpy_mismatch` |
+| USB debugging isn't allowed yet, or the phone is offline or not found | Unlock the phone, tap Allow, or plug it in again | `unauthorized`, `phone_offline`, `phone_not_found` |
+| A Xiaomi phone blocks taps and typing from the PC | Turn on **USB debugging (Security settings)** in Developer options and restart the phone | `input_blocked` |
+| The named encoder in Extra options isn't on the phone | Remove `--video-encoder` | `encoder_unavailable` |
+| The PC port was taken, or the connection dropped | Started again by itself (auto-reconnect) | `port_in_use`, `disconnected` |
+| Anything else scrcpy reports | The scrcpy line is shown | `scrcpy_error` |
+
+**Show screen instead** opens the phone screen this once; Settings stay as they are. **Open log** opens the start's scrcpy log in Notepad. The latest start is `logs\<serial>.log` and the one before `logs\<serial>.prev.log`; the first line lists the scrcpy options MirrorPilot used. **Settings › Diagnostics › Mirror logs** shows the end of each phone's latest log and its reason (read only when you open it).
+
+On the command line, `mirrorpilot start <serial>` waits until the first picture arrives (at most about 8 s, a little longer while a busy phone hasn't answered yet). If scrcpy stopped, it exits with code 1, and `--json` gives `error_code`, `message`, `fix` and `log_path` for each phone. AI agents' `start_mirror` answers a failed start with an error whose text is the same JSON. A phone that can't do H.265 is switched to H.264 there too (when the setting is on), and the start is tried again.
 
 ### Logs, crash reports and Diagnostics
 

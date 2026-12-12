@@ -31,6 +31,8 @@ enum CardAction {
     OpenShots,
     /// Bring a phone's mirror window forward: (phone name, scrcpy process).
     FocusMirror(String, u32),
+    /// A button of a mirror failure note.
+    Failure(super::mirror_failures::FailureClick),
 }
 
 const CARD_MIN_W: f32 = 300.0;
@@ -633,6 +635,11 @@ impl MirrorApp {
                 );
             }
 
+            // Why the last mirror failed, with its fix.
+            if let Some(click) = self.failure_note(ui, p, dev) {
+                out.push(CardAction::Failure(click));
+            }
+
             // Note / PIN: reveal or edit inline.
             if self.editing_note_serial.as_deref() == Some(dev.serial.as_str()) {
                 let mut text = self.editing_note_text.clone();
@@ -778,11 +785,17 @@ impl MirrorApp {
         if item(ui, "Copy device ID") {
             out.push(CardAction::CopyText("device ID".into(), dev.serial.clone()));
         }
+        if item(ui, "Open mirror log") {
+            out.push(CardAction::Failure(
+                super::mirror_failures::FailureClick::OpenLog(dev.serial.clone()),
+            ));
+        }
     }
 
     fn apply_card_action(&mut self, ctx: &egui::Context, action: CardAction) {
         match action {
             CardAction::Cmd(cmd) => self.send(*cmd),
+            CardAction::Failure(click) => self.failure_click(click),
             CardAction::ToggleSelect(s) => {
                 if !self.selected.remove(&s) {
                     self.selected.insert(s);

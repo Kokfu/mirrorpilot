@@ -8,13 +8,14 @@ pub mod imagematch;
 pub mod keymap;
 pub mod automation;
 pub mod mcp;
+pub mod mirrorlog;
 pub mod sync;
 pub mod updates;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,6 +131,14 @@ pub struct MirrorOptions {
     /// Lock (turn off) the phone screen when its mirror window closes.
     #[serde(default)]
     pub lock_on_close: bool,
+    /// Phones (serials) whose H.265 failed: they are mirrored with H.264 even when `h265`
+    /// is on. Settings › Mirror can clear the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub h264_phones: Vec<String>,
+    /// When a phone can't do H.265, switch it to H.264 by itself (remembered in
+    /// `h264_phones`) instead of only offering it.
+    #[serde(default = "default_true")]
+    pub h265_fallback: bool,
     /// Which camera a camera view uses (scrcpy 2.2+). `None` lets scrcpy pick (the first one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_facing: Option<CameraFacing>,
@@ -490,6 +499,8 @@ impl Default for MirrorOptions {
             video_source: VideoSource::Screen,
             h265: false,
             lock_on_close: false,
+            h264_phones: Vec::new(),
+            h265_fallback: true,
             camera_facing: None,
             display_size: None,
             dismissed_set_aside: Vec::new(),
@@ -517,7 +528,7 @@ struct SessionStore {
     sessions: HashMap<String, MirrorSession>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StartResult {
     pub serial: String,
     pub started: bool,
@@ -525,6 +536,24 @@ pub struct StartResult {
     pub pid: Option<u32>,
     pub message: String,
     pub log_path: Option<String>,
+    /// Why the mirror didn't start, read from the scrcpy log (only when it failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<mirrorlog::FailureCode>,
+    /// What the app can do about it (Try H.264, Show screen instead, Update scrcpy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<mirrorlog::FailureFix>,
+}
+
+impl StartResult {
+    /// The reason a failed start gave, if it has one.
+    pub fn failure(&self) -> Option<mirrorlog::MirrorFailure> {
+        Some(mirrorlog::MirrorFailure {
+            error_code: self.error_code?,
+            message: self.message.clone(),
+            fix: self.fix,
+            detail: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1951,21 +1980,81 @@ pub fn log_path_for_serial(serial: &str) -> PathBuf {
 
 /// Returns true if the device's latest scrcpy log ended with an unexpected device disconnect
 /// (e.g. Xiaomi HyperOS lockscreen unlock reset or brief Wi-Fi drop) rather than the user
-/// manually closing the scrcpy window.
+/// manually closing the scrcpy window, or a failure that starting again won't fix.
 pub fn last_session_disconnected_unexpectedly(serial: &str) -> bool {
-    let Ok(content) = fs::read_to_string(log_path_for_serial(serial)) else {
-        return false;
+    last_mirror_failure(serial).is_some_and(|f| f.retry_helps())
+}
+
+/// Why the phone's last mirror failed or stopped, read from its scrcpy log. `None` when
+/// the log shows no error (closed by the user, or stopped by MirrorPilot).
+pub fn last_mirror_failure(serial: &str) -> Option<mirrorlog::MirrorFailure> {
+    mirrorlog::classify_file(&log_path_for_serial(serial))
+}
+
+/// The scrcpy logs of the phone's last two starts (newest first) that exist.
+pub fn mirror_log_paths(serial: &str) -> Vec<PathBuf> {
+    let now = log_path_for_serial(serial);
+    let prev = mirrorlog::previous_log_path(&now);
+    [now, prev].into_iter().filter(|p| p.is_file()).collect()
+}
+
+/// Opens the phone's latest scrcpy log (or the previous one) in the default text editor.
+pub fn open_mirror_log(serial: &str) -> Result<PathBuf, String> {
+    let path = mirror_log_paths(serial)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "This phone has no mirror log yet.".to_string())?;
+    open_file(&path)?;
+    Ok(path)
+}
+
+/// Opens a file with the app Windows uses for its type (Notepad for `.log`).
+pub fn open_file(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("notepad.exe");
+        c.arg(path);
+        c
     };
-    content.lines().rev().take(12).any(|line| {
-        let trimmed = line.trim();
-        trimmed.contains("WARN: Device disconnected")
-            || trimmed.contains("ERROR: Server connection failed")
-            || trimmed.contains("ERROR: Capture/encoding error")
-            || trimmed.contains("ERROR: Connection refused")
-            || trimmed.contains("ERROR: Could not")
-            || trimmed.contains("ERROR: Demuxer")
-            || trimmed.contains("device offline")
-    })
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))
+}
+
+/// Opens a PowerShell window that updates scrcpy with WinGet (the user sees it run).
+#[cfg(windows)]
+pub fn launch_scrcpy_update() -> Result<(), String> {
+    Command::new("powershell.exe")
+        .args([
+            "-NoExit",
+            "-Command",
+            "winget upgrade -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements; if ($LASTEXITCODE -ne 0) { winget install -e --id Genymobile.scrcpy --accept-package-agreements --accept-source-agreements }; Write-Host 'Done. Start the mirror again.' -ForegroundColor Green",
+        ])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't start WinGet: {e}"))
+}
+
+#[cfg(not(windows))]
+pub fn launch_scrcpy_update() -> Result<(), String> {
+    Err("Updating scrcpy from the app needs WinGet (Windows).".to_string())
+}
+
+/// Remembers that `serial` can't do H.265 (saved in Settings), so its next mirror uses H.264.
+pub fn remember_h264_phone(serial: &str) -> Result<(), String> {
+    let mut cfg = load_config();
+    if cfg.h264_phones.iter().any(|s| s == serial) {
+        return Ok(());
+    }
+    cfg.h264_phones.push(serial.to_string());
+    cfg.h264_phones.sort();
+    save_config(&cfg)
 }
 
 fn now_unix() -> u64 {
@@ -2005,9 +2094,22 @@ pub fn start_mirror(
     opts: &MirrorOptions,
     force: bool,
 ) -> Result<StartResult, String> {
+    start_mirror_inner(serial, display_label, opts, force).map_err(|(message, _)| message)
+}
+
+/// A failed start: the message, and the reason read from the scrcpy log when scrcpy ran.
+type StartError = (String, Option<mirrorlog::MirrorFailure>);
+
+fn start_mirror_inner(
+    serial: &str,
+    display_label: Option<&str>,
+    opts: &MirrorOptions,
+    force: bool,
+) -> Result<StartResult, StartError> {
+    let plain = |message: String| (message, None);
     let scrcpy = find_scrcpy().ok_or_else(|| {
-        "scrcpy executable not found in PATH or WinGet packages. Install via: winget install Genymobile.scrcpy"
-            .to_string()
+        plain("scrcpy executable not found in PATH or WinGet packages. Install via: winget install Genymobile.scrcpy"
+            .to_string())
     })?;
 
     let mut store = load_sessions_pruned();
@@ -2020,6 +2122,7 @@ pub fn start_mirror(
                 pid: Some(existing.pid),
                 message: format!("Already mirroring {serial} (PID {})", existing.pid),
                 log_path: Some(existing.log_path.clone()),
+                ..Default::default()
             });
         } else {
             let _ = terminate_scrcpy_pid(existing.pid);
@@ -2046,11 +2149,16 @@ pub fn start_mirror(
     let is_wifi = transport == Transport::Wifi;
     // Leave out features this phone's Android version can't do, instead of failing.
     let audio_wanted = !(opts.no_audio || (is_wifi && opts.wifi_optimize));
-    let (adjusted, android_notes) = if opts.video_source != VideoSource::Screen || audio_wanted {
+    let (mut adjusted, android_notes) = if opts.video_source != VideoSource::Screen || audio_wanted
+    {
         options_for_android(opts, android_major(serial), audio_wanted)
     } else {
         (opts.clone(), Vec::new())
     };
+    // H.265 failed on this phone before: it uses H.264.
+    if adjusted.h265 && adjusted.h264_phones.iter().any(|s| s == serial) {
+        adjusted.h265 = false;
+    }
     let opts = &adjusted;
     let version = if opts.video_source != VideoSource::Screen || opts.h265 || opts.lock_on_close {
         scrcpy_version()
@@ -2151,12 +2259,13 @@ pub fn start_mirror(
         }
     }
 
-    let log_file_path = logs_dir().join(format!("{}.log", sanitize_filename(serial)));
-    let stdout_file = File::create(&log_file_path)
-        .map_err(|e| format!("Failed to create log file: {e}"))?;
+    let log_file_path = log_path_for_serial(serial);
+    // The last two starts' logs are kept; the first line lists the options used.
+    let stdout_file = mirrorlog::create_log(&log_file_path, &args)
+        .map_err(|e| plain(format!("Failed to create log file: {e}")))?;
     let stderr_file = stdout_file
         .try_clone()
-        .map_err(|e| format!("Failed to clone log handle: {e}"))?;
+        .map_err(|e| plain(format!("Failed to clone log handle: {e}")))?;
 
     let mut cmd = new_hidden_command(&scrcpy);
     #[cfg(windows)]
@@ -2175,20 +2284,23 @@ pub fn start_mirror(
     let mut child = {
         let _guard = NoInheritStdHandlesGuard::acquire();
         cmd.spawn()
-            .map_err(|e| format!("Failed to launch scrcpy: {e}"))?
+            .map_err(|e| plain(format!("Failed to launch scrcpy: {e}")))?
     };
     let pid = child.id();
 
     thread::sleep(Duration::from_millis(180));
     if let Ok(Some(exit_status)) = child.try_wait() {
         let log_content = fs::read_to_string(&log_file_path).unwrap_or_default();
+        if let Some(failure) = mirrorlog::classify(&log_content) {
+            return Err((failure.message.clone(), Some(failure)));
+        }
         let last_err = log_content
             .lines()
             .rev()
-            .find(|l| !l.trim().is_empty())
+            .find(|l| !l.trim().is_empty() && !l.starts_with(mirrorlog::LOG_HEADER))
             .unwrap_or("scrcpy exited immediately")
             .to_string();
-        return Err(format!("scrcpy exited ({exit_status}): {last_err}"));
+        return Err(plain(format!("scrcpy exited ({exit_status}): {last_err}")));
     }
 
     let session = MirrorSession {
@@ -2215,7 +2327,127 @@ pub fn start_mirror(
             format!("Started mirroring {serial} (PID {pid}). {}", android_notes.join(" "))
         },
         log_path: Some(log_file_path.display().to_string()),
+        ..Default::default()
     })
+}
+
+/// How long a checked start waits at most for the mirror to show it is running.
+pub const START_CHECK_LIMIT: Duration = Duration::from_secs(8);
+
+/// A failed start as a result, with the reason's code and fix.
+fn failed_start(
+    serial: &str,
+    message: String,
+    failure: Option<mirrorlog::MirrorFailure>,
+) -> StartResult {
+    StartResult {
+        serial: serial.to_string(),
+        message,
+        log_path: Some(log_path_for_serial(serial).display().to_string()),
+        error_code: failure.as_ref().map(|f| f.error_code),
+        fix: failure.and_then(|f| f.fix),
+        ..Default::default()
+    }
+}
+
+/// Starts without waiting (like `start_mirror`); a failure becomes a result with its
+/// reason (`error_code`, `fix`) when scrcpy stopped at once.
+pub fn start_mirror_result(
+    serial: &str,
+    label: Option<&str>,
+    opts: &MirrorOptions,
+    force: bool,
+) -> StartResult {
+    match start_mirror_inner(serial, label, opts, force) {
+        Ok(r) => r,
+        Err((message, failure)) => failed_start(serial, message, failure),
+    }
+}
+
+/// After a start: waits (up to `limit`) until the mirror runs or stops, and turns a stop
+/// into a failed result with the reason from the scrcpy log.
+fn confirm_start(res: StartResult, limit: Duration) -> StartResult {
+    confirm_starts(vec![res], limit).remove(0)
+}
+
+/// `confirm_start` for several starts, with one shared wait.
+fn confirm_starts(results: Vec<StartResult>, limit: Duration) -> Vec<StartResult> {
+    let waiting: Vec<(usize, (u32, PathBuf))> = results
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match (r.started, r.pid) {
+            (true, Some(pid)) => Some((i, (pid, log_path_for_serial(&r.serial)))),
+            _ => None,
+        })
+        .collect();
+    if waiting.is_empty() {
+        return results;
+    }
+    let starts: Vec<(u32, PathBuf)> = waiting.iter().map(|(_, s)| s.clone()).collect();
+    let outcomes = mirrorlog::wait_for_starts(&starts, limit);
+    let mut results = results;
+    for ((i, _), outcome) in waiting.into_iter().zip(outcomes) {
+        if let Err(failure) = outcome {
+            results[i] = stopped_start(&results[i].serial, failure);
+        }
+    }
+    results
+}
+
+/// A start whose scrcpy stopped during the check, with the reason when the log shows one.
+fn stopped_start(serial: &str, failure: Option<mirrorlog::MirrorFailure>) -> StartResult {
+    let failure = failure.unwrap_or_else(|| mirrorlog::MirrorFailure {
+        error_code: mirrorlog::FailureCode::ScrcpyError,
+        message: "scrcpy stopped right after it started. Open the phone's mirror log to see why."
+            .to_string(),
+        fix: None,
+        detail: None,
+    });
+    failed_start(serial, failure.message.clone(), Some(failure))
+}
+
+/// What to do after a checked start failed: try once more (a real drop, a busy port) or
+/// switch the phone to H.264 (when Settings allow it), with the note for the message.
+fn second_try(res: &StartResult, opts: &MirrorOptions) -> Option<(MirrorOptions, &'static str)> {
+    use mirrorlog::FailureCode::*;
+    match res.error_code? {
+        H265Unsupported if opts.h265_fallback && !opts.h264_phones.contains(&res.serial) => {
+            let _ = remember_h264_phone(&res.serial);
+            let mut o = opts.clone();
+            o.h264_phones.push(res.serial.clone());
+            Some((o, "This phone can't do H.265, so it now uses H.264 (Settings › Mirror can reset this). "))
+        }
+        Disconnected | PhoneOffline | PhoneNotFound | PortInUse => Some((opts.clone(), "")),
+        _ => None,
+    }
+}
+
+/// Starts a mirror and waits briefly to see it running, as the command line and agents
+/// need: a failure comes back with its reason (`error_code`, plain message, `fix`). A real
+/// drop or busy port is tried once more; a phone that can't do H.265 is switched to H.264
+/// when `h265_fallback` is on.
+pub fn start_mirror_checked(
+    serial: &str,
+    label: Option<&str>,
+    opts: &MirrorOptions,
+    force: bool,
+) -> StartResult {
+    let res = confirm_start(
+        start_mirror_result(serial, label, opts, force),
+        START_CHECK_LIMIT,
+    );
+    if res.started || res.already_running {
+        return res;
+    }
+    let Some((opts2, note)) = second_try(&res, opts) else {
+        return res;
+    };
+    let mut again = confirm_start(
+        start_mirror_result(serial, label, &opts2, true),
+        START_CHECK_LIMIT,
+    );
+    again.message = format!("{note}{}", again.message);
+    again
 }
 
 pub fn start_all(opts: &MirrorOptions, force: bool) -> Result<Vec<StartResult>, String> {
@@ -2225,35 +2457,32 @@ pub fn start_all(opts: &MirrorOptions, force: bool) -> Result<Vec<StartResult>, 
         return Ok(Vec::new());
     }
 
-    let mut results = Vec::new();
-    for dev in &online {
-        let label = dev.display_name();
-        match start_mirror(&dev.serial, Some(&label), opts, force) {
-            Ok(res) => results.push(res),
-            Err(err) => results.push(StartResult {
-                serial: dev.serial.clone(),
-                started: false,
-                already_running: false,
-                pid: None,
-                message: err,
-                log_path: None,
-            }),
-        }
-    }
+    // Start every phone first, then check them together, so the wait isn't per phone.
+    let started: Vec<StartResult> = online
+        .iter()
+        .map(|dev| start_mirror_result(&dev.serial, Some(&dev.display_name()), opts, force))
+        .collect();
+    let mut results = confirm_starts(started, START_CHECK_LIMIT);
 
-    // Verify all newly started sessions survived initial ADB/Wi-Fi handshake; retry once if any exited
-    thread::sleep(Duration::from_millis(1200));
+    // A phone that stopped at once: try again only when that can help (a real drop, a busy
+    // port), or with H.264 when its H.265 failed; otherwise keep the reason.
     for res in &mut results {
-        let died_early = res.started && res.pid.map(|p| !is_scrcpy_pid_alive(p)).unwrap_or(true);
-        if died_early {
-            let label = online
-                .iter()
-                .find(|d| d.serial == res.serial)
-                .map(|d| d.display_name());
-            if let Ok(retry) = start_mirror(&res.serial, label.as_deref(), opts, true) {
-                *res = retry;
-            }
+        if res.started || res.already_running {
+            continue;
         }
+        let Some((opts2, note)) = second_try(res, opts) else {
+            continue;
+        };
+        let label = online
+            .iter()
+            .find(|d| d.serial == res.serial)
+            .map(|d| d.display_name());
+        let mut again = confirm_start(
+            start_mirror_result(&res.serial, label.as_deref(), &opts2, true),
+            START_CHECK_LIMIT,
+        );
+        again.message = format!("{note}{}", again.message);
+        *res = again;
     }
 
     Ok(results)

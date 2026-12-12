@@ -417,3 +417,175 @@ fn start_and_stop_a_mirror_with_the_fake_scrcpy() {
     let (_, status) = p.run_json(&["status"]);
     assert_eq!(status["status"]["sessions"].as_array().map(Vec::len), Some(0), "{status:#}");
 }
+
+/// The pids of the mirrors a `start --json` reply says are running.
+fn started_pids(reply: &Value) -> Vec<u32> {
+    reply["results"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|r| r["pid"].as_u64())
+                .map(|p| p as u32)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Runs `mirrorpilot <args> --json` with the fake scrcpy told to fail (`MP_DEMO_SCRCPY_FAIL`).
+fn run_failing(p: &Profile, fail: &str, args: &[&str]) -> (i32, Value) {
+    let mut all = args.to_vec();
+    all.push("--json");
+    let out = p
+        .command(&all)
+        .env("MP_DEMO_SCRCPY_FAIL", fail)
+        .output()
+        .expect("run mirrorpilot");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let reply = serde_json::from_str(&stdout).unwrap_or_else(|e| {
+        panic!(
+            "no JSON ({e}): {stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), reply)
+}
+
+#[test]
+fn a_failed_start_says_why_and_exits_non_zero() {
+    let Some(p) = Profile::new("start-fails") else {
+        return;
+    };
+    let serial = "DEMO7F3A21";
+    // Off: the H.265 failure is only reported, with the fix to offer.
+    fs::write(
+        p.data_dir().join("config.json"),
+        r#"{ "h265_fallback": false }"#,
+    )
+    .unwrap();
+    let (code, reply) = run_failing(&p, "h265", &["start", serial, "--h265"]);
+    let _cleanup = KillOnDrop(started_pids(&reply));
+    assert_ne!(code, 0, "{reply:#}");
+    assert_eq!(reply["ok"], false, "{reply:#}");
+    assert_eq!(reply["error_code"], "h265_unsupported", "{reply:#}");
+    let r = &reply["results"][0];
+    assert_eq!(
+        (r["started"].as_bool(), r["error_code"].as_str()),
+        (Some(false), Some("h265_unsupported"))
+    );
+    assert_eq!(r["fix"], "use_h264");
+    assert!(r["message"].as_str().unwrap().contains("H.264"), "{r:#}");
+    // The log of that start is kept, with the options MirrorPilot used first.
+    let log = fs::read_to_string(r["log_path"].as_str().unwrap()).unwrap();
+    assert!(
+        log.starts_with("MirrorPilot started scrcpy with:") && log.contains("--video-codec=h265"),
+        "{log}"
+    );
+
+    let (code, reply) = run_failing(&p, "unauthorized", &["start", serial]);
+    assert_ne!(code, 0, "{reply:#}");
+    assert_eq!(
+        reply["results"][0]["error_code"], "unauthorized",
+        "{reply:#}"
+    );
+    // Two starts so far: both logs are kept.
+    let logs = p.data_dir().join("logs");
+    assert!(logs.join("DEMO7F3A21.log").is_file() && logs.join("DEMO7F3A21.prev.log").is_file());
+}
+
+#[test]
+fn a_phone_without_h265_is_switched_to_h264_and_remembered() {
+    let Some(p) = Profile::new("h264-fallback") else {
+        return;
+    };
+    let serial = "DEMO7F3A21";
+    let (code, reply) = run_failing(&p, &format!("{serial}=h265"), &["start", serial, "--h265"]);
+    let mut pids = started_pids(&reply);
+    let _cleanup = KillOnDrop(pids.clone());
+    assert_eq!(code, 0, "{reply:#}");
+    let r = &reply["results"][0];
+    assert_eq!(r["started"], true, "{r:#}");
+    assert!(
+        r["message"].as_str().unwrap().contains("now uses H.264"),
+        "{r:#}"
+    );
+    let cfg: Value =
+        serde_json::from_str(&fs::read_to_string(p.data_dir().join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(cfg["h264_phones"], json!([serial]), "{cfg:#}");
+
+    // The next start leaves H.265 out for that phone, so it starts at once.
+    let (code, reply) = run_failing(
+        &p,
+        &format!("{serial}=h265"),
+        &["start", serial, "--h265", "--force"],
+    );
+    pids.extend(started_pids(&reply));
+    let _cleanup2 = KillOnDrop(pids);
+    assert_eq!(code, 0, "{reply:#}");
+    let log = fs::read_to_string(reply["results"][0]["log_path"].as_str().unwrap()).unwrap();
+    assert!(!log.contains("--video-codec=h265"), "{log}");
+    let _ = p.run_json(&["stop", "--all"]);
+}
+
+#[test]
+fn a_camera_failure_offers_the_phone_screen() {
+    let Some(p) = Profile::new("camera-fails") else {
+        return;
+    };
+    let (code, reply) = run_failing(&p, "camera", &["start", "DEMO7F3A21", "--show", "camera"]);
+    let _cleanup = KillOnDrop(started_pids(&reply));
+    assert_ne!(code, 0, "{reply:#}");
+    let r = &reply["results"][0];
+    assert_eq!(
+        (r["error_code"].as_str(), r["fix"].as_str()),
+        (Some("camera_unsupported"), Some("show_screen")),
+        "{r:#}"
+    );
+}
+
+#[test]
+fn mcp_start_mirror_failure_has_an_error_code() {
+    let Some(p) = Profile::new("mcp-start-fails") else {
+        return;
+    };
+    fs::write(
+        p.data_dir().join("agent_pause.json"),
+        r#"{ "paused": false }"#,
+    )
+    .unwrap();
+    let requests = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "clientInfo": { "name": "cli-integration-test" } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "start_mirror", "arguments": { "serial": "DEMO7F3A21", "show": "second_screen" } } }),
+    ];
+    let mut child = p
+        .command(&["mcp"])
+        .env("MP_DEMO_SCRCPY_FAIL", "second_screen")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for r in &requests {
+            writeln!(stdin, "{r}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("JSON-RPC reply"))
+        .collect();
+    let result = &replies[1]["result"];
+    assert_eq!(result["isError"], true, "{result:#}");
+    let err: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(err["error_code"], "new_display_refused", "{err:#}");
+    assert_eq!(err["fix"], "show_screen", "{err:#}");
+    assert!(
+        err["log_path"]
+            .as_str()
+            .is_some_and(|l| l.ends_with("DEMO7F3A21.log")),
+        "{err:#}"
+    );
+}

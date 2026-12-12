@@ -385,6 +385,8 @@ impl MirrorApp {
                     .clicked();
                 false
             });
+            ui.add_space(2.0);
+            self.mirror_logs_rows(ui, p);
         });
         if copy {
             state().report_running = true;
