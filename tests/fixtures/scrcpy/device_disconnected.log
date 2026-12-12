@@ -1,0 +1,11 @@
+MirrorPilot started scrcpy with: -s emulator-5554 --port 27240:27249 --new-display=99999x99999
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (tcpip)  emulator-5554                   device  sdk_gphone_x86_64
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [Google] google sdk_gphone_x86_64 (Android 11)
+[server] ERROR: Capture/encoding error: java.lang.IllegalArgumentException: null
+[server] INFO: Applying video encoder constraints
+[server] INFO: New display: 99998x99998/19999 (id=2)
+INFO: Renderer: direct3d11
+WARN: Device disconnected

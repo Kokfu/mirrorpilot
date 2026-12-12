@@ -1,0 +1,3 @@
+MirrorPilot started scrcpy with: -s emulator-5554 --port 27240:27249 --window-title "Android [emulator-5554]" --no-audio --frobnicate
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+C:\scrcpy\scrcpy.exe: unknown option -- frobnicate

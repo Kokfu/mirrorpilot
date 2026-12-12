@@ -1,0 +1,10 @@
+MirrorPilot started scrcpy with: -s R5CT1234567 --port 27250:27259 --window-title "Galaxy A53 [R5CT1234567]" --video-source=camera
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (usb)  R5CT1234567                     device  SM_A536B
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [samsung] samsung SM-A536B (Android 14)
+[server] INFO: Using camera '1'
+[server] ERROR: Capture/encoding error: android.hardware.camera2.CameraAccessException: CAMERA_DISABLED (1): connectHelper:2080: Camera "1" disabled by policy
+ERROR: Demuxer 'video': stream disabled due to connection error
+ERROR: Demuxer error

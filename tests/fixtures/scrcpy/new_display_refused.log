@@ -1,0 +1,11 @@
+MirrorPilot started scrcpy with: -s 192.0.2.10:5555 --port 27260:27269 --window-title "Redmi Note [192.0.2.10:5555]" --no-audio --new-display=1920x1080
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (tcpip)  192.0.2.10:5555                 device  23021RAAEG
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [Xiaomi] Redmi 23021RAAEG (Android 14)
+[server] ERROR: Could not create display
+java.lang.SecurityException: Requires CAPTURE_VIDEO_OUTPUT or CAPTURE_SECURE_VIDEO_OUTPUT permission to create a virtual display that is not owned by the caller
+	at com.genymobile.scrcpy.video.NewDisplayCapture.startNew(NewDisplayCapture.java:160)
+ERROR: Demuxer 'video': stream disabled due to connection error
+ERROR: Demuxer error

@@ -657,6 +657,30 @@ impl MirrorApp {
             changed |= widgets::setting_row(ui, title, &desc, |ui| widgets::switch(ui, val).changed());
             ui.add_space(2.0);
         }
+        changed |= widgets::setting_row(
+            ui,
+            "If a phone can't do H.265, use H.264",
+            "Switches just that phone to H.264 and starts it again, instead of only offering to.",
+            |ui| widgets::switch(ui, &mut o.h265_fallback).changed(),
+        );
+        ui.add_space(2.0);
+        if !o.h264_phones.is_empty() {
+            let n = o.h264_phones.len();
+            let desc = format!(
+                "{n} phone{} couldn't do H.265, so {} H.264. Try H.265 on {} again after a phone or scrcpy update.",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "it uses" } else { "they use" },
+                if n == 1 { "it" } else { "them" },
+            );
+            changed |= widgets::setting_row(ui, "Phones using H.264", &desc, |ui| {
+                let reset = Btn::secondary("Use H.265 again").small().show(ui).clicked();
+                if reset {
+                    o.h264_phones.clear();
+                }
+                reset
+            });
+            ui.add_space(2.0);
+        }
         changed
     }
 }

@@ -1,0 +1,7 @@
+MirrorPilot started scrcpy with: -s R5CT1234567 --port 27250:27259
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+ERROR: Device is unauthorized:
+ERROR:     -->   (usb)  R5CT1234567                     unauthorized
+ERROR: A popup should open on the device to request authorization.
+ERROR: Check the FAQ: <https://github.com/Genymobile/scrcpy/blob/master/FAQ.md>
+ERROR: Server connection failed

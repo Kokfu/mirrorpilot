@@ -10,11 +10,10 @@ use adb_mirror::{
     acquire_single_instance_or_focus, adb_connect, adb_disconnect, adb_pair, agent_pause_state,
     app_data_dir, brand, broadcast_click_text, broadcast_install_apk, broadcast_keyevent,
     broadcast_push_file, broadcast_scroll, broadcast_unlock, capture_screenshot,
-    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host,
-    last_session_disconnected_unexpectedly, launch_winget_prereq_install, list_devices,
-    load_config, open_screenshots_folder, save_config, set_agent_paused, set_device_alias,
-    set_device_note, start_all, start_mirror, stop_all, stop_mirror, tile_mirror_windows,
-    AgentPause, DeviceInfo, MirrorOptions, Transport,
+    enable_wireless_adb, find_adb, find_scrcpy, forget_wifi_host, last_mirror_failure,
+    launch_winget_prereq_install, list_devices, load_config, open_screenshots_folder, save_config,
+    set_agent_paused, set_device_alias, set_device_note, start_all, start_mirror_result, stop_all,
+    stop_mirror, tile_mirror_windows, AgentPause, DeviceInfo, MirrorOptions, Transport,
 };
 use eframe::egui;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -33,6 +32,7 @@ mod diagnostics;
 mod icons;
 mod keys_editor;
 mod mark_raster;
+mod mirror_failures;
 mod onboarding;
 mod pages;
 mod pictures;
@@ -119,6 +119,8 @@ enum WorkerEvent {
         saved_wifi_hosts: Vec<String>,
         device_aliases: HashMap<String, String>,
         device_notes: HashMap<String, String>,
+        /// Phones switched to H.264 (also by the command line or an agent).
+        h264_phones: Vec<String>,
         adb_ready: bool,
         scrcpy_ready: bool,
         scrcpy_version: Option<(u32, u32)>,
@@ -127,6 +129,12 @@ enum WorkerEvent {
     Toast {
         ok: bool,
         message: String,
+    },
+    /// A mirror start failed with a reason read from the scrcpy log.
+    MirrorFailed {
+        serial: String,
+        label: String,
+        failure: adb_mirror::mirrorlog::MirrorFailure,
     },
     PackagesLoaded(Vec<String>),
     OpenAppDetected {
@@ -159,6 +167,8 @@ struct Toast {
     ok: bool,
     message: String,
     created: Instant,
+    /// Buttons for a mirror failure (its fix and Open log).
+    action: Option<mirror_failures::ToastAction>,
 }
 
 struct MirrorApp {
@@ -183,6 +193,13 @@ struct MirrorApp {
     sync_excluded: HashSet<String>,
     wanted_mirrors: HashSet<String>,
     reconnect_state: HashMap<String, (Instant, u8)>,
+    /// Why each phone's last mirror failed, shown on its card until it mirrors again.
+    mirror_failures: HashMap<String, adb_mirror::mirrorlog::MirrorFailure>,
+    /// When a start was last asked for, per phone: a log older than that is the previous
+    /// start's, so it isn't read as this start's failure.
+    start_requested: HashMap<String, SystemTime>,
+    /// Settings › Diagnostics' mirror logs, read when the user opens them.
+    mirror_logs: Option<Vec<mirror_failures::LogEntry>>,
     devices: Vec<DeviceInfo>,
     last_error: Option<String>,
     toast: Option<Toast>,
@@ -283,6 +300,7 @@ impl MirrorApp {
                     (
                         &devices,
                         &cfg.saved_wifi_hosts,
+                        &cfg.h264_phones,
                         cfg.device_aliases.iter().collect::<BTreeMap<_, _>>(),
                         cfg.device_notes.iter().collect::<BTreeMap<_, _>>(),
                         adb_ready,
@@ -297,6 +315,7 @@ impl MirrorApp {
                 let _ = tx.send(WorkerEvent::Devices {
                     devices,
                     saved_wifi_hosts: cfg.saved_wifi_hosts,
+                    h264_phones: cfg.h264_phones,
                     device_aliases: cfg.device_aliases,
                     device_notes: cfg.device_notes,
                     adb_ready,
@@ -321,14 +340,20 @@ impl MirrorApp {
                         label,
                         opts,
                     } => {
-                        let ev = match start_mirror(&serial, Some(&label), &opts, false) {
-                            Ok(r) => WorkerEvent::Toast {
+                        let r = start_mirror_result(&serial, Some(&label), &opts, false);
+                        let ev = match r.failure() {
+                            _ if r.started || r.already_running => WorkerEvent::Toast {
                                 ok: true,
                                 message: r.message,
                             },
-                            Err(e) => WorkerEvent::Toast {
+                            Some(failure) => WorkerEvent::MirrorFailed {
+                                serial,
+                                label,
+                                failure,
+                            },
+                            None => WorkerEvent::Toast {
                                 ok: false,
-                                message: e,
+                                message: r.message,
                             },
                         };
                         let _ = evt_tx.send(ev);
@@ -344,25 +369,53 @@ impl MirrorApp {
                         if serial.contains(':') {
                             let _ = adb_connect(&serial);
                         }
-                        let ev = match start_mirror(&serial, Some(&label), &opts, true) {
-                            Ok(r) => WorkerEvent::Toast {
+                        let r = start_mirror_result(&serial, Some(&label), &opts, true);
+                        let ev = match r.failure() {
+                            _ if r.started => WorkerEvent::Toast {
                                 ok: true,
                                 message: format!(
                                     "Reconnected {label} (PID {})",
                                     r.pid.unwrap_or(0)
                                 ),
                             },
-                            Err(e) => WorkerEvent::Toast {
+                            // A drop again: the next refresh tries once more (up to 3 times).
+                            Some(f) if f.retry_helps() => WorkerEvent::Toast {
                                 ok: false,
-                                message: format!("Reconnect failed for {label}: {e}"),
+                                message: format!("Reconnect failed for {label}: {}", r.message),
+                            },
+                            Some(failure) => WorkerEvent::MirrorFailed {
+                                serial,
+                                label,
+                                failure,
+                            },
+                            None => WorkerEvent::Toast {
+                                ok: false,
+                                message: format!("Reconnect failed for {label}: {}", r.message),
                             },
                         };
                         let _ = evt_tx.send(ev);
                         emit_refresh(&evt_tx);
                     }
                     WorkerCmd::StartAll { opts, force } => {
+                        let mut failures = Vec::new();
                         let ev = match start_all(&opts, force) {
                             Ok(results) => {
+                                // Each phone that failed with a reason gets it on its card.
+                                for r in &results {
+                                    if let (false, false, Some(failure)) =
+                                        (r.started, r.already_running, r.failure())
+                                    {
+                                        failures.push(WorkerEvent::MirrorFailed {
+                                            serial: r.serial.clone(),
+                                            label: opts
+                                                .device_aliases
+                                                .get(&r.serial)
+                                                .cloned()
+                                                .unwrap_or_else(|| r.serial.clone()),
+                                            failure,
+                                        });
+                                    }
+                                }
                                 if results.is_empty() {
                                     WorkerEvent::Toast {
                                         ok: false,
@@ -376,10 +429,23 @@ impl MirrorApp {
                                         .iter()
                                         .filter(|r| !r.started && !r.already_running)
                                         .count();
+                                    let h264 = results
+                                        .iter()
+                                        .filter(|r| {
+                                            r.started && r.message.contains("now uses H.264")
+                                        })
+                                        .count();
+                                    let switched = if h264 > 0 {
+                                        format!(
+                                            " ({h264} switched to H.264: no H.265 on the phone)"
+                                        )
+                                    } else {
+                                        String::new()
+                                    };
                                     WorkerEvent::Toast {
                                         ok: failed == 0,
                                         message: format!(
-                                            "Started {started}, already running {running}, failed {failed}"
+                                            "Started {started}, already running {running}, failed {failed}{switched}"
                                         ),
                                     }
                                 }
@@ -390,6 +456,10 @@ impl MirrorApp {
                             },
                         };
                         let _ = evt_tx.send(ev);
+                        // After the summary, so a failure's message (with its buttons) stays.
+                        for failure in failures {
+                            let _ = evt_tx.send(failure);
+                        }
                         emit_refresh(&evt_tx);
                     }
                     WorkerCmd::Stop(serial) => {
@@ -738,6 +808,9 @@ impl MirrorApp {
             sync_excluded: HashSet::new(),
             wanted_mirrors: HashSet::new(),
             reconnect_state: HashMap::new(),
+            mirror_failures: HashMap::new(),
+            start_requested: HashMap::new(),
+            mirror_logs: None,
             devices: Vec::new(),
             last_error: None,
             toast: None,
@@ -791,12 +864,16 @@ impl MirrorApp {
             WorkerCmd::Start { serial, .. } => {
                 self.wanted_mirrors.insert(serial.clone());
                 self.reconnect_state.remove(serial);
+                self.mirror_failures.remove(serial);
+                self.start_requested.insert(serial.clone(), SystemTime::now());
             }
             WorkerCmd::StartAll { .. } => {
                 for d in &self.devices {
                     if d.online {
                         self.wanted_mirrors.insert(d.serial.clone());
                         self.reconnect_state.remove(&d.serial);
+                        self.mirror_failures.remove(&d.serial);
+                        self.start_requested.insert(d.serial.clone(), SystemTime::now());
                     }
                 }
             }
@@ -831,6 +908,7 @@ impl MirrorApp {
             ok,
             message,
             created: Instant::now(),
+            action: None,
         });
     }
 
@@ -899,11 +977,18 @@ impl MirrorApp {
                     saved_wifi_hosts,
                     device_aliases,
                     device_notes,
+                    h264_phones,
                     adb_ready,
                     scrcpy_ready,
                     scrcpy_version,
                     adb_version,
                 } => {
+                    // The command line or an agent may have switched a phone to H.264.
+                    for serial in h264_phones {
+                        if !self.options.h264_phones.contains(&serial) {
+                            self.options.h264_phones.push(serial);
+                        }
+                    }
                     self.scrcpy_version = scrcpy_version;
                     self.adb_version = adb_version;
                     self.options.saved_wifi_hosts = saved_wifi_hosts;
@@ -933,60 +1018,82 @@ impl MirrorApp {
                             self.devices = list;
                             self.push_sync_targets();
 
-                            // Smart Auto-Reconnect: if a mirrored device dropped unexpectedly
-                            // (e.g. Xiaomi HyperOS lockscreen unlock reset) while still online,
-                            // reopen it automatically. Manual window closes (X) stay closed.
-                            if self.options.auto_reconnect {
-                                let mut to_reconnect: Vec<(String, String, u8)> = Vec::new();
-                                let mut drop_wanted: Vec<String> = Vec::new();
-                                for d in &self.devices {
-                                    if d.online
-                                        && !d.mirroring
-                                        && self.wanted_mirrors.contains(&d.serial)
-                                    {
-                                        if last_session_disconnected_unexpectedly(&d.serial) {
-                                            let (cooled_down, attempts) = self
-                                                .reconnect_state
-                                                .get(&d.serial)
-                                                .map(|(t, c)| {
-                                                    (t.elapsed() >= Duration::from_secs(4), *c)
-                                                })
-                                                .unwrap_or((true, 0));
-                                            if attempts >= 3 {
-                                                drop_wanted.push(d.serial.clone());
-                                            } else if cooled_down {
-                                                to_reconnect.push((
-                                                    d.serial.clone(),
-                                                    d.display_name(),
-                                                    attempts + 1,
-                                                ));
-                                            }
-                                        } else {
-                                            // User closed the scrcpy window manually with X
-                                            drop_wanted.push(d.serial.clone());
-                                        }
+                            // A wanted mirror that is gone: read why from its scrcpy log.
+                            // A real drop (e.g. Xiaomi HyperOS lockscreen unlock reset) is
+                            // reopened automatically, up to 3 times; a failure that the same
+                            // settings would repeat (no H.265, camera busy...) is shown with
+                            // its fix instead. Manual window closes (X) stay closed.
+                            let mut to_reconnect: Vec<(String, String, u8)> = Vec::new();
+                            let mut drop_wanted: Vec<String> = Vec::new();
+                            let mut failed: Vec<(
+                                String,
+                                String,
+                                adb_mirror::mirrorlog::MirrorFailure,
+                            )> = Vec::new();
+                            for d in &self.devices {
+                                if !(d.online
+                                    && !d.mirroring
+                                    && self.wanted_mirrors.contains(&d.serial))
+                                {
+                                    continue;
+                                }
+                                // The start asked for hasn't written its log yet.
+                                let written =
+                                    std::fs::metadata(adb_mirror::log_path_for_serial(&d.serial))
+                                        .and_then(|m| m.modified())
+                                        .ok();
+                                if let (Some(asked), Some(written)) =
+                                    (self.start_requested.get(&d.serial), written)
+                                {
+                                    if written < *asked {
+                                        continue;
                                     }
                                 }
-                                for s in drop_wanted {
-                                    self.wanted_mirrors.remove(&s);
-                                    self.reconnect_state.remove(&s);
+                                match last_mirror_failure(&d.serial) {
+                                    // User closed the scrcpy window manually with X
+                                    None => drop_wanted.push(d.serial.clone()),
+                                    Some(f) if f.retry_helps() && self.options.auto_reconnect => {
+                                        let (cooled_down, attempts) = self
+                                            .reconnect_state
+                                            .get(&d.serial)
+                                            .map(|(t, c)| {
+                                                (t.elapsed() >= Duration::from_secs(4), *c)
+                                            })
+                                            .unwrap_or((true, 0));
+                                        if attempts >= 3 {
+                                            failed.push((d.serial.clone(), d.display_name(), f));
+                                        } else if cooled_down {
+                                            to_reconnect.push((
+                                                d.serial.clone(),
+                                                d.display_name(),
+                                                attempts + 1,
+                                            ));
+                                        }
+                                    }
+                                    Some(f) => failed.push((d.serial.clone(), d.display_name(), f)),
                                 }
-                                for (serial, label, attempt) in to_reconnect {
-                                    self.reconnect_state
-                                        .insert(serial.clone(), (Instant::now(), attempt));
-                                    self.set_toast(
-                                        true,
-                                        format!(
-                                            "Auto-reconnecting {label} (attempt {attempt}/3)..."
-                                        ),
-                                    );
-                                    let opts = self.options.clone();
-                                    let _ = self.cmd_tx.send(WorkerCmd::Reconnect {
-                                        serial,
-                                        label,
-                                        opts,
-                                    });
-                                }
+                            }
+                            for s in drop_wanted {
+                                self.wanted_mirrors.remove(&s);
+                                self.reconnect_state.remove(&s);
+                            }
+                            for (serial, label, failure) in failed {
+                                self.mirror_failed(serial, label, failure);
+                            }
+                            for (serial, label, attempt) in to_reconnect {
+                                self.reconnect_state
+                                    .insert(serial.clone(), (Instant::now(), attempt));
+                                self.start_requested.insert(serial.clone(), SystemTime::now());
+                                self.set_toast(
+                                    true,
+                                    format!("Auto-reconnecting {label} (attempt {attempt}/3)..."),
+                                );
+                                let opts = self.options.clone();
+                                let _ = self.cmd_tx.send(WorkerCmd::Reconnect {
+                                    serial,
+                                    label,
+                                    opts,
+                                });
                             }
 
                             if self.options.auto_mirror_on_launch && !self.auto_mirrored_once {
@@ -1006,6 +1113,13 @@ impl MirrorApp {
                 }
                 WorkerEvent::Toast { ok, message } => {
                     self.set_toast(ok, message);
+                }
+                WorkerEvent::MirrorFailed {
+                    serial,
+                    label,
+                    failure,
+                } => {
+                    self.mirror_failed(serial, label, failure);
                 }
                 WorkerEvent::PackagesLoaded(pkgs) => {
                     self.installed_packages = pkgs;

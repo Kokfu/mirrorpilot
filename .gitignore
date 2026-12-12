@@ -3,5 +3,6 @@
 **/*.rs.bk
 *.pdb
 *.log
+!/tests/fixtures/**/*.log
 .DS_Store
 Thumbs.db

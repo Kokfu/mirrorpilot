@@ -8,7 +8,7 @@ use adb_mirror::{
     capture_screenshot, enable_wireless_adb, get_device_note, get_status, inspect_ui_tree,
     is_agent_paused, launch_gui_detached, list_devices, load_config, open_screenshots_folder,
     read_logcat, run_doctor, set_agent_paused, set_device_alias, set_device_note, start_all,
-    start_mirror, stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
+    stop_all, stop_mirror, tile_mirror_windows, MirrorOptions,
 };
 use adb_mirror::{CameraFacing, DisplaySize, MirrorOverrides, VideoSource};
 use adb_mirror::brand;
@@ -757,17 +757,13 @@ fn run() -> ExitCode {
                         .find(|d| &d.serial == serial)
                         .map(|d| d.display_name());
                     let opts = with_record(base_opts.clone(), serial, multi);
-                    match start_mirror(serial, label.as_deref(), &opts, args.force) {
-                        Ok(r) => res.push(r),
-                        Err(e) => res.push(adb_mirror::StartResult {
-                            serial: serial.clone(),
-                            started: false,
-                            already_running: false,
-                            pid: None,
-                            message: e,
-                            log_path: None,
-                        }),
-                    }
+                    // Waits a moment to see the mirror running, so a failure has its reason.
+                    res.push(adb_mirror::start_mirror_checked(
+                        serial,
+                        label.as_deref(),
+                        &opts,
+                        args.force,
+                    ));
                 }
                 res
             };
@@ -780,19 +776,28 @@ fn run() -> ExitCode {
                 ));
             }
             if cli.json {
-                println!(
-                    "{}",
-                    pretty(json!({
-                        "ok": !any_failed,
-                        "results": results
-                    }))
-                    .unwrap()
-                );
+                let mut body = json!({
+                    "ok": !any_failed,
+                    "results": results
+                });
+                // The first failure's reason at the top, for scripts that start one phone.
+                if let Some(code) = results.iter().find_map(|r| r.error_code) {
+                    body["error_code"] = json!(code);
+                }
+                println!("{}", pretty(body).unwrap());
             } else if results.is_empty() {
                 println!("No online ADB devices to mirror.");
             } else {
                 for r in &results {
-                    println!("{}", r.message);
+                    if !r.started && !r.already_running {
+                        let code = r.error_code.map(|c| format!(" [{}]", c.as_str()));
+                        eprintln!("{}: {}{}", r.serial, r.message, code.unwrap_or_default());
+                        if let Some(log) = &r.log_path {
+                            eprintln!("  Log: {log}");
+                        }
+                    } else {
+                        println!("{}", r.message);
+                    }
                 }
             }
 

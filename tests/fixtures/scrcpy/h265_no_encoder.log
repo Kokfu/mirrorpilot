@@ -1,0 +1,21 @@
+MirrorPilot started scrcpy with: -s emulator-5554 --port 27240:27249 --window-title "Android [emulator-5554]" --no-audio --video-codec=h265
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (tcpip)  emulator-5554                   device  sdk_gphone_x86_64
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [Google] google sdk_gphone_x86_64 (Android 11)
+[server] ERROR: Could not create default video encoder for h265
+List of video encoders:
+    --video-codec=h264 --video-encoder=OMX.google.h264.encoder        (hybrid)
+    --video-codec=vp8 --video-encoder=OMX.google.vp8.encoder          (hybrid)
+[server] ERROR: Exception on thread Thread[video,5,main]
+java.lang.IllegalArgumentException: Failed to initialize video/hevc, error 0xfffffffe
+	at android.media.MediaCodec.native_setup(Native Method)
+	at android.media.MediaCodec.<init>(MediaCodec.java:1912)
+	at android.media.MediaCodec.createEncoderByType(MediaCodec.java:1875)
+	at com.genymobile.scrcpy.video.SurfaceEncoder.createMediaCodec(SurfaceEncoder.java:301)
+	at com.genymobile.scrcpy.video.SurfaceEncoder.streamCapture(SurfaceEncoder.java:75)
+	at java.lang.Thread.run(Thread.java:923)
+INFO: Renderer: direct3d11
+ERROR: Demuxer 'video': stream disabled due to connection error
+ERROR: Demuxer error

@@ -1,0 +1,13 @@
+MirrorPilot started scrcpy with: -s emulator-5554 --port 27240:27249 --video-encoder=OMX.fake.encoder
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     --> (tcpip)  emulator-5554                   device  sdk_gphone_x86_64
+C:\scrcpy\scrcpy-server: 1 file pushed, 0 skipped. 34.9 MB/s (733706 bytes in 0.020s)
+[server] INFO: Device: [Google] google sdk_gphone_x86_64 (Android 11)
+[server] ERROR: Video encoder 'OMX.fake.encoder' for h264 not found
+List of video encoders:
+    --video-codec=h264 --video-encoder=OMX.google.h264.encoder        (hybrid)
+    --video-codec=vp8 --video-encoder=OMX.google.vp8.encoder          (hybrid)
+INFO: Renderer: direct3d11
+ERROR: Demuxer 'video': stream disabled due to connection error
+ERROR: Demuxer error

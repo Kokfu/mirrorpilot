@@ -200,7 +200,8 @@ In **Settings › Mirroring**:
 | **Lock the phone when its window closes** | Turns the phone screen off when you close its mirror. | scrcpy 1.21+ |
 | **Type with your PC keyboard** | Real keyboard mode (`--keyboard=uhid`), also for PIN screens. | |
 | **Smoother over Wi-Fi** *(on)* | Caps Wi-Fi mirrors at 1024 px and 4 Mbps without audio. | |
-| **Reconnect automatically** *(on)* | Reopens a mirror that dropped (for example HyperOS after unlocking). | |
+| **Reconnect automatically** *(on)* | Reopens a mirror that dropped (for example HyperOS after unlocking). A failure that would only happen again (no H.265, camera busy) isn't retried: the card says why. | |
+| **If a phone can't do H.265, use H.264** *(on)* | Switches just that phone to H.264 and remembers it. **Use H.265 again** clears the list. | |
 | **Live previews on phone cards** *(Appearance)* | Small, slowly refreshed screen pictures on Devices. Off by default. | |
 
 A switch your scrcpy is too old for is left out (the mirror still opens), and Settings tells you which version you need. The CLI and MCP can pick these for one start without changing Settings (see below).
@@ -542,7 +543,12 @@ Android hides PIN and password screens from screen capture on purpose. Save the 
 
 <details><summary><b>Camera, second screen or H.265 does nothing.</b></summary>
 
-These need a newer scrcpy (see the table above); Settings shows the version you need. Update with `winget upgrade Genymobile.scrcpy`. If H.265 gives a black window, the phone can't encode it: turn it off.
+These need a newer scrcpy (see the table above); Settings shows the version you need. Update with `winget upgrade Genymobile.scrcpy`, or click **Update scrcpy** on the card. If a phone can't do H.265, MirrorPilot switches it to H.264 by itself (or offers **Try H.264**). If the camera won't open, the card says why (Android 11 or older, in use by another app, or turned off by the privacy switch) and offers **Show screen instead**.
+</details>
+
+<details><summary><b>A mirror won't start, or closes at once.</b></summary>
+
+The phone card says why, read from what scrcpy wrote, with a button for the fix. **Open log** (also in the card's **⋯** menu, and in Settings › Diagnostics › **Mirror logs**) shows the whole scrcpy log; the last two starts of each phone are kept in the data folder's `logs` folder. From the command line, `mirrorpilot start <serial> --json` gives the same reason as `error_code`.
 </details>
 
 <details><summary><b>Wi-Fi mirroring is laggy.</b></summary>

@@ -195,6 +195,7 @@ impl MirrorApp {
             0.0
         };
         let mut dismiss = false;
+        let mut click = None;
         egui::Area::new(egui::Id::new("toast"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -20.0 - lift))
             .order(egui::Order::Foreground)
@@ -240,10 +241,16 @@ impl MirrorApp {
                                 dismiss = true;
                             }
                         });
+                        if let Some(action) = &toast.action {
+                            click = Self::toast_buttons(ui, action);
+                        }
                     });
             });
         if dismiss {
             self.toast = None;
+        }
+        if let Some(click) = click {
+            self.failure_click(click);
         }
     }
 }

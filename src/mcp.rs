@@ -14,7 +14,7 @@ use crate::{
     broadcast_click_text, broadcast_install_apk, broadcast_keyevent, broadcast_launch_app,
     broadcast_open_url, broadcast_scroll, broadcast_tap_normalized, broadcast_text,
     broadcast_unlock, capture_screenshot, get_status, inspect_ui_tree, is_agent_paused,
-    list_devices, load_config, read_logcat, run_doctor, screenshots_dir, start_all, start_mirror, stop_all,
+    list_devices, load_config, read_logcat, run_doctor, screenshots_dir, start_all, stop_all,
     stop_mirror,
 };
 use serde_json::{json, Value};
@@ -119,7 +119,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "start_mirror",
-            "description": "Start scrcpy screen mirroring for a specific device serial or all online devices concurrently (non-blocking). Shows the phone screen unless `show` asks for a second screen or a camera; H.265 and lock-on-close follow the user's Settings unless given. Nothing given here is saved.",
+            "description": "Start scrcpy screen mirroring for a specific device serial or all online devices concurrently (non-blocking). Shows the phone screen unless `show` asks for a second screen or a camera; H.265 and lock-on-close follow the user's Settings unless given. Nothing given here is saved. Waits up to a few seconds to see the mirror running: a failed start (one serial) is an error whose text is JSON with `error_code` (h265_unsupported, camera_unsupported, camera_unavailable, new_display_unsupported, new_display_refused, option_unsupported, scrcpy_mismatch, unauthorized, phone_offline, phone_not_found, port_in_use, input_blocked, disconnected, encoder_unavailable, scrcpy_error), `message` and `fix`; with several phones each result carries them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -506,6 +506,19 @@ fn find_automation<'a>(
     })
 }
 
+/// A failed `start_mirror` as the tool's error text: JSON with `error_code` (stable, e.g.
+/// `h265_unsupported`), the plain `message`, the `fix` the user can apply and the log path.
+fn start_failure_text(res: &crate::StartResult) -> String {
+    json!({
+        "error_code": res.error_code.map_or("start_failed", |c| c.as_str()),
+        "message": res.message,
+        "fix": res.fix,
+        "serial": res.serial,
+        "log_path": res.log_path,
+    })
+    .to_string()
+}
+
 fn call_tool(name: &str, args: &Value) -> Result<ToolOutcome, String> {
     if is_mutating_tool(name) && is_agent_paused() {
         return Err(PAUSED_MSG.to_string());
@@ -617,12 +630,16 @@ fn call_tool_scoped(
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some(serial) = args.get("serial").and_then(|v| v.as_str()) {
                 check_scope(&[serial.to_string()])?;
-                let res = start_mirror(serial, None, &opts, force)?;
+                // Waits a moment to see the mirror running; a failure is an error with its code.
+                let res = crate::start_mirror_checked(serial, None, &opts, force);
+                if !res.started && !res.already_running {
+                    return Err(start_failure_text(&res));
+                }
                 Ok(ToolOutcome::json(json!(res)))
             } else if scoped {
                 let mut res = Vec::new();
                 for serial in online_in_scope()? {
-                    res.push(start_mirror(&serial, None, &opts, force)?);
+                    res.push(crate::start_mirror_checked(&serial, None, &opts, force));
                 }
                 Ok(ToolOutcome::json(json!({ "results": res })))
             } else {

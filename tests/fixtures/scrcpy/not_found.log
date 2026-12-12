@@ -1,0 +1,6 @@
+MirrorPilot started scrcpy with: -s nosuchphone --port 27270:27279
+scrcpy 4.1 <https://github.com/Genymobile/scrcpy>
+ERROR: Could not find ADB device nosuchphone:
+ERROR:           (usb)  R5CT1234567                     device  SM_A536B
+ERROR:         (tcpip)  emulator-5554                   device  sdk_gphone_x86_64
+ERROR: Server connection failed

@@ -1,0 +1,4 @@
+MirrorPilot started scrcpy with: -s 192.0.2.10:5555 --port 27260:27269
+scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>
+ERROR: Device could not be connected (state=offline)
+ERROR: Server connection failed
