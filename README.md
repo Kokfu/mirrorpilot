@@ -16,7 +16,7 @@
 
 [**⬇ Download for Windows**](https://github.com/Kokfu/mirrorpilot/releases/latest) · [Website](https://kokfu.github.io/mirrorpilot/) · [Guide](GUIDE.md) · [Changelog](CHANGELOG.md)
 
-<img src="docs/assets/mirrorpilot-demo.gif" width="880" alt="MirrorPilot demo: mirror three phones, open Group Control and Automations, let an AI agent continue, then take over again.">
+<img src="docs/assets/mirrorpilot-demo.gif" width="880" alt="MirrorPilot demo: mirror three phones, run an automation with an If block, allow an AI agent's request with Ask me first, then see the run in History.">
 
 <sub>The real app with three made-up demo phones, so no personal data shows. <a href="docs/assets/mirrorpilot-demo.mp4">MP4 version</a></sub>
 
