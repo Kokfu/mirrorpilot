@@ -110,7 +110,53 @@ three times before giving up silently. Each start also overwrote the phone's onl
 
 ## Performance
 
-PERF_NUMBERS
+Release builds, measured on 2026-12-12 against the base (`9459517`). Other sessions were
+building and running emulators at the same time, so expect about ±0.5 % noise on CPU.
+
+**Size** (bytes)
+
+| File | Before | After | Change |
+|---|---|---|---|
+| `mirrorpilot-gui.exe` | 4,103,168 | 4,184,064 | +80,896 |
+| `mirrorpilot.exe` | 2,129,408 | 2,163,712 | +34,304 |
+| `adb-mirror-gui.exe` / `adb-mirror.exe` | 760,320 | 760,320 | 0 |
+| **Total** | 6,992,896 | 7,108,096 | **+115,200 (+1.6 %)** |
+
+No new crates were added.
+
+**Idle desktop app** (`scripts/bench/Measure-Idle.ps1 -Phones 3`, 30 s window, fake phones,
+two runs each, alternating)
+
+| | CPU (one core) | Private memory | Threads | adb calls/s |
+|---|---|---|---|---|
+| Before | 0.99 %, 0.62 % | 45.63, 46.21 MiB | 13, 12 | 0.633 |
+| After | 0.52 %, 1.09 % | 45.62, 45.77 MiB | 12, 12 | 0.633 |
+
+There is no measurable change, as expected:
+
+- Nothing runs while idle. There are no new threads, timers or polling.
+- The adb call pattern is identical.
+
+**While mirroring**
+
+- scrcpy writes its log straight into the file, as it did before. Nothing reads it while a
+  mirror runs.
+- A log is read only in these cases:
+  - after a start, by a worker that is already running;
+  - when the regular device refresh finds that a phone you wanted mirrored has stopped;
+  - when you open the Diagnostics view.
+- Input and Group Control paths are untouched.
+
+**Starting**
+
+- GUI starts don't wait. They return as before, and a failure shows up on the next refresh.
+- `mirrorpilot start --json`, one fake phone, three runs each:
+  - before: 2,292 / 1,737 / 1,635 ms;
+  - after: 1,421 / 1,267 / 1,223 ms.
+- It is now *quicker*, because it returns once the first frame arrives instead of waiting a
+  fixed time. On a phone that fails, it waits until scrcpy exits, up to 8 s (15 s while an
+  error is logged or the phone hasn't answered yet).
+- App start-up does no new work.
 
 ## Left over
 
