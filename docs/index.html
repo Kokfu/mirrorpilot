@@ -355,21 +355,17 @@ p, li, dd, figcaption { text-wrap: pretty; }
 
 .shot { margin: 0; justify-self: start; width: fit-content; max-width: 100%; }
 .shot .window img { width: auto; max-width: 100%; }
-.shot.phone { max-width: 220px; }
-@media (max-width: 600px) { .shot.phone { max-width: 170px; } }
-.shot.phone .window { border-radius: 10px; }
 .swipe-hint { margin-top: 8px; color: var(--muted); font-size: .875rem; }
 .band .swipe-hint { color: var(--band-muted); }
 @media (max-width: 600px) {
-  /* Phones: show app pictures at 72 % of real size so their text stays readable; wider ones scroll sideways. */
-  .shot:not(.phone) { width: 100%; }
-  .shot:not(.phone) .window { overflow-x: auto; overscroll-behavior-x: contain; }
-  .shot:not(.phone) .window img { max-width: none; width: max(100%, calc(var(--w) * .72px)); }
+  /* Phones: show app pictures at 72 % of real size so their text stays readable; wider ones scroll sideways.
+     A .fit picture is about the whole scene (windows on a PC), so it shrinks to fit instead. */
+  .shot { width: 100%; }
+  .shot:not(.fit) .window { overflow-x: auto; overscroll-behavior-x: contain; }
+  .shot:not(.fit) .window img { max-width: none; width: max(100%, calc(var(--w) * .72px)); }
 }
 /* Crops that cut through a row of the app fade out at the right instead of ending mid-word. */
 .shot.fade-r img { -webkit-mask-image: linear-gradient(to right, #000 86%, transparent); mask-image: linear-gradient(to right, #000 86%, transparent); }
-/* The Group Control picture only exists in the light theme; take the glare off it on dark pages. */
-@media (prefers-color-scheme: dark) { .shot.light-only img { filter: brightness(.88); } }
 
 /* ---------- Sections ---------- */
 section { padding: clamp(64px, 9vw, 112px) 0; }
@@ -714,7 +710,7 @@ footer p + p { margin-top: 8px; }
 
         <figure class="demo" id="demo">
           <div class="window">
-            <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/all-phones-dark.png" controls muted playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot, no sound"></video>
+            <video src="assets/mirrorpilot-demo.mp4" poster="assets/screens/poster-devices-phones-dark.png" controls muted playsinline preload="none" width="1280" height="720" aria-label="32-second demo of MirrorPilot, no sound"></video>
             <button class="play" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"/></svg>Play the 32-second demo</button>
           </div>
           <figcaption><b>32 seconds, no sound:</b> mirror three phones at once, run an automation that checks what's on each screen, approve a request from an AI app, then look back at the run. The real app, with three made-up demo phones.</figcaption>
@@ -769,9 +765,12 @@ footer p + p { margin-top: 8px; }
           <p>Click <b>Mirror</b> and the phone's screen opens on your PC. Tap and swipe with the mouse, type with the keyboard, right-click for Back and middle-click for Home. <kbd>Ctrl</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> share the clipboard.</p>
           <p>Over USB or Wi-Fi, with nothing installed on the phone.</p>
         </div>
-        <figure class="shot phone">
+        <figure class="shot fit">
           <div class="window">
-            <img src="assets/screens/crop-mirror-dark.png" width="307" height="721" loading="lazy" alt="A mirror window titled Test phone A, showing the phone's home screen with its clock, app icons and search bar, battery at 82% and a Pop out button.">
+            <picture>
+              <source srcset="assets/screens/crop-mirror-pc-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="assets/screens/crop-mirror-pc-light.png" style="--w:556" width="556" height="652" loading="lazy" alt="A Windows window titled Test phone A, in front of MirrorPilot's Devices page, shows the phone's home screen: the clock and a grid of apps. The mouse pointer rests on the Clock app, ready to click it like a finger tap.">
+            </picture>
           </div>
         </figure>
       </article>
@@ -798,9 +797,12 @@ footer p + p { margin-top: 8px; }
           <p>Tick the phones and start controlling them together: taps, swipes, scrolling and typing in one mirror window happen on all of them, scaled to each screen. 26–39 ms on average per tap over Wi-Fi in our tests on three phones.</p>
           <p>Quick keys such as Home and Back, and <i>tap a button by its text</i>, work on the whole group too.</p>
         </div>
-        <figure class="shot light-only fade-r">
+        <figure class="shot fit">
           <div class="window">
-            <img src="assets/screens/crop-group-light.png" style="--w:660" width="660" height="348" loading="lazy" alt="Part of the Group Control page: Test phone A, Test phone B and Bench phone ticked under Phones in the group; quick keys for Unlock, Wake, Home, Back and Recent apps; and a box to tap a button by its text on all phones.">
+            <picture>
+              <source srcset="assets/screens/crop-group-live-dark.png" media="(prefers-color-scheme: dark)">
+              <img src="assets/screens/crop-group-live-light.png" style="--w:708" width="708" height="774" loading="lazy" alt="The Group Control page says On, 3 phones, with Test phone A, Test phone B and Bench phone ticked and mirroring. In front, their three mirror windows show the same Battery page after one click in Test phone A's window, each with its own level: 82%, 64% and charging, 47%. A ring on each screen marks the same tap.">
+            </picture>
           </div>
         </figure>
       </article>
@@ -1272,7 +1274,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
   }
 
   // App pictures that are wider than a phone screen scroll sideways: say so, and let the keyboard scroll them.
-  var shots = Array.prototype.slice.call(document.querySelectorAll('.shot:not(.phone) .window'));
+  var shots = Array.prototype.slice.call(document.querySelectorAll('.shot:not(.fit) .window'));
   function hints() {
     shots.forEach(function (w) {
       var fig = w.parentNode, hint = fig.querySelector('.swipe-hint');
