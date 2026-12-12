@@ -152,8 +152,11 @@ impl MirrorApp {
                 widgets::muted(
                     ui,
                     &format!(
-                        "{} saved picture(s), {}. {} not used by any automation.",
-                        m.list.len(),
+                        "{}, {}. {} not used by any automation.",
+                        match m.list.len() {
+                            1 => "1 saved picture".to_string(),
+                            n => format!("{n} saved pictures"),
+                        },
                         pictures::size_label(total),
                         unused.len()
                     ),

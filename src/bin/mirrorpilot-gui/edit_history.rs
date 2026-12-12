@@ -3,7 +3,7 @@
 //! The editor doesn't log each kind of edit. Once a frame it hands the selected automation
 //! to [`EditHistory::observe`], which keeps a copy of the last state it saw: when the
 //! automation differs, the old copy becomes an undo step. So every way of changing it
-//! (the step fields, the arrows, dragging, recording, "Use Open App", cutting out a
+//! (the step fields, the arrows, dragging, recording, "Use app open on phone", cutting out a
 //! picture) can be undone without each one knowing about the history.
 
 use adb_mirror::automation::Automation;

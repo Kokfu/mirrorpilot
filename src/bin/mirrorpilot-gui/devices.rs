@@ -1490,6 +1490,35 @@ fn copy_secret(ctx: &egui::Context, text: &str) -> bool {
     true
 }
 
+/// The toast after starting mirroring: what started, and only the counts that aren't zero,
+/// such as "Mirroring 3 phones" or "Mirroring 2 phones, 1 already running, 1 failed".
+pub(super) fn mirror_start_summary(started: usize, running: usize, failed: usize, h264: usize) -> String {
+    let phones = |n: usize| if n == 1 { "1 phone".to_string() } else { format!("{n} phones") };
+    let mut parts = Vec::new();
+    if started > 0 {
+        parts.push(format!("Mirroring {}", phones(started)));
+    }
+    if running > 0 {
+        parts.push(if parts.is_empty() {
+            format!("{} already mirroring", phones(running))
+        } else {
+            format!("{running} already running")
+        });
+    }
+    if failed > 0 {
+        parts.push(if parts.is_empty() {
+            format!("Couldn't start {}", phones(failed))
+        } else {
+            format!("{failed} failed")
+        });
+    }
+    let mut text = if parts.is_empty() { "No phones to mirror".to_string() } else { parts.join(", ") };
+    if h264 > 0 {
+        text.push_str(&format!(" ({h264} switched to H.264: no H.265 on the phone)"));
+    }
+    text
+}
+
 #[cfg(windows)]
 mod secret_clipboard {
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
@@ -1657,5 +1686,25 @@ mod secret_clipboard {
                 put(CF_UNICODETEXT, &utf16_bytes(&b));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mirror_start_summary;
+
+    #[test]
+    fn mirror_toast_names_only_what_happened() {
+        assert_eq!(mirror_start_summary(3, 0, 0, 0), "Mirroring 3 phones");
+        assert_eq!(mirror_start_summary(1, 0, 0, 0), "Mirroring 1 phone");
+        assert_eq!(mirror_start_summary(2, 1, 1, 0), "Mirroring 2 phones, 1 already running, 1 failed");
+        assert_eq!(mirror_start_summary(0, 2, 0, 0), "2 phones already mirroring");
+        assert_eq!(mirror_start_summary(0, 0, 1, 0), "Couldn't start 1 phone");
+        assert_eq!(mirror_start_summary(0, 1, 2, 0), "1 phone already mirroring, 2 failed");
+        assert_eq!(mirror_start_summary(0, 0, 0, 0), "No phones to mirror");
+        assert_eq!(
+            mirror_start_summary(2, 0, 0, 1),
+            "Mirroring 2 phones (1 switched to H.264: no H.265 on the phone)"
+        );
     }
 }

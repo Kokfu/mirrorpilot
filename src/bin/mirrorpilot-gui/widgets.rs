@@ -26,6 +26,7 @@ pub struct Btn<'a> {
     small: bool,
     enabled: bool,
     min_width: f32,
+    menu: bool,
 }
 
 impl<'a> Btn<'a> {
@@ -37,6 +38,7 @@ impl<'a> Btn<'a> {
             small: false,
             enabled: true,
             min_width: 0.0,
+            menu: false,
         }
     }
     pub fn primary(text: &'a str) -> Self {
@@ -55,6 +57,11 @@ impl<'a> Btn<'a> {
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+    /// A small down chevron after the text, for a button that opens a menu.
+    pub fn menu(mut self) -> Self {
+        self.menu = true;
         self
     }
     pub fn min_width(mut self, w: f32) -> Self {
@@ -76,6 +83,9 @@ impl<'a> Btn<'a> {
         }
         if self.text.is_empty() {
             w = h;
+        }
+        if self.menu {
+            w += CHEVRON_GAP + CHEVRON_W;
         }
         let w = w.max(self.min_width);
         let sense = if self.enabled {
@@ -119,7 +129,8 @@ impl<'a> Btn<'a> {
                 + self
                     .icon
                     .map(|_| icon_sz + if self.text.is_empty() { 0.0 } else { 6.0 })
-                    .unwrap_or(0.0);
+                    .unwrap_or(0.0)
+                + if self.menu { CHEVRON_GAP + CHEVRON_W } else { 0.0 };
             let mut x = rect.center().x - content_w / 2.0;
             if let Some(icon) = self.icon {
                 let r = Rect::from_center_size(
@@ -133,11 +144,25 @@ impl<'a> Btn<'a> {
                 icons::paint(painter, r, icon, icon_color);
                 x += icon_sz + 6.0;
             }
+            let text_w = galley.size().x;
             painter.galley(
                 egui::pos2(x, rect.center().y - galley.size().y / 2.0),
                 galley,
                 fg,
             );
+            if self.menu {
+                let cx = x + text_w + CHEVRON_GAP + CHEVRON_W / 2.0;
+                let cy = rect.center().y + 1.0;
+                let (hw, hh) = (CHEVRON_W / 2.0, CHEVRON_W / 4.0);
+                painter.add(egui::epaint::PathShape::line(
+                    vec![
+                        egui::pos2(cx - hw, cy - hh),
+                        egui::pos2(cx, cy + hh),
+                        egui::pos2(cx + hw, cy - hh),
+                    ],
+                    Stroke::new(1.5_f32, fg),
+                ));
+            }
             if resp.has_focus() {
                 painter.rect_stroke(
                     rect.expand(2.0),
@@ -154,6 +179,10 @@ impl<'a> Btn<'a> {
         }
     }
 }
+
+/// Width of a menu button's chevron, and the space before it.
+const CHEVRON_W: f32 = 8.0;
+const CHEVRON_GAP: f32 = 6.0;
 
 fn brighten(c: Color32, d: i16) -> Color32 {
     let f = |v: u8| (v as i16 + d).clamp(0, 255) as u8;

@@ -327,7 +327,7 @@ Add `--serial <serial>` (repeatable) to target specific phones; without it, comm
     "completed": true,
     "logs": [
       { "detail": "OK on 1/1 device(s)", "loop_index": 1, "ok": true, "step_index": 0,
-        "step_summary": "Wake & Unlock (using each phone's saved Note/PIN)" },
+        "step_summary": "Unlock (using each phone's saved Note/PIN)" },
       { "detail": "OK on 1/1 device(s)", "loop_index": 1, "ok": true, "step_index": 1,
         "step_summary": "Press HOME" }
     ],

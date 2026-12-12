@@ -238,26 +238,26 @@ fn default_swipe_ms() -> u32 {
 impl AutomationStep {
     pub fn kind_label(&self) -> &'static str {
         match self {
-            AutomationStep::Unlock { .. } => "Wake & Unlock",
-            AutomationStep::OpenUrl { .. } => "Open Website",
-            AutomationStep::LaunchApp { .. } => "Open App / Game",
-            AutomationStep::TapText { .. } => "Tap by Text",
-            AutomationStep::IfTextTap { .. } => "If Text -> Tap",
-            AutomationStep::WaitText { .. } => "Wait for Text",
-            AutomationStep::Scroll { .. } => "Scroll / Page",
-            AutomationStep::TapPos { .. } => "Tap Screen %",
-            AutomationStep::SwipePos { .. } => "Swipe Screen %",
-            AutomationStep::TypeText { .. } => "Type Text",
-            AutomationStep::PressKey { .. } => "Press Button",
-            AutomationStep::Wait { .. } => "Wait / Pause",
-            AutomationStep::Screenshot => "Take Screenshot",
-            AutomationStep::TapImage { .. } => "Tap Picture",
-            AutomationStep::WatchImage { .. } => "Watch Picture (fast)",
-            AutomationStep::IfImage { .. } => "If Picture Shown",
-            AutomationStep::IfText { .. } => "If Text Shown",
+            AutomationStep::Unlock { .. } => "Unlock",
+            AutomationStep::OpenUrl { .. } => "Website",
+            AutomationStep::LaunchApp { .. } => "App or game",
+            AutomationStep::TapText { .. } => "Tap text",
+            AutomationStep::IfTextTap { .. } => "Tap if shown",
+            AutomationStep::WaitText { .. } => "Wait for text",
+            AutomationStep::Scroll { .. } => "Scroll",
+            AutomationStep::TapPos { .. } => "Tap screen",
+            AutomationStep::SwipePos { .. } => "Swipe screen",
+            AutomationStep::TypeText { .. } => "Type",
+            AutomationStep::PressKey { .. } => "Key",
+            AutomationStep::Wait { .. } => "Wait",
+            AutomationStep::Screenshot => "Screenshot",
+            AutomationStep::TapImage { .. } => "Tap picture",
+            AutomationStep::WatchImage { .. } => "Watch picture",
+            AutomationStep::IfImage { .. } => "If picture shown",
+            AutomationStep::IfText { .. } => "If text shown",
             AutomationStep::Else => "Else",
-            AutomationStep::EndIf => "End If",
-            AutomationStep::WaitImageGone { .. } => "Wait Until Picture Gone",
+            AutomationStep::EndIf => "End if",
+            AutomationStep::WaitImageGone { .. } => "Wait until picture gone",
         }
     }
 
@@ -304,9 +304,9 @@ impl AutomationStep {
         match self {
             AutomationStep::Unlock { pin } => {
                 if pin.trim().is_empty() {
-                    "Wake & Unlock (using each phone's saved Note/PIN)".to_string()
+                    "Unlock (using each phone's saved Note/PIN)".to_string()
                 } else {
-                    "Wake & Unlock (custom PIN)".to_string()
+                    "Unlock (custom PIN)".to_string()
                 }
             }
             AutomationStep::OpenUrl { url, browser } => {
@@ -318,16 +318,16 @@ impl AutomationStep {
             }
             AutomationStep::LaunchApp { package } => format!("Launch {package}"),
             AutomationStep::TapText { query, .. } => format!("Tap '{query}'"),
-            AutomationStep::IfTextTap { query, .. } => format!("If '{query}' visible -> Tap"),
+            AutomationStep::IfTextTap { query, .. } => format!("Tap '{query}' if shown"),
             AutomationStep::WaitText {
                 query,
                 timeout_secs,
             } => format!("Wait for '{query}' (max {timeout_secs}s)"),
             AutomationStep::Scroll { direction } => match direction.as_str() {
-                "up" => "Scroll Down (feed)".to_string(),
-                "down" => "Scroll Up (feed)".to_string(),
-                "left" => "Next Page (→)".to_string(),
-                "right" => "Previous Page (←)".to_string(),
+                "up" => "Scroll down (feed)".to_string(),
+                "down" => "Scroll up (feed)".to_string(),
+                "left" => "Next page (→)".to_string(),
+                "right" => "Previous page (←)".to_string(),
                 other => format!("Scroll {other}"),
             },
             AutomationStep::TapPos { nx, ny } => {
@@ -355,7 +355,7 @@ impl AutomationStep {
                     format!("Wait {ms}ms")
                 }
             }
-            AutomationStep::Screenshot => "Take Screenshot on all devices".to_string(),
+            AutomationStep::Screenshot => "Screenshot on every phone".to_string(),
             AutomationStep::TapImage {
                 image,
                 timeout_secs,
@@ -2312,7 +2312,7 @@ mod tests {
         let p = problems(&a);
         assert_eq!(p.len(), 6, "{p:?}");
         assert!(p[0].contains("name"), "{p:?}");
-        assert!(p[1].starts_with("Step 2 (Tap Picture)") && p[1].contains("picture"), "{p:?}");
+        assert!(p[1].starts_with("Step 2 (Tap picture)") && p[1].contains("picture"), "{p:?}");
         assert!(p[2].starts_with("Step 3"), "{p:?}");
         assert!(p[3].starts_with("Step 4") && p[3].contains("text"), "{p:?}");
         assert!(p[5].starts_with("Step 6") && p[5].contains("web address"), "{p:?}");
@@ -2594,7 +2594,7 @@ mod tests {
         let p = problems(&a);
         assert_eq!(p.len(), 4, "{p:?}");
         assert!(p[0].starts_with("Step 1 (Else)"), "{p:?}");
-        assert!(p[3].starts_with("Step 7 (If Text Shown)"), "{p:?}");
+        assert!(p[3].starts_with("Step 7 (If text shown)"), "{p:?}");
 
         let mut fake = Fake::default();
         let report = run_fake(&mut fake, steps, &["A"], 1);
@@ -2637,6 +2637,58 @@ mod tests {
             AutomationStep::EndIf, // unmatched: stays at the left
         ];
         assert_eq!(block_depths(&steps), vec![0, 0, 1, 1, 2, 1, 2, 1, 0, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn step_names_are_the_add_buttons_words_in_sentence_case() {
+        let s = String::new;
+        let every = [
+            (AutomationStep::Unlock { pin: s() }, "Unlock"),
+            (AutomationStep::OpenUrl { url: s(), browser: s() }, "Website"),
+            (AutomationStep::LaunchApp { package: s() }, "App or game"),
+            (AutomationStep::TapText { query: s(), exact: false }, "Tap text"),
+            (AutomationStep::IfTextTap { query: "Skip".into(), exact: false }, "Tap if shown"),
+            (AutomationStep::WaitText { query: s(), timeout_secs: 1 }, "Wait for text"),
+            (AutomationStep::Scroll { direction: "up".into() }, "Scroll"),
+            (AutomationStep::TapPos { nx: 0.5, ny: 0.5 }, "Tap screen"),
+            (
+                AutomationStep::SwipePos { nx1: 0.0, ny1: 0.0, nx2: 1.0, ny2: 1.0, duration_ms: 1 },
+                "Swipe screen",
+            ),
+            (AutomationStep::TypeText { text: s() }, "Type"),
+            (AutomationStep::PressKey { keycode: s() }, "Key"),
+            (AutomationStep::Wait { ms: 1 }, "Wait"),
+            (AutomationStep::Screenshot, "Screenshot"),
+            (
+                AutomationStep::TapImage { image: s(), timeout_secs: 1, optional: false, matching: Default::default() },
+                "Tap picture",
+            ),
+            (
+                AutomationStep::WatchImage {
+                    image: s(),
+                    timeout_secs: 1,
+                    optional: false,
+                    keep_tapping: false,
+                    matching: Default::default(),
+                },
+                "Watch picture",
+            ),
+            (AutomationStep::IfImage { image: s(), wait_secs: 1 }, "If picture shown"),
+            (AutomationStep::IfText { query: s(), exact: false, wait_secs: 1 }, "If text shown"),
+            (AutomationStep::Else, "Else"),
+            (AutomationStep::EndIf, "End if"),
+            (AutomationStep::WaitImageGone { image: s(), timeout_secs: 1, optional: false }, "Wait until picture gone"),
+        ];
+        for (step, name) in &every {
+            assert_eq!(step.kind_label(), *name);
+            assert!(!name.chars().skip(1).any(|c| c.is_uppercase()), "{name}");
+            let summary = step.summary();
+            assert!(!summary.contains("->") && !summary.contains("Wake &"), "{summary}");
+        }
+        assert_eq!(every[0].0.summary(), "Unlock (using each phone's saved Note/PIN)");
+        assert_eq!(every[4].0.summary(), "Tap 'Skip' if shown");
+        assert_eq!(every[6].0.summary(), "Scroll down (feed)");
+        assert_eq!(every[12].0.summary(), "Screenshot on every phone");
     }
 
     #[test]
