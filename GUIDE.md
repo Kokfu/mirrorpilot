@@ -238,6 +238,7 @@ To act on the phone's own screen while its mirror shows a second screen, pick **
 mirrorpilot doctor --json   # exits 1 if adb or scrcpy is missing; also warns about an old scrcpy, set-aside files and a data folder it cannot write to
 mirrorpilot doctor --report # the shareable report from Settings › Diagnostics (serials, names, Wi-Fi addresses replaced)
 mirrorpilot update-check --json   # asks GitHub for the latest MirrorPilot and scrcpy versions; never downloads anything
+mirrorpilot update                # downloads, checks and installs the latest MirrorPilot over this install
 mirrorpilot list --json
 mirrorpilot status --json
 
@@ -371,9 +372,23 @@ On the command line, `mirrorpilot start <serial>` waits until the first picture 
 - **Crash reports** (`logs\crash-<date>-<time>.txt`): written when something inside MirrorPilot fails (a "panic"): the version, Windows version, which part failed and where in the code. On the next start the app says **MirrorPilot closed unexpectedly last time**, once, with **`Open report`**, **`Copy report`** and **`Dismiss`**. If the failure was in background work (a button that talks to the phones, or an automation run), the app keeps running instead: you get a "Something went wrong" message, the automation stops, and a report is saved.
 - **Settings › Diagnostics**: **`Copy report`** copies the MirrorPilot, adb, scrcpy and Windows versions, the data folder, the setup recommendations, how many phones are connected and saved, and the last 50 app-log lines. Phone serials, names and Wi-Fi addresses are replaced with "phone 1", "address 1", and your user folders with `%LOCALAPPDATA%` / `%USERPROFILE%`; notes, PINs and settings are left out. **`Open logs folder`** opens `logs`. The same report from the command line: `mirrorpilot doctor --report`.
 
-### Update check
+### Update check and Update now
 
-**Settings › Updates › Check for updates once a day** is off by default. When on, MirrorPilot asks GitHub (`api.github.com`) at most once a day, while the app is open, for the latest MirrorPilot and scrcpy release numbers, using Windows' own `curl.exe`. The request carries only a fixed `User-Agent: MirrorPilot-update-check` header: nothing about you, this PC or your phones. **`Check now`** asks right away. A newer version shows **`Open download page`** (only github.com release pages are opened); nothing is ever downloaded or installed for you. If the check can't run, Settings says why (offline, GitHub asked to wait, no release published yet). `mirrorpilot update-check` runs the same check from the command line.
+**Settings › Updates › Check for updates once a day** is off by default; the first time you open MirrorPilot after its setup guide, it asks you once whether to switch it on. When on, MirrorPilot asks GitHub (`api.github.com`) at most once a day, while the app is open, for the latest MirrorPilot and scrcpy release numbers, using Windows' own `curl.exe`. The request carries only a fixed `User-Agent: MirrorPilot-update-check` header: nothing about you, this PC or your phones. **`Check now`** asks right away. If the check can't run, Settings says why (offline, GitHub asked to wait, no release published yet). `mirrorpilot update-check` runs the same check from the command line.
+
+A newer MirrorPilot shows **`Update now`** (in Settings and in the toast the daily check shows) and **`What's new`**. **Update now**:
+
+1. downloads the release's `mirrorpilot-vX.Y.Z-windows-x64.zip` and its `.sha256`, only from `github.com/Kokfu/mirrorpilot/releases/download/`;
+2. installs nothing unless the zip matches that SHA-256, holds a complete release and its `mirrorpilot.exe` reports the expected version;
+3. runs the `install.ps1` inside with `-Update`. Programs that are running (the app, `mirrorpilot mcp` started by an AI app, a terminal command) are renamed to `<name>.old-<time>` and the new files put in their place, so nothing has to be closed and mirrors keep running. Shortcuts, `PATH` and the Settings › Apps entry are refreshed; a Desktop shortcut you deleted isn't added back.
+
+Then **`Restart now`** opens the new version; phone windows stay open. AI apps keep using the old `mirrorpilot mcp` until they restart it. The `.old-` files are deleted on the next start (or the next update). `mirrorpilot update` (`--json` for scripts) does the same from the command line.
+
+Update now works for MirrorPilot installed with `install.ps1`. Installed with WinGet, use `winget upgrade Kokfu.MirrorPilot`; run from an unzipped folder, use the new zip. For 0.9.0 and older, which have no Update now, paste this into PowerShell once (it finds your install, or installs MirrorPilot if it isn't there; `-Force` reinstalls, `-InstallDir` picks the folder when run as a file):
+
+```powershell
+irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex
+```
 
 ### If a settings or automations file can't be read
 

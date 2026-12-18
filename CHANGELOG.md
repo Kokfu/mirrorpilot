@@ -6,10 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Updating from 0.9.0 or older
+- Paste this into PowerShell once: `irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex`. It downloads the latest release from GitHub, checks it against its published SHA-256 and runs its `install.ps1`. From this version on, **Update now** does that from inside the app.
+
 ### Before you update
 - **Going back to 0.9 later?** 0.9 reads automations with the new **screenshot** choice but ignores it (its text steps only use Android's screen text), and drops it if it saves them.
 
 ### Added
+- **Update now.** When a newer MirrorPilot is out, **Settings › Updates** and the daily check's toast offer **Update now**: it downloads the release zip from github.com/Kokfu/mirrorpilot/releases, installs nothing unless it matches the SHA-256 published with it, and installs it over this copy while MirrorPilot keeps running (mirrors and AI-app connections included). **Restart now** then opens the new version. `mirrorpilot update` (`--json`) does the same from the command line. Works for MirrorPilot installed with `install.ps1`; WinGet and unzipped copies are told how to update instead.
+- **One-line updater** for any version, also as a first install: `irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex` (`docs/update.ps1`, also attached to each release).
+- **MirrorPilot asks once whether to check for updates.** On the first start after the setup guide, it asks whether to turn on the daily check (still off until you say yes). Settings files get a new `asked_about_updates` key.
+- `install.ps1 -Update` updates an install in place while MirrorPilot is running: programs in use are renamed to `<name>.old-<time>` (deleted on the next start or update), and a Desktop shortcut you deleted isn't added back. `uninstall.ps1` also removes those files.
+- Each release also has `mirrorpilot-windows-x64.zip` (and its `.sha256`), the same zip without the version in its name, so `https://github.com/Kokfu/mirrorpilot/releases/latest/download/mirrorpilot-windows-x64.zip` is always the newest.
 - **Text steps can read a screenshot.** *Tap text*, *Tap if shown*, *Wait for text* and *If text shown* have a new **screenshot** choice: when Android's screen text doesn't have the words (games, Flutter and Canvas apps), MirrorPilot reads them from a screenshot with Windows' own offline text recognition and taps their middle. **Auto** (new steps) reads a screenshot only when Android shows almost no text, so ordinary apps cost nothing extra; **Always** reads one whenever the text isn't found; **Never** is how text steps worked before. Steps saved before keep **Never**. Nothing is downloaded or sent anywhere. Taps found this way say *(read from a screenshot)*.
 - It reads in the language of the words you look for (English, Chinese, Japanese or Korean when Windows has that recognition language; otherwise your Windows language). A language Windows can't read yet can be added in **Settings › Time & language › Language & region**.
 - `broadcast click-text` and `broadcast wait-text` take `--read-screenshot auto|always|never` (default `auto`), and the MCP tool `tap_text` takes `read_screenshot` (default `"auto"`).

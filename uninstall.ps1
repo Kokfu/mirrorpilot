@@ -121,6 +121,9 @@ foreach ($f in $Programs) {
     $p = Join-Path $InstallDir $f
     if (Test-Path $p -PathType Leaf) { Remove-Item $p -Force }
 }
+# Old program files an in-place update set aside (*.old-<time>).
+Get-ChildItem -LiteralPath $InstallDir -Filter "*.old-*" -File -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 if (-not (Get-ChildItem $InstallDir -Force -ErrorAction SilentlyContinue)) {
     Remove-Item $InstallDir -Force
 }

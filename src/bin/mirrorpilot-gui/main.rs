@@ -175,6 +175,8 @@ struct Toast {
     created: Instant,
     /// Buttons for a mirror failure (its fix and Open log).
     action: Option<mirror_failures::ToastAction>,
+    /// Buttons for an update (Update now, Restart now); such a toast stays until closed.
+    update: Option<diagnostics::UpdateToast>,
 }
 
 struct MirrorApp {
@@ -923,6 +925,7 @@ impl MirrorApp {
             message,
             created: Instant::now(),
             action: None,
+            update: None,
         });
     }
 
@@ -1544,7 +1547,7 @@ impl eframe::App for MirrorApp {
         ctx.request_repaint_after(Duration::from_millis(600));
 
         if let Some(ref t) = self.toast {
-            if t.ok && t.created.elapsed() >= Duration::from_secs(6) {
+            if t.ok && t.update.is_none() && t.created.elapsed() >= Duration::from_secs(6) {
                 self.toast = None;
             }
         }
@@ -1673,11 +1676,17 @@ fn make_app_icon() -> egui::IconData {
 
 fn main() -> eframe::Result<()> {
     adb_mirror::applog::install_panic_hook(brand::GUI_NAME);
+    // Restarted by Update now: let the old window close first (only one may run).
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = adb_mirror::updates::after_update_pid(&args) {
+        adb_mirror::updates::wait_for_exit(pid, 20_000);
+    }
     if !acquire_single_instance_or_focus() {
         return Ok(());
     }
     // Record "agents paused" for a brand-new profile before anything else writes state.
     let _ = agent_pause_state();
+    diagnostics::clean_up_after_update();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(brand::PRODUCT_NAME)

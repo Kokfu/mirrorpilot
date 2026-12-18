@@ -72,7 +72,15 @@ Expand-Archive $zip -DestinationPath .\mirrorpilot
 powershell -ExecutionPolicy Bypass -File .\mirrorpilot\install.ps1
 ```
 
-`install.ps1` (or right-click → **Run with PowerShell**) copies the programs to `%LOCALAPPDATA%\Programs\MirrorPilot`, adds Start menu and Desktop shortcuts, puts `mirrorpilot` on your user `PATH` and adds an entry under **Settings › Apps**. No admin rights. Run it again to upgrade.
+`install.ps1` (or right-click → **Run with PowerShell**) copies the programs to `%LOCALAPPDATA%\Programs\MirrorPilot`, adds Start menu and Desktop shortcuts, puts `mirrorpilot` on your user `PATH` and adds an entry under **Settings › Apps**. No admin rights.
+
+**Updating.** Click **Update now** in **Settings › Updates** (or run `mirrorpilot update`): MirrorPilot downloads the new release from GitHub, checks it against its published SHA-256 and installs it over itself. It can stay open while it does, mirrors and AI-app connections included; restart it to use the new version. On 0.9.0 or older, which don't have the button yet, paste this into PowerShell once instead (it also installs MirrorPilot if you don't have it):
+
+```powershell
+irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex
+```
+
+Your phones, names, PINs and automations are kept either way. Running the new `install.ps1` by hand still works too.
 
 **Option B: portable.** Extract the zip anywhere and double-click `mirrorpilot-gui.exe`. Nothing is installed; your data still goes to `%LOCALAPPDATA%\adb-mirror`.
 
@@ -241,7 +249,7 @@ A switch your scrcpy is too old for is left out (the mirror still opens), and Se
 | Task | Command |
 | :-- | :-- |
 | Check the setup (exits 1 if adb or scrcpy is missing) | `mirrorpilot doctor --json` |
-| Report for a bug report / newer version out? | `mirrorpilot doctor --report`, `mirrorpilot update-check --json` |
+| Report for a bug report / newer version out? / install it | `mirrorpilot doctor --report`, `mirrorpilot update-check --json`, `mirrorpilot update` |
 | List phones / full status | `mirrorpilot list --json`, `mirrorpilot status --json` |
 | Mirror all phones, record each to MP4 | `mirrorpilot start --all --record session.mp4 --json` |
 | Camera, second screen, H.265 for this start only | `mirrorpilot start <serial> --show screen\|second-screen\|camera`, `--camera-facing front\|back`, `--display-size 1920x1080`, `--h265`/`--no-h265`, `--lock-on-close`/`--no-lock-on-close` |
@@ -616,7 +624,7 @@ Not through MirrorPilot: while paused, every action is refused, and when allowed
 
 <details><summary><b>Is my data sent anywhere? Do I need to root the phone?</b></summary>
 
-No and no. There is no account and no telemetry; MirrorPilot only talks to your phones through `adb` on your PC. The one exception is the optional update check (Settings › Updates, off by default): it only asks GitHub for the latest MirrorPilot and scrcpy version numbers and sends nothing about you or your phones. Logs and crash reports stay in the data folder unless you copy them yourself. USB debugging is enough, and scrcpy leaves nothing installed on the phone.
+No and no. There is no account and no telemetry; MirrorPilot only talks to your phones through `adb` on your PC. The one exception is the optional update check (Settings › Updates, off by default; the app asks you once): it only asks GitHub for the latest MirrorPilot and scrcpy version numbers and sends nothing about you or your phones. A new version is only downloaded when you click **Update now**. Logs and crash reports stay in the data folder unless you copy them yourself. USB debugging is enough, and scrcpy leaves nothing installed on the phone.
 </details>
 
 ---
