@@ -14,10 +14,17 @@
 # "ADB Mirror" shortcuts and PATH entry) are replaced by the new install; nothing else in the
 # folder is changed. The `adb-mirror` and `adb-mirror-gui` commands keep working: they are
 # installed next to MirrorPilot and start it with the same arguments.
+#
+# -Update is what MirrorPilot's own "Update now" and update.ps1 use: MirrorPilot may stay
+# open (mirrors keep running). Program files in use are moved aside as *.old-<time> and the
+# new ones put in their place; a restart starts the new version, and the next update removes
+# the old files. A Desktop shortcut is only refreshed, never added back once removed.
 [CmdletBinding()]
 param(
     [string] $InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\MirrorPilot"),
     [switch] $NoDesktopShortcut,
+    # Update an install in place, also while MirrorPilot is running (see above).
+    [switch] $Update,
     # Leaves files from an ADB Mirror 0.7 install in place.
     [switch] $KeepLegacyProgramFiles,
     # For testing and packaging: where the old install, shortcuts and Start menu live.
@@ -75,14 +82,34 @@ if ($InstallDir.TrimEnd('\') -ieq $LegacyDir.TrimEnd('\')) {
     throw "Install folder must not be the data folder ($LegacyDir)."
 }
 
-if (Test-ProgramRunning @($InstallDir, $LegacyDir)) {
+if (-not $Update -and (Test-ProgramRunning @($InstallDir, $LegacyDir))) {
     throw "MirrorPilot (or ADB Mirror) is running. Close its window, and any 'mirrorpilot mcp' / 'adb-mirror mcp' session in your AI app, then run the installer again."
 }
+if ([IO.Path]::GetFullPath($SourceDir).TrimEnd('\') -ieq $InstallDir.TrimEnd('\')) {
+    throw "Run install.ps1 from the extracted release zip, not from the install folder."
+}
 
-# 1. Program files.
+# 1. Program files. Old files set aside by an earlier update go first (ones still in use
+#    stay until the next time).
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+Get-ChildItem -LiteralPath $InstallDir -Filter "*.old-*" -File -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+$stamp = Get-Date -Format "yyyyMMddHHmmss"
 foreach ($f in $Programs) {
-    Copy-Item (Join-Path $SourceDir $f) (Join-Path $InstallDir $f) -Force
+    $dest = Join-Path $InstallDir $f
+    $aside = $null
+    if ($Update -and (Test-Path -LiteralPath $dest)) {
+        # A running program can't be overwritten but can be renamed.
+        $aside = "$dest.old-$stamp"
+        Move-Item -LiteralPath $dest -Destination $aside -Force
+    }
+    try {
+        Copy-Item (Join-Path $SourceDir $f) $dest -Force
+    } catch {
+        if ($aside) { Move-Item -LiteralPath $aside -Destination $dest -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+    if ($aside) { Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue }
 }
 $uninstallSrc = Join-Path $PSScriptRoot "uninstall.ps1"
 if (Test-Path $uninstallSrc) {
@@ -94,7 +121,8 @@ Write-Host "Installed MirrorPilot to: $InstallDir"
 $Gui = Join-Path $InstallDir "mirrorpilot-gui.exe"
 $shell = New-Object -ComObject WScript.Shell
 $targets = @($StartMenuDir)
-if (-not $NoDesktopShortcut) { $targets += $DesktopDir }
+$desktopLnk = Join-Path $DesktopDir "MirrorPilot.lnk"
+if (-not $NoDesktopShortcut -and (-not $Update -or (Test-Path $desktopLnk))) { $targets += $DesktopDir }
 foreach ($dir in $targets) {
     if (-not (Test-Path $dir)) { continue }
     $lnk = Join-Path $dir "MirrorPilot.lnk"

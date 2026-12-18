@@ -207,6 +207,11 @@ enum Commands {
     /// never downloads anything)
     UpdateCheck,
 
+    /// Download and install the latest MirrorPilot over this install (checked against its
+    /// published SHA-256). MirrorPilot and its mirrors can stay open; restart it, and any AI
+    /// app using `mirrorpilot mcp`, to use the new version
+    Update,
+
     /// Dump clickable/labeled Android UI elements with bounds & center coordinates
     UiTree {
         /// Device serial (optional if only 1 online device)
@@ -1528,6 +1533,42 @@ fn run() -> ExitCode {
             }
         }
 
+        Commands::Update => {
+            let mut progress = |line: &str| {
+                if !cli.json {
+                    println!("{line}");
+                }
+            };
+            match adb_mirror::updates::update_now(&mut progress) {
+                Ok(outcome) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            pretty(json!({ "ok": true, "update": outcome })).unwrap()
+                        );
+                    } else {
+                        match &outcome {
+                            adb_mirror::updates::UpdateOutcome::UpToDate { installed } => {
+                                println!("{} {installed}: you're up to date.", brand::PRODUCT_NAME)
+                            }
+                            adb_mirror::updates::UpdateOutcome::Installed {
+                                version, url, ..
+                            } => {
+                                println!("{} {version} is installed.", brand::PRODUCT_NAME);
+                                println!(
+                                    "Restart {0}, and any AI app using `mirrorpilot mcp`, to use it.",
+                                    brand::PRODUCT_NAME
+                                );
+                                println!("What's new: {url}");
+                            }
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => print_err(cli.json, &format!("Couldn't update: {e}")),
+            }
+        }
+
         Commands::Doctor { report: false } => {
             let report = run_doctor();
             if cli.json {
@@ -2018,6 +2059,10 @@ mod tests {
         assert!(matches!(
             parse(&["mirrorpilot", "update-check", "--json"]),
             Some(Commands::UpdateCheck)
+        ));
+        assert!(matches!(
+            parse(&["mirrorpilot", "update"]),
+            Some(Commands::Update)
         ));
     }
 

@@ -172,6 +172,9 @@ pub struct MirrorOptions {
     /// When the daily update check last ran (Unix seconds, 0 = never).
     #[serde(default)]
     pub last_update_check: u64,
+    /// The app has asked once whether to switch the daily update check on.
+    #[serde(default)]
+    pub asked_about_updates: bool,
     /// Saved notes that couldn't be decrypted on this Windows account, kept as stored so a
     /// save doesn't drop them. Not shown and not used for unlocking.
     #[serde(skip)]
@@ -525,6 +528,7 @@ impl Default for MirrorOptions {
             dismissed_set_aside: Vec::new(),
             check_updates: false,
             last_update_check: 0,
+            asked_about_updates: false,
             locked_notes: HashMap::new(),
         }
     }

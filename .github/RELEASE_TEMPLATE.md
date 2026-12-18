@@ -16,7 +16,7 @@ Get the checksum with:  (Get-FileHash .\mirrorpilot-v{{VERSION}}-windows-x64.zip
 2. Download **`mirrorpilot-v{{VERSION}}-windows-x64.zip`** below, unzip it, and run **`install.ps1`** (right-click → Run with PowerShell). Or just double-click `mirrorpilot-gui.exe` to run it without installing.
 3. Follow the setup guide in the app to connect your first phone.
 
-Already installed? Run the new `install.ps1`; your phones, names, PINs and automations are kept.
+Already installed? Click **Update now** in Settings › Updates (MirrorPilot can stay open). On 0.9.0 or older, paste this into PowerShell once: `irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex`. Your phones, names, PINs and automations are kept.
 
 ## What's new
 
