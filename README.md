@@ -66,7 +66,7 @@ scrcpy 2.0 or newer is recommended; camera needs 2.2+, the second screen 3.0+. A
 **Option A: installer script (recommended).** Download `mirrorpilot-vX.Y.Z-windows-x64.zip` and its `.sha256` from the [latest release](https://github.com/Kokfu/mirrorpilot/releases/latest), check the download and extract it:
 
 ```powershell
-$zip = ".\mirrorpilot-v0.9.0-windows-x64.zip"
+$zip = ".\mirrorpilot-v0.10.0-windows-x64.zip"
 (Get-FileHash $zip -Algorithm SHA256).Hash -eq (Get-Content "$zip.sha256").Trim()   # must print True
 Expand-Archive $zip -DestinationPath .\mirrorpilot
 powershell -ExecutionPolicy Bypass -File .\mirrorpilot\install.ps1
@@ -637,7 +637,7 @@ All four tools below use scrcpy to show and control the phone; MirrorPilot adds 
 | :-- | :-: | :-: | :-: | :-: |
 | Runs on | Windows x64 | Windows, macOS, Linux | Windows, macOS, Linux | Windows, macOS, Linux |
 | Built with | Rust (native) | C / SDL | C++ / Qt | Electron |
-| Windows download (per GitHub Releases API) | 3.7 MiB + scrcpy | 10.7 MiB (v5.0.1) | 30.9 MiB (v4.2.1) | 116–162 MiB (v3.3.1) |
+| Windows download (per GitHub Releases API) | 3.8 MiB + scrcpy | 10.7 MiB (v5.0.1) | 30.9 MiB (v4.2.1) | 116–162 MiB (v3.3.1) |
 | Group control | Yes | No | Yes | Yes |
 | Game key mapping | Yes (tap, hold, swipe, direction pad, turbo) | No | Yes | Yes |
 | No-code automations | Yes (steps, recorder, schedule) | No | No | Yes (visual workflows) |

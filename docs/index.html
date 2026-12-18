@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MirrorPilot: see, control and automate your Android phones from Windows</title>
-<meta name="description" content="MirrorPilot is a small, free Windows app that mirrors, controls and automates one Android phone or many. Built on scrcpy, with a supervised MCP server for AI agents. 3.7 MiB download, MIT licence.">
+<meta name="description" content="MirrorPilot is a small, free Windows app that mirrors, controls and automates one Android phone or many. Built on scrcpy, with a supervised MCP server for AI agents. 3.8 MiB download, MIT licence.">
 <meta property="og:title" content="MirrorPilot: your Android phones, controlled from Windows">
 <meta property="og:description" content="Mirror and control one phone or many, tap all of them at once, run no-code automations, and let AI agents help while you stay in charge.">
 <meta property="og:image" content="https://kokfu.github.io/mirrorpilot/assets/social-preview.png">
@@ -717,7 +717,7 @@ footer p + p { margin-top: 8px; }
         </figure>
 
         <aside class="tile" id="get" aria-labelledby="get-title">
-          <h2 id="get-title">Get MirrorPilot <span>0.9.0</span></h2>
+          <h2 id="get-title">Get MirrorPilot <span>0.10.0</span></h2>
           <ol>
             <li>
               <strong>Download the zip</strong>
@@ -725,11 +725,11 @@ footer p + p { margin-top: 8px; }
                 <p>On a phone? MirrorPilot runs on a Windows PC, so open this page there to download it.</p>
                 <button class="share" type="button" hidden>Send this page to my PC</button>
               </div>
-              <a class="dl" href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip">
+              <a class="dl" href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.10.0/mirrorpilot-v0.10.0-windows-x64.zip">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
                 Download for Windows
               </a>
-              <p>3.7 MiB · Windows 10 or 11, 64-bit</p>
+              <p>3.8 MiB · Windows 10 or 11, 64-bit</p>
             </li>
             <li>
               <strong>Unzip it</strong>
@@ -742,7 +742,7 @@ footer p + p { margin-top: 8px; }
             </li>
           </ol>
           <div class="alt">
-            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes</a> <a href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip.sha256">Checksum (.sha256)</a> <a href="#need">System requirements</a> <a href="#connect">AI app setup</a></p>
+            <p><a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.10.0">Release notes</a> <a href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.10.0/mirrorpilot-v0.10.0-windows-x64.zip.sha256">Checksum (.sha256)</a> <a href="#need">System requirements</a> <a href="#connect">AI app setup</a></p>
           </div>
         </aside>
       </div>
@@ -1044,7 +1044,7 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
           <tbody>
             <tr><th scope="row">Runs on</th><td class="us" data-label="MirrorPilot">Windows (x64)</td><td data-label="scrcpy">Windows, macOS, Linux</td><td data-label="QtScrcpy">Windows, macOS, Linux</td><td data-label="Escrcpy">Windows, macOS, Linux</td></tr>
             <tr class="minor"><th scope="row">Built with</th><td class="us" data-label="MirrorPilot">Rust, native</td><td data-label="scrcpy">C / SDL</td><td data-label="QtScrcpy">C++ / Qt</td><td data-label="Escrcpy">Electron</td></tr>
-            <tr><th scope="row">Windows download</th><td class="us" data-label="MirrorPilot">3.7 MiB, plus scrcpy</td><td data-label="scrcpy">10.7 MiB</td><td data-label="QtScrcpy">30.9 MiB</td><td data-label="Escrcpy">116–162 MiB</td></tr>
+            <tr><th scope="row">Windows download</th><td class="us" data-label="MirrorPilot">3.8 MiB, plus scrcpy</td><td data-label="scrcpy">10.7 MiB</td><td data-label="QtScrcpy">30.9 MiB</td><td data-label="Escrcpy">116–162 MiB</td></tr>
             <tr><th scope="row">Group Control</th><td class="us y" data-label="MirrorPilot">Yes</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
             <tr class="minor"><th scope="row">All phones in one window</th><td class="us y" data-label="MirrorPilot">Yes, or a window each</td><td data-label="scrcpy">No</td><td data-label="QtScrcpy">No</td><td class="y" data-label="Escrcpy">Yes</td></tr>
             <tr class="minor"><th scope="row">Game key mapping</th><td class="us y" data-label="MirrorPilot">Yes: tap, hold, swipe, direction pad, turbo</td><td data-label="scrcpy">No</td><td class="y" data-label="QtScrcpy">Yes</td><td class="y" data-label="Escrcpy">Yes</td></tr>
@@ -1083,9 +1083,9 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
           </div></details>
           <details id="genuine"><summary>How do I know the download is genuine?</summary><div class="a">
             <p>Each release has a <code>.sha256</code> file next to the zip with its SHA-256 checksum. Download both into the same folder and run this in PowerShell there; it must print <b>True</b>:</p>
-            <div class="cmd"><code id="c-hash">$zip = ".\mirrorpilot-v0.9.0-windows-x64.zip"
+            <div class="cmd"><code id="c-hash">$zip = ".\mirrorpilot-v0.10.0-windows-x64.zip"
 (Get-FileHash $zip).Hash <span class="nw">-eq</span> (Get-Content "$zip.sha256").Trim()</code><button class="copy" type="button" data-copy="c-hash">Copy</button></div>
-            <p>Both files are on the <a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">release page</a>, and the source is all on GitHub. <a href="#get">Back to the download</a></p>
+            <p>Both files are on the <a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.10.0">release page</a>, and the source is all on GitHub. <a href="#get">Back to the download</a></p>
           </div></details>
           <details><summary>Mac or Linux?</summary><p>No, MirrorPilot is Windows-only. scrcpy, QtScrcpy and Escrcpy all run on Mac and Linux.</p></details>
         </div>
@@ -1119,11 +1119,11 @@ args = ["mcp"]</code></pre><button class="copy" type="button" data-copy="s-codex
           <p>Free, for Windows 10 and 11. Unzip it and run <code>mirrorpilot-gui.exe</code>; the setup guide does the rest. If Windows warns you first, choose <strong>More info › Run anyway</strong> (<a href="#smartscreen">why</a>).</p>
         </div>
         <div class="go">
-          <a class="dl" href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.9.0/mirrorpilot-v0.9.0-windows-x64.zip">
+          <a class="dl" href="https://github.com/Kokfu/mirrorpilot/releases/download/v0.10.0/mirrorpilot-v0.10.0-windows-x64.zip">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
             Download for Windows
           </a>
-          <a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.9.0">Release notes and checksum</a>
+          <a href="https://github.com/Kokfu/mirrorpilot/releases/tag/v0.10.0">Release notes and checksum</a>
         </div>
       </div>
     </div>
