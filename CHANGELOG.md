@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-19
+
+### Highlights
+- **Update now**: new versions install from inside MirrorPilot, checked against their published SHA-256, while MirrorPilot and its mirrors keep running. `mirrorpilot update` does the same from the command line.
+- **Text steps read screenshots** when Android's screen text doesn't have the words (games, Flutter and Canvas apps), with Windows' own offline text recognition.
+- **Fixes for redroid and emulators**: apps open where `monkey` won't run, a device without a virtual keyboard keeps its mirror, and AI agents are told when an action worked on no phone.
+
 ### Updating from 0.9.0 or older
 - Paste this into PowerShell once: `irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex`. It downloads the latest release from GitHub, checks it against its published SHA-256 and runs its `install.ps1`. From this version on, **Update now** does that from inside the app.
 
@@ -299,7 +306,8 @@ Also 30 security fixes, mostly around what AI agents may do (see *Security*).
 ### Added
 - Initial native Rust Windows GUI (`adb-mirror-gui.exe`) and structured JSON CLI (`adb-mirror.exe`) for concurrent multi-device `scrcpy` mirroring.
 
-[Unreleased]: https://github.com/Kokfu/mirrorpilot/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Kokfu/mirrorpilot/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.6.0...v0.7.0

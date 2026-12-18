@@ -334,7 +334,7 @@ Add `--serial <serial>` (repeatable) to target specific phones; without it, comm
     "scrcpy_version": "scrcpy 3.3.1 (demo stand-in)",
     "set_aside_files": [],
     "unauthorized_devices": 0,
-    "version": "0.9.0"
+    "version": "0.10.0"
   },
   "ok": true
 }
@@ -500,7 +500,7 @@ Requests (one JSON-RPC message per line on stdin) and the replies, shortened whe
 // → initialize
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"readme-demo","version":"1"}}}
 // ←
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"mirrorpilot","version":"0.9.0"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"mirrorpilot","version":"0.10.0"}}}
 
 // → a "see" tool works while agents are paused
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}
