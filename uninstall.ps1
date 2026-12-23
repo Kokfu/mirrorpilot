@@ -21,7 +21,9 @@ param(
     [string] $DataDir = (Join-Path $env:LOCALAPPDATA "adb-mirror"),
     [string] $WindowStateDir = (Join-Path $env:APPDATA "ADB Mirror"),
     [switch] $NoPathUpdate,
-    [switch] $NoUninstallEntry
+    [switch] $NoUninstallEntry,
+    # For testing: the key under HKEY_CURRENT_USER that holds the user PATH.
+    [string] $EnvironmentKey = "Environment"
 )
 
 $ErrorActionPreference = "Stop"
@@ -100,16 +102,44 @@ foreach ($dir in @($DesktopDir, $StartMenuDir)) {
     }
 }
 
+# The user PATH as stored in the registry (%VARIABLES% not expanded) and its value type.
+# [Environment]::GetEnvironmentVariable expands it, which would write the user's own entries
+# back changed. (install.ps1 has the same two functions.)
+function Get-UserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($EnvironmentKey)
+    $value = ""
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ($key) {
+        try {
+            if ($null -ne $key.GetValue("Path")) {
+                $kind = $key.GetValueKind("Path")
+                if ($kind -ne "ExpandString" -and $kind -ne "String") { throw "Your PATH in the registry isn't text, so it wasn't changed." }
+                $value = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            }
+        } finally { $key.Close() }
+    }
+    return [pscustomobject]@{ Value = [string] $value; Kind = $kind }
+}
+
+function Set-UserPath([string] $Value, [Microsoft.Win32.RegistryValueKind] $Kind) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($EnvironmentKey)
+    try {
+        if ($Value) { $key.SetValue("Path", $Value, $Kind) } else { $key.DeleteValue("Path", $false) }
+    } finally { $key.Close() }
+    # Tell Explorer and other programs that the environment changed. Windows does that when a
+    # user variable is set; removing one that doesn't exist changes nothing else.
+    [Environment]::SetEnvironmentVariable("MIRRORPILOT_PATH_CHANGED", $null, "User")
+}
+
 # 2. PATH entry and Settings > Apps entry.
 if (-not $NoPathUpdate) {
-    $old = [Environment]::GetEnvironmentVariable("Path", "User")
-    if ($old) {
-        $keep = @(($old -split ';') | Where-Object { $_.Trim() -and ($_.Trim().TrimEnd('\') -ine $InstallDir) })
-        $new = $keep -join ';'
-        if ($new -ne $old) {
-            [Environment]::SetEnvironmentVariable("Path", $new, "User")
-            Write-Host "Removed $InstallDir from your PATH."
-        }
+    $old = Get-UserPath
+    $new = @(($old.Value -split ';') | Where-Object {
+        [Environment]::ExpandEnvironmentVariables($_).Trim().TrimEnd('\') -ine $InstallDir
+    }) -join ';'
+    if ($new -cne $old.Value) {
+        Set-UserPath $new $old.Kind
+        Write-Host "Removed $InstallDir from your PATH."
     }
 }
 if (-not $NoUninstallEntry -and (Test-Path $UninstallKey)) {

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **MirrorPilot starts on a PC without the Visual C++ Redistributable.** `mirrorpilot.exe`, `mirrorpilot-gui.exe` and the two `adb-mirror` launchers needed `VCRUNTIME140.dll`, which a clean Windows doesn't have, so they didn't open (exit code 0xC0000135). The C runtime is now built into the programs (`.cargo/config.toml`), and the release build stops if one of them needs a C runtime DLL again (`scripts/Test-ExeImports.ps1`).
+- **Installing and uninstalling leave the rest of your `PATH` as it was.** `install.ps1` and `uninstall.ps1` wrote back your user `PATH` with variables such as `%USERPROFILE%` replaced by their current values, and as plain text (`REG_SZ`). They now add or remove only MirrorPilot's own folders, and keep your other entries and the value's type. A `PATH` an earlier version already changed isn't changed back.
+- **`install.ps1` stops when MirrorPilot can't start on this PC.** It used to say *Done* and leave the version in **Settings › Apps** empty. It now starts the new `mirrorpilot.exe` once before changing anything; if that fails, it says why, installs nothing, keeps the version you have and exits with code 1.
+
 ## [0.10.0] - 2026-12-19
 
 ### Highlights

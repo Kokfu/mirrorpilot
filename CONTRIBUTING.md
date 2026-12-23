@@ -29,6 +29,12 @@ cargo clippy --all-targets -- -D warnings
 # Build optimized release binaries
 cargo build --release
 
+# Check that the release programs need no Visual C++ Redistributable
+powershell -ExecutionPolicy Bypass -File scripts\Test-ExeImports.ps1
+
+# Test install.ps1 and uninstall.ps1 (doesn't touch your PATH or your MirrorPilot install)
+powershell -ExecutionPolicy Bypass -File scripts\Test-InstallScripts.ps1
+
 # Install to %LOCALAPPDATA%\Programs\MirrorPilot\ + Start menu/Desktop shortcuts (data stays in %LOCALAPPDATA%\adb-mirror\)
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -47,6 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `src/bin/mirrorpilot-gui/` | Native `eframe`/`egui` desktop GUI (one module per page; `theme.rs`, `widgets.rs`, `icons.rs` for the look) |
 | `src/bin/legacy_alias/` | `adb-mirror.exe` / `adb-mirror-gui.exe`: tiny launchers that forward to the MirrorPilot programs. **Their output must stay identical to ADB Mirror's**: don't print from them, and keep the `adb-mirror` branch in `parse_cli` / `brand::legacy_invocation()` |
 | `build.rs` | Embeds the app icon (from `mark_raster.rs`) as a Windows resource |
+| `.cargo/config.toml` | Builds the C runtime into the programs, so they need no Visual C++ Redistributable (a `RUSTFLAGS` environment variable replaces it) |
 | `install.ps1`, `uninstall.ps1` | Per-user installer and an uninstaller that keeps user data unless asked |
 
 ## Submitting a Pull Request
