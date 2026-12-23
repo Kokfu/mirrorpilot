@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **MirrorPilot opens in Remote Desktop sessions and on PCs without a graphics driver.** Its window needs OpenGL 2.0, but many Remote Desktop sessions, virtual machines and PCs without their graphics driver only have the OpenGL 1.1 that is part of Windows, so `mirrorpilot-gui.exe` closed at once. It now draws the window with Direct3D 12 there; where OpenGL works, nothing changes. `logs\app.log` says when Direct3D 12 is used.
+- **MirrorPilot says why it can't open its window.** If neither OpenGL nor Direct3D 12 works, a message gives both reasons and what to do, instead of nothing happening.
+
 ## [0.10.1] - 2026-12-23
 
 ### Highlights

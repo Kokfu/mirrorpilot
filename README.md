@@ -607,6 +607,11 @@ Cut out a tighter box around just the button (no changing text or background), f
 Nothing was deleted. Click **Open folder** on the banner: the old file is there as `config.json.unreadable-…` or `automations.json.unreadable-…`. Fix it (or attach it to a bug report) and rename it back while MirrorPilot is closed. For automations, `automations.backup.json` holds the version before your last save.
 </details>
 
+<details><summary><b>Nothing happens when I open MirrorPilot over Remote Desktop.</b></summary>
+
+Up to 0.10.1, the window needs OpenGL 2.0, which many Remote Desktop sessions, virtual machines and PCs without their graphics driver don't have. Newer versions draw it with Direct3D 12 there. On 0.10.1 or older, update (`mirrorpilot update` works without the window) or open MirrorPilot at the PC itself. If no window can be opened at all, MirrorPilot shows a message with the reason: install the graphics driver from the maker of your PC or graphics card.
+</details>
+
 <details><summary><b>MirrorPilot closed unexpectedly, or a button stopped working.</b></summary>
 
 MirrorPilot saves a crash report in the data folder's `logs` folder and shows it once on the next start (**Open report**, **Copy report**). Settings › Diagnostics › **Copy report** copies versions, phone counts and the last 50 lines of `logs\app.log`, with serials, names and Wi-Fi addresses replaced; from the command line, `mirrorpilot doctor --report`. Attach both to a [bug report](https://github.com/Kokfu/mirrorpilot/issues/new/choose).
@@ -738,7 +743,8 @@ flowchart LR
 - **One library, two programs.** `src/lib.rs` (devices, mirroring, settings), `automation.rs`, `imagematch.rs` (picture matching), `sync.rs` (Group Control), `keymap.rs`, `mcp.rs` and `agents.rs` are shared by the GUI (`src/bin/mirrorpilot-gui/`, egui) and the CLI (`src/bin/mirrorpilot.rs`, clap).
 - **No server, no database.** State is a few JSON files; every write is atomic (temp file + rename), and unreadable files are kept aside, never overwritten.
 - **scrcpy does the video.** MirrorPilot starts one scrcpy per phone with the right flags, closes it cleanly (so recordings finish) and reconnects it when the phone drops.
-- Dependencies: `eframe`/`egui`, `clap`, `serde`/`serde_json`, `png` and `windows-sys`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the code map.
+- **The window is drawn with OpenGL**, or with Direct3D 12 (`wgpu`) where Windows only offers OpenGL 1.1, such as many Remote Desktop sessions.
+- Dependencies: `eframe`/`egui`, `wgpu`, `clap`, `serde`/`serde_json`, `png` and `windows-sys`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the code map.
 
 ## Contributing
 

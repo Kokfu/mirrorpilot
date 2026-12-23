@@ -41,6 +41,7 @@ mod pages;
 mod pictures;
 mod pictures_manager;
 mod shell;
+mod startup;
 mod theme;
 mod widgets;
 
@@ -1687,22 +1688,17 @@ fn main() -> eframe::Result<()> {
     // Record "agents paused" for a brand-new profile before anything else writes state.
     let _ = agent_pause_state();
     diagnostics::clean_up_after_update();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(brand::PRODUCT_NAME)
-            .with_inner_size([1120.0, 720.0])
-            .with_min_inner_size([640.0, 480.0])
-            .with_icon(make_app_icon()),
-        ..Default::default()
-    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(brand::PRODUCT_NAME)
+        .with_inner_size([1120.0, 720.0])
+        .with_min_inner_size([640.0, 480.0])
+        .with_icon(make_app_icon());
 
     // The app id names eframe's storage folder (%APPDATA%\ADB Mirror) that holds window
     // size and the theme choice. It keeps the legacy name so both launchers share it.
-    let result = eframe::run_native(
-        brand::legacy::PRODUCT_NAME,
-        options,
-        Box::new(|cc| Ok(Box::new(MirrorApp::new(cc)))),
-    );
+    let result = startup::open_window(brand::legacy::PRODUCT_NAME, viewport, |cc| {
+        Box::new(MirrorApp::new(cc))
+    });
     // Also on paths that skip `on_exit` (for example, the window failed to start).
     gridview::close();
     adb_mirror::sync::shutdown();
