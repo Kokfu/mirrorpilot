@@ -1,0 +1,7 @@
+# Build the C runtime into the programs, so they start on a Windows PC without the Visual C++
+# Redistributable (otherwise they need VCRUNTIME140.dll). Used by every cargo command run in
+# this repository, CI's release build included. A RUSTFLAGS environment variable replaces
+# this setting: add "-C target-feature=+crt-static" to it if you set one.
+# scripts/Test-ExeImports.ps1 checks the built programs.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

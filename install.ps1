@@ -32,7 +32,9 @@ param(
     [string] $DesktopDir = [Environment]::GetFolderPath("Desktop"),
     [string] $StartMenuDir = (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
     [switch] $NoPathUpdate,
-    [switch] $NoUninstallEntry
+    [switch] $NoUninstallEntry,
+    # For testing: the key under HKEY_CURRENT_USER that holds the user PATH.
+    [string] $EnvironmentKey = "Environment"
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,13 +50,68 @@ function Get-SourceDir {
     throw "MirrorPilot programs not found next to install.ps1 or in target\release. Extract the release zip, or run 'cargo build --release' first."
 }
 
-# Returns the user PATH with $Add appended (once) and every entry equal to one of $Remove dropped.
+# Starts $Exe and returns its version ("0.10.0"). Throws when it can't start, for example
+# because a DLL it needs isn't on this PC.
+function Get-ProgramVersion([string] $Exe) {
+    $name = Split-Path -Leaf $Exe
+    $global:LASTEXITCODE = 0
+    try {
+        $text = (& $Exe --version) -join ' '
+    } catch {
+        throw "$name can't start on this PC, so nothing was installed: $($_.Exception.Message)"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        $code = '0x{0:X8}' -f $LASTEXITCODE
+        $why = if ($code -eq '0xC0000135') { "a DLL it needs is missing, " } else { "" }
+        throw "$name can't start on this PC, so nothing was installed (${why}exit code $code)."
+    }
+    $version = ($text.Trim() -split '\s+')[-1]
+    if ($version -notmatch '^\d+\.\d+') {
+        throw "$name didn't report its version, so nothing was installed."
+    }
+    return $version
+}
+
+# Returns the user PATH with $Add appended (once) and every entry equal to one of $Remove
+# dropped. Other entries stay exactly as they are; %VARIABLES% count when comparing.
 function Update-PathString([string] $Path, [string] $Add, [string[]] $Remove) {
-    $norm = { param($p) $p.Trim().TrimEnd('\').ToLowerInvariant() }
+    $norm = { param($p) [Environment]::ExpandEnvironmentVariables($p).Trim().TrimEnd('\').ToLowerInvariant() }
     $drop = @($Remove | Where-Object { $_ } | ForEach-Object { & $norm $_ })
-    $parts = @(($Path -split ';') | Where-Object { $_.Trim() -and ($drop -notcontains (& $norm $_)) })
-    if ($Add -and -not ($parts | Where-Object { (& $norm $_) -eq (& $norm $Add) })) { $parts += $Add }
-    return ($parts -join ';')
+    $parts = @(($Path -split ';') | Where-Object { $drop -notcontains (& $norm $_) })
+    $new = $parts -join ';'
+    if ($Add -and -not ($parts | Where-Object { (& $norm $_) -eq (& $norm $Add) })) {
+        $new = if ($new.Trim(' ;')) { $new.TrimEnd(';') + ';' + $Add } else { $Add }
+    }
+    return $new
+}
+
+# The user PATH as stored in the registry (%VARIABLES% not expanded) and its value type.
+# [Environment]::GetEnvironmentVariable expands it, which would write the user's own entries
+# back changed. (uninstall.ps1 has the same two functions.)
+function Get-UserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($EnvironmentKey)
+    $value = ""
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ($key) {
+        try {
+            if ($null -ne $key.GetValue("Path")) {
+                $kind = $key.GetValueKind("Path")
+                if ($kind -ne "ExpandString" -and $kind -ne "String") { throw "Your PATH in the registry isn't text, so it wasn't changed." }
+                $value = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            }
+        } finally { $key.Close() }
+    }
+    return [pscustomobject]@{ Value = [string] $value; Kind = $kind }
+}
+
+function Set-UserPath([string] $Value, [Microsoft.Win32.RegistryValueKind] $Kind) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($EnvironmentKey)
+    try {
+        if ($Value) { $key.SetValue("Path", $Value, $Kind) } else { $key.DeleteValue("Path", $false) }
+    } finally { $key.Close() }
+    # Tell Explorer and other programs that the environment changed. Windows does that when a
+    # user variable is set; removing one that doesn't exist changes nothing else.
+    [Environment]::SetEnvironmentVariable("MIRRORPILOT_PATH_CHANGED", $null, "User")
 }
 
 function Test-ProgramRunning([string[]] $Dirs) {
@@ -88,6 +145,8 @@ if (-not $Update -and (Test-ProgramRunning @($InstallDir, $LegacyDir))) {
 if ([IO.Path]::GetFullPath($SourceDir).TrimEnd('\') -ieq $InstallDir.TrimEnd('\')) {
     throw "Run install.ps1 from the extracted release zip, not from the install folder."
 }
+# Before anything is changed, so a version that can't run never replaces one that does.
+$version = Get-ProgramVersion (Join-Path $SourceDir "mirrorpilot.exe")
 
 # 1. Program files. Old files set aside by an earlier update go first (ones still in use
 #    stay until the next time).
@@ -160,18 +219,16 @@ if (-not $KeepLegacyProgramFiles -and (Test-Path $LegacyDir)) {
 
 # 4. User PATH: add the program folder, drop the old one.
 if (-not $NoPathUpdate) {
-    $old = [Environment]::GetEnvironmentVariable("Path", "User")
-    if (-not $old) { $old = "" }
-    $new = Update-PathString $old $InstallDir $removeFromPath
-    if ($new -ne $old) {
-        [Environment]::SetEnvironmentVariable("Path", $new, "User")
+    $old = Get-UserPath
+    $new = Update-PathString $old.Value $InstallDir $removeFromPath
+    if ($new -cne $old.Value) {
+        Set-UserPath $new $old.Kind
         Write-Host "Updated your PATH (open a new terminal to use 'mirrorpilot')."
     }
 }
 
 # 5. Settings > Apps entry.
 if (-not $NoUninstallEntry) {
-    $version = ((& (Join-Path $InstallDir "mirrorpilot.exe") --version) -split ' ')[-1]
     $sizeKb = [int](((Get-ChildItem $InstallDir -File | Measure-Object Length -Sum).Sum) / 1KB)
     New-Item -Path $UninstallKey -Force | Out-Null
     $values = @{

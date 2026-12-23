@@ -31,6 +31,16 @@ jobs:
       - name: Build release binaries
         run: cargo build --release
 
+      # .cargo/config.toml builds the C runtime into the programs; a release must never need
+      # the Visual C++ Redistributable again.
+      - name: Check the programs need no Visual C++ runtime
+        shell: powershell
+        run: .\scripts\Test-ExeImports.ps1
+
+      - name: Test the install and uninstall scripts
+        shell: powershell
+        run: .\scripts\Test-InstallScripts.ps1
+
       - name: Package Windows release zip
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
