@@ -37,7 +37,7 @@ MirrorPilot is a small native Windows app (Rust, no Electron or browser engine) 
 | 📷 **Camera and second screen** | Show a phone camera or a new virtual display instead of the screen; H.265; lock the phone when its window closes. |
 | 🤖 **AI agents, supervised** | 22 MCP tools for Claude Desktop, Claude Code, Cursor, Codex and Antigravity. Paused by default, permission switches, phone allow-list, **Ask me first** approvals, activity log, **Take over**. |
 | ⌨️ **Scriptable** | Every CLI command answers in JSON (`--json`) and returns cleanly when piped. |
-| 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 7.3 MiB of programs and 42–47 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
+| 🔒 **Private and small** | No account, no telemetry. PINs encrypted with Windows DPAPI. About 9.4 MiB of programs and 42–47 MiB idle memory ([measured](#performance)). MIT, no paid tier. |
 
 ## Contents
 

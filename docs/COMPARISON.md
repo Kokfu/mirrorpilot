@@ -72,7 +72,7 @@ Sources: [scrcpy README](https://github.com/Genymobile/scrcpy/blob/master/README
 
 ## Where MirrorPilot is different
 
-- **Small and native.** About 7.3 MiB of programs (local release builds, see the README's Performance section; v0.8.0 was 6.6 MiB, measured above); no browser engine inside.
+- **Small and native.** About 9.4 MiB of programs (the published v0.10.1 zip; v0.8.0 was 6.6 MiB, measured above); no browser engine inside.
 - **AI agents with a human in charge.** Any MCP app (Claude Desktop, Claude Code, Cursor, Codex, Antigravity) can see and control your phones. New installs start with agents paused, and **Ask me first** can make every action wait for your **Allow**. One click takes over. Switches limit what agents may do and on which phones, and every action is logged.
 - **Automations without code**, with a recorder, If / Else conditions, a scheduler and a run history, and the same automations available from the command line and to agents.
 - **Scriptable.** Every CLI command can print JSON for PowerShell or other tools.

@@ -71,6 +71,13 @@ pub(super) fn open_window(
 fn direct3d_options() -> WgpuConfiguration {
     let mut setup = WgpuSetupCreateNew {
         power_preference: wgpu::PowerPreference::LowPower,
+        device_descriptor: Arc::new(|_| wgpu::DeviceDescriptor {
+            label: Some("MirrorPilot window"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            // The default sets aside 256 + 64 MB at once, for games.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+        }),
         ..Default::default()
     };
     // wgpu can also use OpenGL and Vulkan, but those come from the graphics driver.
