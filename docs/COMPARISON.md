@@ -10,13 +10,13 @@ The size of the official Windows x64 download in each project's latest GitHub re
 
 | Tool (version) | Windows x64 file | Download size per GitHub Releases API | Includes adb + scrcpy? |
 | :-- | :-- | --: | :-: |
-| **MirrorPilot** v0.10.0 | `mirrorpilot-v0.10.0-windows-x64.zip` | **3.8 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
+| **MirrorPilot** v0.10.1 | `mirrorpilot-v0.10.1-windows-x64.zip` | **4.0 MiB** | No: install with `winget install Genymobile.scrcpy Google.PlatformTools` (the app offers a button) |
 | scrcpy v5.0.1 | `scrcpy-win64-v5.0.1.zip` | 10.7 MiB | Yes |
 | QtScrcpy v4.2.1 | `QtScrcpy-win-x64-v4.2.1.zip` | 30.9 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-x64.zip` | 162.2 MiB | Yes |
 | Escrcpy v3.3.1 | `Escrcpy-3.3.1-win-setup-x64.exe` | 116.4 MiB | Yes |
 
-To compare like with like: **MirrorPilot + the scrcpy download ≈ 14.4 MiB**.
+To compare like with like: **MirrorPilot + the scrcpy download ≈ 14.7 MiB**.
 
 ## MirrorPilot itself (measured)
 
