@@ -41,6 +41,27 @@ jobs:
         shell: powershell
         run: .\scripts\Test-InstallScripts.ps1
 
+      # The runner has no graphics card, like a Remote Desktop session or a virtual machine.
+      - name: Check the window opens
+        shell: powershell
+        run: .\scripts\Test-GuiStart.ps1 -Shot target\gui-window.png
+
+      # To try a pull request without building it.
+      - name: Keep the programs of a pull request
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirrorpilot-pr-build
+          path: |
+            target/release/*.exe
+            target/gui-window.png
+            Cargo.lock
+          retention-days: 7
+
+      # Cargo adds what is missing without a word; a release must use the versions in the repository.
+      - name: Check Cargo.lock is up to date
+        run: git diff --exit-code --stat -- Cargo.lock
+
       - name: Package Windows release zip
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh

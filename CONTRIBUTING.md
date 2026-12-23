@@ -35,6 +35,9 @@ powershell -ExecutionPolicy Bypass -File scripts\Test-ExeImports.ps1
 # Test install.ps1 and uninstall.ps1 (doesn't touch your PATH or your MirrorPilot install)
 powershell -ExecutionPolicy Bypass -File scripts\Test-InstallScripts.ps1
 
+# Check that the window opens (close MirrorPilot first; uses its own empty profile)
+powershell -ExecutionPolicy Bypass -File scripts\Test-GuiStart.ps1
+
 # Install to %LOCALAPPDATA%\Programs\MirrorPilot\ + Start menu/Desktop shortcuts (data stays in %LOCALAPPDATA%\adb-mirror\)
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -50,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `src/agents.rs` | AI agent permissions (control / install & automations / allowed phones), activity log and connected-client registry |
 | `src/brand.rs` | Product names, data-folder and mutex names, legacy (`adb-mirror`) identity |
 | `src/bin/mirrorpilot.rs` | Structured CLI (`--json` on every subcommand) |
-| `src/bin/mirrorpilot-gui/` | Native `eframe`/`egui` desktop GUI (one module per page; `theme.rs`, `widgets.rs`, `icons.rs` for the look) |
+| `src/bin/mirrorpilot-gui/` | Native `eframe`/`egui` desktop GUI (one module per page; `theme.rs`, `widgets.rs`, `icons.rs` for the look; `startup.rs` opens the window with OpenGL or Direct3D 12) |
 | `src/bin/legacy_alias/` | `adb-mirror.exe` / `adb-mirror-gui.exe`: tiny launchers that forward to the MirrorPilot programs. **Their output must stay identical to ADB Mirror's**: don't print from them, and keep the `adb-mirror` branch in `parse_cli` / `brand::legacy_invocation()` |
 | `build.rs` | Embeds the app icon (from `mark_raster.rs`) as a Windows resource |
 | `.cargo/config.toml` | Builds the C runtime into the programs, so they need no Visual C++ Redistributable (a `RUSTFLAGS` environment variable replaces it) |
