@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-23
+
+### Highlights
+- **MirrorPilot opens on a clean Windows PC**, without the Visual C++ Redistributable, and installing it no longer changes the rest of your `PATH`.
+
+### Updating
+- **0.10.0 doesn't open on your PC?** It can't update itself then. Paste this into PowerShell instead: `irm https://kokfu.github.io/mirrorpilot/update.ps1 | iex`.
+
 ### Fixed
 - **MirrorPilot starts on a PC without the Visual C++ Redistributable.** `mirrorpilot.exe`, `mirrorpilot-gui.exe` and the two `adb-mirror` launchers needed `VCRUNTIME140.dll`, which a clean Windows doesn't have, so they didn't open (exit code 0xC0000135). The C runtime is now built into the programs (`.cargo/config.toml`), and the release build stops if one of them needs a C runtime DLL again (`scripts/Test-ExeImports.ps1`).
 - **Installing and uninstalling leave the rest of your `PATH` as it was.** `install.ps1` and `uninstall.ps1` wrote back your user `PATH` with variables such as `%USERPROFILE%` replaced by their current values, and as plain text (`REG_SZ`). They now add or remove only MirrorPilot's own folders, and keep your other entries and the value's type. A `PATH` an earlier version already changed isn't changed back.
@@ -311,7 +319,8 @@ Also 30 security fixes, mostly around what AI agents may do (see *Security*).
 ### Added
 - Initial native Rust Windows GUI (`adb-mirror-gui.exe`) and structured JSON CLI (`adb-mirror.exe`) for concurrent multi-device `scrcpy` mirroring.
 
-[Unreleased]: https://github.com/Kokfu/mirrorpilot/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Kokfu/mirrorpilot/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/Kokfu/mirrorpilot/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Kokfu/mirrorpilot/compare/v0.7.0...v0.8.0

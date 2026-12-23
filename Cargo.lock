@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "adb-mirror"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "clap",
  "eframe",
